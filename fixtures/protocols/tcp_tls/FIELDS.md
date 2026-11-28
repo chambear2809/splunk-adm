@@ -87,4 +87,4 @@ NetFlow fallback rows NEVER emit synthetic RTT, retransmits, resets, or TLS post
 | `tcp_check` | `tcp.check.result` | `latest` | `probe_status` | `1` / `"pass"` vs `0` / `"fail"` |
 | `tls_check` | `tls.check.duration` | `avg` | `time_taken` | Assumed milliseconds (`ms`) |
 | `tls_check` | `tls.check.result` | `latest` | `check_status` | `1` / `"pass"` vs `0` / `"fail"` |
-| `tls_check` | `tls.certificate.time_left` | `min` | `ssl_cert_days_remaining` | Values `> 3650` converted from seconds (`/ 86400`) to days; values `<= 3650` treated as days (SDK field with explicit seconds unit requested in handoff) |
+| `tls_check` | `tls.certificate.time_left` | `min` | `ssl_cert_seconds_remaining` | Seconds remaining from `tlscheck` (`Math.floor(seconds / 86400)` converted explicitly to days, never guessed by magnitude) |

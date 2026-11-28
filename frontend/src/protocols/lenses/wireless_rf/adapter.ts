@@ -286,12 +286,12 @@ export function buildWirelessRfMerakiSearch(options: {
     `device=coalesce(device, ap_name, serial, host), ` +
     `channel=coalesce(channel, mvindex('channels{}', 0), mvindex(channels, 0)), ` +
     `mac=coalesce(mac, bssid, mvindex('bssids{}.bssid', 0)), ` +
-    `rssi=coalesce(rssi, mvindex('bssids{}.detectedBy{}.rssi', 0)), ` +
-    `packet_loss=coalesce(packet_loss, if(isnotnull('downstream.lossPercentage') AND isnotnull('upstream.lossPercentage'), round(('downstream.lossPercentage'+'upstream.lossPercentage')/2, 2), coalesce('downstream.lossPercentage', 'upstream.lossPercentage')), if(isnotnull('downstream.total') AND isnotnull('upstream.total') AND ('downstream.total'+'upstream.total')>0, round((('downstream.lost'+'upstream.lost')/('downstream.total'+'upstream.total'))*100, 2), null())), ` +
-    `rogue=coalesce(rogue, if(sourcetype=="meraki:airmarshal", coalesce(ssid, mac, "detected"), null())), ` +
+    `rssi=if(sourcetype=="meraki:airmarshal", null(), rssi), ` +
+    `packet_loss=coalesce(packet_loss, if(isnotnull('downstream.total') AND isnotnull('upstream.total') AND ('downstream.total'+'upstream.total')>0 AND (isnotnull('downstream.lost') OR isnotnull('upstream.lost')), round(((coalesce('downstream.lost', 0)+coalesce('upstream.lost', 0))/('downstream.total'+'upstream.total'))*100, 2), if(isnotnull('downstream.lossPercentage') AND isnotnull('upstream.lossPercentage'), max('downstream.lossPercentage', 'upstream.lossPercentage'), coalesce('downstream.lossPercentage', 'upstream.lossPercentage', if(isnotnull('downstream.total') AND 'downstream.total'>0 AND isnotnull('downstream.lost'), round(('downstream.lost'/'downstream.total')*100, 2), if(isnotnull('upstream.total') AND 'upstream.total'>0 AND isnotnull('upstream.lost'), round(('upstream.lost'/'upstream.total')*100, 2), null())))))), ` +
+    `rogue=coalesce(rogue, if(sourcetype=="meraki:airmarshal", if(mvcount('bssids{}.wiredMacs{}')>0 OR mvcount(wiredMacs)>0 OR mvcount('wiredMacs{}')>0, "wired_lan_rogue", "advisory"), null())), ` +
     `interface=coalesce(interface, mvindex('interfaces{}.name', 0)), ` +
-    `status=coalesce(status, mvindex('changes{}.status', 0), if(sourcetype=="meraki:airmarshal", if(mvindex('bssids{}.contained', 0)=="true" OR contained=="true", "contained", "rogue"), null())), ` +
-    `descr=coalesce(descr, if(sourcetype=="meraki:wirelessdevicespacketlossbydevice" AND (isnotnull('downstream.lossPercentage') OR isnotnull('upstream.lossPercentage')), "downstream_loss=".coalesce(tostring('downstream.lossPercentage'), "n/a")."% upstream_loss=".coalesce(tostring('upstream.lossPercentage'), "n/a")."%", if(sourcetype=="meraki:airmarshal", "airmarshal ssid=".coalesce(ssid, "hidden")." bssid=".coalesce(mac, "unknown"), null()))) ` +
+    `status=coalesce(status, mvindex('changes{}.status', 0), if(sourcetype=="meraki:airmarshal", if(mvindex('bssids{}.contained', 0)=="true" OR contained=="true", "contained", if(mvcount('bssids{}.wiredMacs{}')>0 OR mvcount(wiredMacs)>0 OR mvcount('wiredMacs{}')>0, "wired_rogue", "advisory")), null())), ` +
+    `descr=coalesce(descr, if(sourcetype=="meraki:wirelessdevicespacketlossbydevice" AND (isnotnull('downstream.lossPercentage') OR isnotnull('upstream.lossPercentage')), "downstream_loss=".coalesce(tostring('downstream.lossPercentage'), "n/a")."% upstream_loss=".coalesce(tostring('upstream.lossPercentage'), "n/a")."%", if(sourcetype=="meraki:airmarshal", "airmarshal ssid=".coalesce(ssid, "hidden")." bssid=".coalesce(mac, "unknown").if(isnotnull('bssids{}.detectedBy{}.rssi'), " detector_rssi=".tostring(mvindex('bssids{}.detectedBy{}.rssi', 0))."dBm", ""), null()))) ` +
     tableClause
   );
 }
@@ -801,7 +801,15 @@ export function normalizeWirelessRfRow(
       asString(firstIface?.name) ||
       undefined;
 
-    const rssiDbm = asFiniteNumber(row.rssi ?? firstDetector?.rssi);
+    const isAirMarshal =
+      sourcetype === "meraki:airmarshal" || Boolean(asString(row.rogue));
+
+    // Meraki Air Marshal detectedBy[].rssi is the detector's view of a foreign SSID,
+    // NOT AP signal health — never store it in rssiDbm.
+    const rssiDbm = isAirMarshal ? undefined : asFiniteNumber(row.rssi);
+    const detectorRssiDbm = isAirMarshal
+      ? asFiniteNumber(firstDetector?.rssi)
+      : undefined;
     const snrDb = asFiniteNumber(row.snr);
 
     const downLossPct = asNonNegNumber(
@@ -819,14 +827,11 @@ export function normalizeWirelessRfRow(
 
     let packetLossPct = asNonNegNumber(row.packet_loss);
     if (packetLossPct === undefined) {
-      if (downLossPct !== undefined && upLossPct !== undefined) {
-        packetLossPct = Number(((downLossPct + upLossPct) / 2).toFixed(2));
-      } else if (downLossPct !== undefined || upLossPct !== undefined) {
-        packetLossPct = downLossPct ?? upLossPct;
-      } else if (
+      if (
         downTotal !== undefined &&
         upTotal !== undefined &&
-        downTotal + upTotal > 0
+        downTotal + upTotal > 0 &&
+        (downLost !== undefined || upLost !== undefined)
       ) {
         packetLossPct = Number(
           (
@@ -834,6 +839,18 @@ export function normalizeWirelessRfRow(
             100
           ).toFixed(2),
         );
+      } else if (downLossPct !== undefined && upLossPct !== undefined) {
+        packetLossPct = Math.max(downLossPct, upLossPct);
+      } else if (downLossPct !== undefined || upLossPct !== undefined) {
+        packetLossPct = downLossPct ?? upLossPct;
+      } else if (
+        downTotal !== undefined &&
+        downTotal > 0 &&
+        downLost !== undefined
+      ) {
+        packetLossPct = Number(((downLost / downTotal) * 100).toFixed(2));
+      } else if (upTotal !== undefined && upTotal > 0 && upLost !== undefined) {
+        packetLossPct = Number(((upLost / upTotal) * 100).toFixed(2));
       }
     }
 
@@ -843,14 +860,30 @@ export function normalizeWirelessRfRow(
       asString(row.status) || asString(firstChange?.status) || "";
     const statusLower = statusRaw.toLowerCase();
 
-    const isAirMarshal =
-      sourcetype === "meraki:airmarshal" || Boolean(asString(row.rogue));
-    const rogueObserved = isAirMarshal;
+    const wiredMacsField = row.wiredMacs ?? row["wiredMacs{}"];
+    const wiredMacsNested = row["bssids{}.wiredMacs{}"];
+    const hasWiredMacs =
+      bssids.some((b) => {
+        const bObj = asObject(b);
+        return Array.isArray(bObj?.wiredMacs) && bObj.wiredMacs.length > 0;
+      }) ||
+      (Array.isArray(wiredMacsField)
+        ? wiredMacsField.length > 0
+        : Boolean(asString(wiredMacsField))) ||
+      (Array.isArray(wiredMacsNested)
+        ? wiredMacsNested.length > 0
+        : Boolean(asString(wiredMacsNested))) ||
+      asString(row.rogue) === "wired_lan_rogue" ||
+      statusLower === "wired_rogue";
     const contained =
       firstBssid?.contained === true ||
       asString(firstBssid?.contained).toLowerCase() === "true" ||
       statusLower === "contained";
-    const rogueDetected = isAirMarshal && !contained;
+    // Air Marshal lists every neighbouring foreign SSID; treat as rogue only when
+    // seen on the wired LAN (wiredMacs non-empty). Without wiredMacs verification,
+    // treat Air Marshal entries as advisory / not_covered rather than attention.
+    const rogueObserved = isAirMarshal && hasWiredMacs;
+    const rogueDetected = rogueObserved && !contained;
 
     const isAvailHistory =
       sourcetype === "meraki:wirelesscontrolleravailabilitieschangehistory";
@@ -896,7 +929,10 @@ export function normalizeWirelessRfRow(
       issueLabel = `WLC ${statusRaw || "online"}`;
     } else if (rogueDetected || rogueObserved) {
       issueCategory = "Rogue AP";
-      issueLabel = contained ? "Rogue contained" : "Rogue AP";
+      issueLabel = contained ? "Rogue contained" : "Rogue on wired LAN";
+    } else if (isAirMarshal) {
+      issueCategory = "Rogue AP";
+      issueLabel = "Advisory (wired LAN unverified)";
     } else if (hasHighLoss) {
       issueCategory = "Packet Loss";
       issueLabel = "High packet loss";
@@ -924,6 +960,9 @@ export function normalizeWirelessRfRow(
     if (ssid) nativeDetails.push(`ssid: ${ssid}`);
     if (mac) nativeDetails.push(`bssid/mac: ${mac}`);
     if (channel) nativeDetails.push(`channel: ${channel}`);
+    if (detectorRssiDbm !== undefined) {
+      nativeDetails.push(`detector_rssi: ${detectorRssiDbm} dBm`);
+    }
     if (statusRaw) nativeDetails.push(`status: ${statusRaw}`);
     if (downLossPct !== undefined) {
       nativeDetails.push(`downstream_loss: ${downLossPct}%`);
@@ -1144,8 +1183,10 @@ export function normalizeWirelessRfRow(
       return undefined;
     }
 
-    const combined =
-      `${base.category} ${base.mnemonic} ${base.summary}`.toUpperCase();
+    const upperCategory = base.category.toUpperCase();
+    const upperMnemonic = base.mnemonic.toUpperCase();
+    const upperSummary = base.summary.toUpperCase();
+    const combined = `${upperCategory} ${upperMnemonic} ${upperSummary}`;
     const apName =
       asString(row.ap_name) ||
       asString(row.ap) ||
@@ -1154,22 +1195,53 @@ export function normalizeWirelessRfRow(
       base.host;
     const wlc = asString(row.wlc) || base.host;
 
-    const apDownEvent =
-      /\b(AP_DISJOIN|AP_DOWN|DISJOIN|DISCONNECT|HEARTBEAT_TIMEOUT|DTLS_DOWN|CAPWAP_DOWN)\b/.test(
-        combined,
+    const isApCapwapCategory =
+      /^(?:CAPWAP|CAPWAPAC_SMGR_TRACE_MESSAGE|LWAPP|EWLC|EWLC_INFRA|WLC|WNCD)$/.test(
+        upperCategory,
       );
-    const apJoinEvent = /\b(AP_JOIN|AP_UP|CAPWAP_UP|JOINED)\b/.test(combined);
+    const apDownEvent =
+      /\b(?:AP_DISJOIN|AP_DOWN|CAPWAP_DOWN|DTLS_DOWN|LWAPP_DISJOIN|LWAPP_DOWN|CAPWAP_AP_DISJOIN|AP_HEARTBEAT_TIMEOUT)\b/.test(
+        upperMnemonic,
+      ) ||
+      (isApCapwapCategory &&
+        (/\bHEARTBEAT_TIMEOUT\b/.test(upperMnemonic) ||
+          /\bAP\b[^.\n]{0,40}\b(?:DISJOIN(?:ED)?|WENT\s+DOWN|DISCONNECTED)\b/.test(
+            upperSummary,
+          )));
+    const apJoinEvent =
+      /\b(?:AP_JOIN|AP_JOINED|AP_UP|CAPWAP_UP|LWAPP_JOIN)\b/.test(
+        upperMnemonic,
+      ) ||
+      (isApCapwapCategory &&
+        /\bAP\b[^.\n]{0,40}\b(?:JOIN(?:ED)?|REJOINED|CAME\s+UP)\b/.test(
+          upperSummary,
+        ));
     const apDownObserved = apDownEvent || apJoinEvent;
     const apIsDown = apDownEvent;
 
     const dfsRadar =
-      /\b(DFS|RADAR|DFS_RADAR_DETECTED|DFS_SWITCH|CHANNEL_CHANGE)\b/.test(
+      /\b(?:DFS|RADAR|DFS_RADAR_DETECTED|DFS_SWITCH|RADAR_DETECTED)\b/.test(
+        upperMnemonic,
+      ) || /\b(?:DFS|RADAR)\b/.test(upperSummary);
+    const isChannelChange = /\bCHANNEL_CHANGE\b/.test(upperMnemonic);
+
+    const hasSuccessWord =
+      /\b(?:SUCCEED|SUCCEEDED|SUCCESS|COMPLETE|COMPLETED|CACHED)\b/.test(
+        combined,
+      );
+    const hasFailureWord =
+      /\b(?:FAIL|FAILED|FAILURE|TIMEOUT|TIMED_OUT|REJECT|REJECTED|ABORT|DENIED|ERROR|INVALID)\b/.test(
         combined,
       );
     const roamingFailure =
-      /\b(ROAM|802\.?11R|FT_|4-WAY|4WAY|HANDSHAKE|PMKSA|DEAUTH)\b/.test(
+      /\b(?:ROAM_4WAY_FAIL|ROAM_FAIL|FT_ROAM_FAIL|HANDSHAKE_FAIL|HANDSHAKE_TIMEOUT|EAPOL_FAIL|KEY_EXCHANGE_FAIL|PMKSA_FAIL|DOT11_ROAM_FAIL)\b/.test(
+        upperMnemonic,
+      ) ||
+      (/\b(?:ROAM|802\.?11R|FT_|4-WAY|4WAY|HANDSHAKE|EAPOL|PMKSA)\b/.test(
         combined,
-      );
+      ) &&
+        hasFailureWord &&
+        !hasSuccessWord);
     const interferenceFlag =
       /\b(CO_CHANNEL|CO-CHANNEL|INTERFERENCE|CLEANAIR|HIGH_UTIL|UTILIZATION|NOISE|AIRTIME)\b/.test(
         combined,
@@ -1209,6 +1281,9 @@ export function normalizeWirelessRfRow(
     } else if (dfsRadar) {
       issueCategory = "DFS / RRM";
       issueLabel = "DFS radar switch";
+    } else if (isChannelChange) {
+      issueCategory = "DFS / RRM";
+      issueLabel = "RRM channel change";
     } else if (roamingFailure) {
       issueCategory = "Roaming";
       issueLabel = "802.11r / 4-way fail";
@@ -1668,6 +1743,25 @@ export function buildWirelessRfAnalysis(options: {
     }
   }
 
+  const allEvents = events.map((e) => e.event);
+  // Determine each AP's latest join/disjoin availability state in chronological order
+  // so an AP that rejoined after an earlier disjoin is not counted as currently down.
+  const latestApStateByEntity = new Map<
+    string,
+    { timestamp: number; apIsDown: boolean }
+  >();
+  for (const ev of allEvents) {
+    if (!ev.apDownObserved) continue;
+    const entityKey = `${ev.wlc}\0${ev.apName}`;
+    const prev = latestApStateByEntity.get(entityKey);
+    if (!prev || ev.timestamp >= prev.timestamp) {
+      latestApStateByEntity.set(entityKey, {
+        timestamp: ev.timestamp,
+        apIsDown: ev.apIsDown,
+      });
+    }
+  }
+
   const rows: WirelessRfRow[] = [];
   for (const group of groups.values()) {
     const rssiDbm = minDefined(group.events.map((e) => e.rssiDbm));
@@ -1676,10 +1770,34 @@ export function buildWirelessRfAnalysis(options: {
     const retryPct = maxDefined(group.events.map((e) => e.retryPct));
     const airtimePct = maxDefined(group.events.map((e) => e.airtimePct));
     const clientCount = maxDefined(group.events.map((e) => e.clientCount));
-    const apIsDown = group.events.some((e) => e.apIsDown);
+    const groupAvailEvents = [...group.events]
+      .filter((e) => e.apDownObserved)
+      .sort((a, b) => a.timestamp - b.timestamp);
+    const latestGroupAvail = groupAvailEvents.length
+      ? groupAvailEvents[groupAvailEvents.length - 1]
+      : undefined;
+    const apIsDown = latestGroupAvail ? latestGroupAvail.apIsDown : false;
     const rogueDetected = group.events.some((e) => e.rogueDetected);
     const hasRfTelemetry = group.events.some((e) => e.hasRfTelemetry);
-    const anyFlagged = group.events.some((e) => e.flagged);
+    const isEffectiveFlagged = (e: NormalizedWirelessRfEvent) => {
+      if (e.apDownObserved && e.apIsDown && !apIsDown) {
+        return (
+          e.dfsRadar ||
+          e.roamingFailure ||
+          e.interferenceFlag ||
+          e.rogueDetected ||
+          e.stickyFlag ||
+          (e.packetLossPct !== undefined &&
+            e.packetLossPct >= thresholds.lossWarnPct) ||
+          (e.rssiDbm !== undefined && e.rssiDbm <= thresholds.rssiWarnDbm) ||
+          (e.snrDb !== undefined && e.snrDb < DEFAULT_SNR_WARN_DB) ||
+          (e.retryPct !== undefined && e.retryPct >= thresholds.retryWarnPct) ||
+          (e.poorClientCount ?? 0) > 0
+        );
+      }
+      return e.flagged;
+    };
+    const anyFlagged = group.events.some(isEffectiveFlagged);
 
     const status: ProtocolStatus = !hasRfTelemetry
       ? "not_covered"
@@ -1688,15 +1806,25 @@ export function buildWirelessRfAnalysis(options: {
         : "ok";
 
     const leadEvent =
-      group.events.find((e) => e.flagged) ??
+      group.events.find(isEffectiveFlagged) ??
+      (latestGroupAvail && !apIsDown ? latestGroupAvail : undefined) ??
       group.events.find((e) => e.hasRfTelemetry) ??
       group.events[0];
 
     const rowReasons: string[] = [];
     if (!hasRfTelemetry) {
-      rowReasons.push(
-        `${group.sourceLabel}: snapshot does not report RSSI, SNR, packet loss, or RF fault telemetry.`,
-      );
+      if (
+        group.sourceKind === "meraki_wireless" &&
+        group.issueCategory === "Rogue AP"
+      ) {
+        rowReasons.push(
+          "Meraki Air Marshal advisory: foreign SSID sighting without verified wired-LAN presence (wiredMacs); not flagged as an active rogue.",
+        );
+      } else {
+        rowReasons.push(
+          `${group.sourceLabel}: snapshot does not report RSSI, SNR, packet loss, or RF fault telemetry.`,
+        );
+      }
     } else if (anyFlagged) {
       if (apIsDown) {
         rowReasons.push(
@@ -1845,12 +1973,10 @@ export function buildWirelessRfAnalysis(options: {
   });
 
   // 4 single-metric KPIs with units — missing telemetry renders "Not covered" (never 0)
-  const allEvents = events.map((e) => e.event);
   const apAvailObserved = allEvents.some((e) => e.apDownObserved);
-  const apDownSet = new Set(
-    allEvents.filter((e) => e.apIsDown).map((e) => `${e.wlc}::${e.apName}`),
-  );
-  const apDownCount = apAvailObserved ? apDownSet.size : undefined;
+  const apDownCount = apAvailObserved
+    ? [...latestApStateByEntity.values()].filter((s) => s.apIsDown).length
+    : undefined;
 
   const lossObserved = allEvents.some((e) => e.packetLossPct !== undefined);
   const highLossSet = new Set(
@@ -1894,12 +2020,17 @@ export function buildWirelessRfAnalysis(options: {
       )
     : [];
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "aps-down",
       label: "APs down",
       value:
-        apDownCount !== undefined ? formatCount(apDownCount) : "Not covered",
+        apDownCount !== undefined
+          ? `${capPrefix}${formatCount(apDownCount)}`
+          : "Not covered",
       ...(apDownCount !== undefined
         ? { unit: apDownCount === 1 ? "AP" : "APs" }
         : {}),
@@ -1908,7 +2039,14 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : apDownCount > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? {
+            hint: `APs whose latest join/disjoin state is down${capHintSuffix}`,
+          }
+        : {}),
       ...(apDownSpark.length ? { sparkline: apDownSpark } : {}),
     },
     {
@@ -1916,7 +2054,7 @@ export function buildWirelessRfAnalysis(options: {
       label: "High loss",
       value:
         highLossCount !== undefined
-          ? formatCount(highLossCount)
+          ? `${capPrefix}${formatCount(highLossCount)}`
           : "Not covered",
       ...(highLossCount !== undefined
         ? { unit: highLossCount === 1 ? "AP" : "APs" }
@@ -1926,14 +2064,23 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : highLossCount > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? {
+            hint: `APs with pooled packet loss ≥ ${thresholds.lossWarnPct}%${capHintSuffix}`,
+          }
+        : {}),
       ...(lossSpark.length ? { sparkline: lossSpark } : {}),
     },
     {
       id: "poor-snr",
       label: "Poor SNR",
       value:
-        poorSnrCount !== undefined ? formatCount(poorSnrCount) : "Not covered",
+        poorSnrCount !== undefined
+          ? `${capPrefix}${formatCount(poorSnrCount)}`
+          : "Not covered",
       ...(poorSnrCount !== undefined
         ? { unit: poorSnrCount === 1 ? "AP" : "APs" }
         : {}),
@@ -1942,13 +2089,23 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : poorSnrCount > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? {
+            hint: `APs with SNR < ${DEFAULT_SNR_WARN_DB} dB${capHintSuffix}`,
+          }
+        : {}),
       ...(snrSpark.length ? { sparkline: snrSpark } : {}),
     },
     {
       id: "rogues",
       label: "Rogues",
-      value: rogueCount !== undefined ? formatCount(rogueCount) : "Not covered",
+      value:
+        rogueCount !== undefined
+          ? `${capPrefix}${formatCount(rogueCount)}`
+          : "Not covered",
       ...(rogueCount !== undefined
         ? { unit: rogueCount === 1 ? "alert" : "alerts" }
         : {}),
@@ -1957,7 +2114,14 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : rogueCount > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? {
+            hint: `Uncontained wired-LAN rogue AP alerts${capHintSuffix}`,
+          }
+        : {}),
       ...(rogueSpark.length ? { sparkline: rogueSpark } : {}),
     },
   ];
@@ -2087,6 +2251,7 @@ export function buildWirelessRfAnalysis(options: {
 
   if (anyUnqualified && verdictStatus === "ok") {
     verdict = `${verdict} Aruba RF remains unqualified.`;
+    verdictStatus = rows.every((r) => r.unqualified) ? "unknown" : "attention";
   }
 
   ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(

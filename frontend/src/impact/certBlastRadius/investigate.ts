@@ -22,6 +22,8 @@ import type {
 export interface InvestigateCertBlastRadiusRequest {
   earliest: number;
   latest: number;
+  /** Optional wall-clock epoch (seconds) used for expiry math; defaults to `Date.now() / 1000`. */
+  nowEpoch?: number;
   indexes: Partial<Record<CertSourceKind, string>>;
   requestedSources?: readonly CertSourceKind[];
   schemaQualified?: Partial<Record<CertSourceKind, boolean>>;
@@ -42,6 +44,13 @@ export async function investigateCertBlastRadius(
   request: InvestigateCertBlastRadiusRequest,
   signal: AbortSignal,
 ): Promise<CertBlastRadiusResult> {
+  const nowEpoch =
+    request.nowEpoch !== undefined
+      ? request.nowEpoch
+      : Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(nowEpoch) || nowEpoch <= 0) {
+    throw new Error("nowEpoch must be a positive finite epoch in seconds.");
+  }
   const sources: readonly CertSourceKind[] = request.requestedSources ?? [
     "stream_tcp",
     "cisco_ise",
@@ -52,6 +61,7 @@ export async function investigateCertBlastRadius(
   const normalized: NormalizedCertRecord[] = [];
   const unqualifiedSources: UnqualifiedCertSource[] = [];
   const extraCaveats: string[] = [];
+  let anyCapped = false;
 
   for (const source of sources) {
     const unqualified = describeUnqualifiedCertSource(source);
@@ -127,6 +137,7 @@ export async function investigateCertBlastRadius(
 
       const rows = result.rows.slice(0, maxRows);
       if (result.rows.length > maxRows || result.truncated) {
+        anyCapped = true;
         extraCaveats.push(
           `Results for ${source} hit the bounded cap (${maxRows} rows); refine time range or filter to inspect additional certificates.`,
         );
@@ -136,7 +147,7 @@ export async function investigateCertBlastRadius(
         ...normalizeCertRows(rows, {
           source,
           indexName: safeIndex,
-          referenceEpoch: request.latest,
+          referenceEpoch: nowEpoch,
           schemaQualified: request.schemaQualified?.[source],
         }),
       );
@@ -161,8 +172,9 @@ export async function investigateCertBlastRadius(
       criticalDays: request.criticalDays,
       warningDays: request.warningDays,
     },
-    referenceEpoch: request.latest,
+    referenceEpoch: nowEpoch,
     unqualifiedSources,
+    capped: anyCapped,
   });
 
   return {

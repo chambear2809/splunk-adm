@@ -42,7 +42,7 @@ For syslog-backed firewall WAN telemetry (`pan:system`, `fortigate_event`, `fgt_
 
 Both Splunkbase `6302` (`HPE Aruba Networking EdgeConnect SD-WAN Security App for Splunk`, target `1.1.2`) and Splunkbase `4668` (`Aruba Networks Add-on for Splunk`, target `1.1.2`) remain **UNQUALIFIED** until the authenticated Splunkbase archives are downloaded, extracted under `research/extracted/`, and verified against live telemetry.
 
-- **`aruba_edgeconnect` (`6302`):** Included in `sourceKind: "auto"` as an isolated search against `sourcetype="aruba:sdwan:tunnel"`. Maps loss, latency, jitter, flaps, and tunnel state onto allowlisted `wan_tunnels` fields via `eval` without fabricating `0` when SLA metrics are missing.
+- **`aruba_edgeconnect` (`6302`):** **Opt-in only** (`sourceKind: "aruba_edgeconnect"`, excluded from `"auto"`). Searches `sourcetype="aruba:sdwan:tunnel"` in isolation and maps loss, latency, jitter, flaps, and tunnel state onto allowlisted `wan_tunnels` fields via `eval` without fabricating `0` when SLA metrics are missing.
 - **`aruba_wan` (`4668`):** **Opt-in only** (`sourceKind: "aruba_wan"`, excluded from `"auto"`). Because `4668` primarily carries Aruba Wi-Fi controller and campus logs (which belong to `wireless_rf`), `aruba_wan` restricts `sourcetype="aruba:syslog"` strictly to WAN/uplink/VPN/tunnel events, explicitly excludes Wi-Fi RF fields (`rssi`, `snr`, `ssid`, `wlan`, `802.11`), and treats status-only rows without primary SLA metrics as **Not covered** (`not_covered`) rather than **OK**.
 
 ## 3. Profile Configuration (`adm_protocol_profiles`)

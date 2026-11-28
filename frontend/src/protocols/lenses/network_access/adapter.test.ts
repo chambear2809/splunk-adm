@@ -444,7 +444,7 @@ describe("ITEM_ID format, monitoring source, blocked/unavailable/capped, and con
       new AbortController().signal,
       { skipConfigRecheck: true },
     );
-    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(2);
     expect(search.mock.calls[0]?.[0].search).toContain("cisco:ise:monitoring");
     expect(res.rows).toHaveLength(2);
     expect(res.verdictStatus).toBe("attention");
@@ -731,5 +731,202 @@ describe("ITEM_ID format, monitoring source, blocked/unavailable/capped, and con
       { skipConfigRecheck: true },
     );
     expect(summary.status).not.toBe("ok");
+  });
+});
+
+describe("reviewer fixes: failure-only search, drill-in fields, explicit code precedence, source/index row keying, capped KPIs", () => {
+  it("dispatches a separate bounded failure-only search so 5200 passes cannot crowd out failures, and marks capped KPIs as lower bounds", async () => {
+    const failureSpl = buildNetworkAccessSyslogSearch({
+      index: "netauth",
+      maxRows: 256,
+      outcomeFilter: "failure",
+    });
+    const nonFailureSpl = buildNetworkAccessSyslogSearch({
+      index: "netauth",
+      maxRows: 256,
+      outcomeFilter: "non_failure",
+    });
+    expect(failureSpl).toContain("5400");
+    expect(failureSpl).toContain("where NOT (_adm_mc IN");
+    expect(nonFailureSpl).toContain("NOT (MESSAGE_CODE IN");
+
+    const passRows = Array.from({ length: 257 }, (_, idx) => ({
+      _time: EARLIEST + 100 + idx,
+      sourcetype: "cisco:ise:syslog",
+      NetworkDeviceName: "access-sw-01",
+      NAS_Port_Id: "Gi1/0/1",
+      MESSAGE_CODE: "5200",
+      log_type: "Passed_Authentications",
+      AuthenticationMethod: "dot1x",
+    }));
+    const failRow = {
+      _time: EARLIEST + 10,
+      sourcetype: "cisco:ise:syslog",
+      NetworkDeviceName: "access-sw-02",
+      NAS_Port_Id: "Gi1/0/9",
+      MESSAGE_CODE: "5400",
+      FailureReason: "12514 EAP-TLS unknown CA",
+      AuthenticationMethod: "dot1x",
+    };
+
+    const search = vi
+      .fn()
+      .mockImplementation(async (params: { search: string }) => {
+        if (params.search.includes("NOT (MESSAGE_CODE IN")) {
+          return { rows: passRows, warnings: [], errors: [] };
+        }
+        return { rows: [failRow], warnings: [], errors: [] };
+      });
+
+    const res = await investigateNetworkAccess(
+      { search },
+      makeRequest(),
+      {
+        profiles: [makeProfile({ extra: { sourceKind: "ise_syslog" } })],
+        fingerprint: "fp-na-fail-split",
+      },
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.capped).toBe(true);
+    const failedKpi = res.kpis.find((k) => k.id === "failed-auths")!;
+    expect(failedKpi.value).toBe("≥ 1");
+    expect(failedKpi.status).toBe("attention");
+    expect(failedKpi.hint).toContain("lower bound");
+
+    // Zero failures while capped -> unknown (never ok)
+    const cappedNoFail = buildNetworkAccessAnalysis({
+      events: passRows.slice(0, 10).map((r) => ({
+        event: normalizeNetworkAccessRow(r, "ise_syslog")!,
+        indexName: "netauth",
+      })),
+      thresholds: resolveNetworkAccessThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_network_access",
+          profile: "na-1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const zeroFailKpi = cappedNoFail.kpis.find((k) => k.id === "failed-auths")!;
+    expect(zeroFailKpi.value).toBe("≥ 0");
+    expect(zeroFailKpi.status).toBe("unknown");
+  });
+
+  it("includes Device_Name, NAS_IP_Address, src_int, and active endpoint filters in raw drill-in URL", () => {
+    const url = buildNetworkAccessRawEventsUrl({
+      index: "netauth",
+      sourceKind: "ise_syslog",
+      sourcetypes: ["cisco:ise:syslog"],
+      nasSwitch: "sw-floor-3",
+      nasIp: "10.10.3.1",
+      nasPort: "GigabitEthernet2/0/14",
+      filter: { src: "10.99.4.22" },
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const q = decodeURIComponent(url.split("?q=")[1].split("&")[0]);
+    expect(q).toContain('Device_Name="sw-floor-3"');
+    expect(q).toContain('NAS_IP_Address="10.10.3.1"');
+    expect(q).toContain('src_int="GigabitEthernet2/0/14"');
+    expect(q).toContain('Framed_IP_Address="10.99.4.22"');
+  });
+
+  it("gives explicit success/fail message codes precedence over non-empty reason text", () => {
+    const passedWithText = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 40,
+        sourcetype: "cisco:ise:syslog",
+        NetworkDeviceName: "access-sw-01",
+        NAS_Port_Id: "Gi1/0/4",
+        MESSAGE_CODE: "5200",
+        FailureReason: "No failure",
+      },
+      "ise_syslog",
+    )!;
+    expect(passedWithText.status).toBe("success");
+    expect(passedWithText.reasonKey).toBe("Passed");
+
+    const failedEvenWithReason = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 45,
+        sourcetype: "cisco:ise:syslog",
+        NetworkDeviceName: "access-sw-01",
+        NAS_Port_Id: "Gi1/0/4",
+        MESSAGE_CODE: "5400",
+        FailureReason: "Authentication failed",
+      },
+      "ise_syslog",
+    )!;
+    expect(failedEvenWithReason.status).toBe("failure");
+  });
+
+  it("keys rows by sourceKind and indexName so syslog and monitoring or multi-index rows never merge", () => {
+    const syslogEv = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 50,
+        sourcetype: "cisco:ise:syslog",
+        NetworkDeviceName: "access-sw-01",
+        NAS_Port_Id: "Gi1/0/8",
+        MESSAGE_CODE: "5400",
+        FailureReason: "Authentication failed",
+      },
+      "ise_syslog",
+    )!;
+    const monEv = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 60,
+        sourcetype: "cisco:ise:monitoring",
+        network_device_name: "access-sw-01",
+        nas_port_id: "Gi1/0/8",
+        failed: true,
+        failure_reason: "Authentication failed",
+      },
+      "ise_monitoring",
+    )!;
+
+    const analysis = buildNetworkAccessAnalysis({
+      events: [
+        { event: syslogEv, indexName: "ise_syslog_idx" },
+        { event: monEv, indexName: "ise_mon_idx" },
+        { event: syslogEv, indexName: "ise_branch_idx" },
+      ],
+      thresholds: resolveNetworkAccessThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_network_access",
+          profile: "na-1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows).toHaveLength(3);
+    expect(new Set(analysis.rows.map((r) => r.id)).size).toBe(3);
+    expect(
+      analysis.rows.some(
+        (r) =>
+          r.sourceKind === "ise_syslog" && r.indexName === "ise_syslog_idx",
+      ),
+    ).toBe(true);
+    expect(
+      analysis.rows.some(
+        (r) =>
+          r.sourceKind === "ise_monitoring" && r.indexName === "ise_mon_idx",
+      ),
+    ).toBe(true);
+    expect(
+      analysis.rows.some(
+        (r) =>
+          r.sourceKind === "ise_syslog" && r.indexName === "ise_branch_idx",
+      ),
+    ).toBe(true);
   });
 });

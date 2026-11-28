@@ -112,6 +112,7 @@ function safeRawEventsUrl(options: {
   nasSwitch: string;
   nasIp?: string;
   nasPort?: string;
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -528,6 +529,7 @@ export function NetworkAccessLensPage({
         nasSwitch: selectedRow.nasSwitch,
         nasIp: selectedRow.nasIp,
         nasPort: selectedRow.nasPort,
+        filter,
         earliest,
         latest,
       })

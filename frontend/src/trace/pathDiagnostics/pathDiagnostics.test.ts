@@ -17,6 +17,8 @@ import {
   buildTcpStallSearch,
   buildVmwareVdsMtuSearch,
 } from "./index";
+import { extractMtuReadings } from "./pathMtuAudit";
+import { buildGnmiMtuSearchJob, buildSc4snmpMtuSearchJob } from "./search";
 
 const baseHops: TraceHop[] = [
   {
@@ -614,6 +616,307 @@ describe("pathMtuAudit", () => {
     expect(trace.notes.some((n) => n.includes("9216 B"))).toBe(true);
     expect(trace.notes.some((n) => n.includes("1500 B"))).toBe(false);
   });
+
+  it("Finding 9: never returns status ok when ICMP Packet Too Big toward src is observed", () => {
+    const hopA: TraceHop = {
+      kind: "switch",
+      device: "leaf-101",
+      label: "leaf-101",
+      in: "Ethernet1/1",
+      evidence: "observed",
+      sources: ["Stream NetFlow"],
+      seen: ["Ethernet1/1"],
+    };
+    const hopB: TraceHop = {
+      kind: "switch",
+      device: "leaf-102",
+      label: "leaf-102",
+      in: "Ethernet1/1",
+      evidence: "observed",
+      sources: ["Stream NetFlow"],
+      seen: ["Ethernet1/1"],
+    };
+    const rows = [
+      {
+        sourcetype: "cisco:dc:nexus9k:dme",
+        scope: "dc1:prod",
+        _time: 100,
+        host: "leaf-101",
+        component: "l1PhysIf",
+        interface: "Ethernet1/1",
+        mtu: 1500,
+      },
+      {
+        sourcetype: "cisco:dc:nexus9k:dme",
+        scope: "dc1:prod",
+        _time: 100,
+        host: "leaf-102",
+        component: "l1PhysIf",
+        interface: "Ethernet1/1",
+        mtu: 1500,
+      },
+      {
+        sourcetype: "stream:icmp",
+        src_ip: "192.0.2.254",
+        dest_ip: "10.10.20.11",
+        type: 3,
+        code: 4,
+        _time: 105,
+      },
+    ];
+
+    const result = auditPathMtu([hopA, hopB], rows, {
+      src: "10.10.20.11",
+      dst: "203.0.113.10",
+      scope: "dc1:prod",
+      earliest: 50,
+      latest: 150,
+    });
+
+    expect(result.status).toBe("partial");
+    expect(result.icmpPtbCount).toBe(1);
+    expect(result.mismatchedHopCount).toBe(0);
+    expect(result.summary).toMatch(/ICMP Packet Too Big observed/i);
+  });
+
+  it("Finding 9: requires ICMP PTB toward trace src and respects next_hop_mtu context", () => {
+    const switchHigh: TraceHop = {
+      kind: "switch",
+      device: "leaf-101",
+      label: "leaf-101",
+      in: "Ethernet1/1",
+      evidence: "observed",
+      sources: ["Stream NetFlow"],
+      seen: ["Ethernet1/1"],
+    };
+    const switchLow: TraceHop = {
+      kind: "switch",
+      device: "leaf-102",
+      label: "leaf-102",
+      in: "Ethernet1/1",
+      evidence: "observed",
+      sources: ["Stream NetFlow"],
+      seen: ["Ethernet1/1"],
+    };
+    const commonRows = [
+      {
+        sourcetype: "cisco:dc:nexus9k:dme",
+        scope: "dc1:prod",
+        _time: 100,
+        host: "leaf-101",
+        component: "l1PhysIf",
+        interface: "Ethernet1/1",
+        mtu: 9000,
+      },
+      {
+        sourcetype: "cisco:dc:nexus9k:dme",
+        scope: "dc1:prod",
+        _time: 100,
+        host: "leaf-102",
+        component: "l1PhysIf",
+        interface: "Ethernet1/1",
+        mtu: 1500,
+      },
+    ];
+
+    // PTB addressed to dst (not src) must not be attributed to this trace
+    const ptbToDst = auditPathMtu(
+      [switchHigh, switchLow],
+      [
+        ...commonRows,
+        {
+          sourcetype: "stream:icmp",
+          src_ip: "192.0.2.254",
+          dest_ip: "203.0.113.10",
+          type: 3,
+          code: 4,
+          _time: 105,
+        },
+      ],
+      {
+        src: "10.10.20.11",
+        dst: "203.0.113.10",
+        scope: "dc1:prod",
+        earliest: 50,
+        latest: 150,
+      },
+    );
+    expect(ptbToDst.icmpPtbCount).toBe(0);
+    expect(ptbToDst.mismatchedHopCount).toBe(0);
+    expect(ptbToDst.status).toBe("ok");
+
+    // PTB toward src with next_hop_mtu=1280 does not badge a 1500 hop as the constriction,
+    // while keeping overall status partial so the PTB signal is not masked as ok.
+    const ptbDifferentMtu = auditPathMtu(
+      [switchHigh, switchLow],
+      [
+        ...commonRows,
+        {
+          sourcetype: "stream:icmp",
+          src_ip: "192.0.2.254",
+          dest_ip: "10.10.20.11",
+          type: 3,
+          code: 4,
+          next_hop_mtu: 1280,
+          _time: 105,
+        },
+      ],
+      {
+        src: "10.10.20.11",
+        dst: "203.0.113.10",
+        scope: "dc1:prod",
+        earliest: 50,
+        latest: 150,
+      },
+    );
+    expect(ptbDifferentMtu.icmpPtbCount).toBe(1);
+    expect(ptbDifferentMtu.mismatchedHopCount).toBe(0);
+    expect(ptbDifferentMtu.hops[1].mtuAudit?.badge).toBeUndefined();
+    expect(ptbDifferentMtu.status).toBe("partial");
+  });
+
+  it("Finding 9: treats only retransmission or zero-progress signals as TCP stalls, ignoring resets/refused/single dupes", () => {
+    const result = auditPathMtu(
+      baseHops,
+      [
+        {
+          sourcetype: "vmware:inv:hostsystem",
+          scope: "dc1:prod",
+          _time: 95,
+          hypervisor_name: "esx-01",
+          changeSet: {
+            config: {
+              network: {
+                proxySwitch: {
+                  HostProxySwitch: [{ dvsName: "dvs-prod", mtu: 9000 }],
+                },
+              },
+            },
+          },
+        },
+        {
+          sourcetype: "cisco:dc:nexus9k:dme",
+          scope: "dc1:prod",
+          _time: 98,
+          host: "leaf-101",
+          component: "l1PhysIf",
+          interface: "Ethernet1/1",
+          mtu: 1500,
+        },
+        // Reset, refused, canceled, single duplicate, and capture missing packets alone must not count as stalls
+        {
+          sourcetype: "stream:tcp",
+          src_ip: "10.10.20.11",
+          dest_ip: "203.0.113.10",
+          tcp_status: 1,
+          canceled: 1,
+          refused: 1,
+          duplicate_packets_out: 1,
+          missing_packets_in: 3,
+          bytes_out: 1200,
+          bytes_in: 800,
+          time_taken: 50_000,
+          _time: 105,
+        },
+      ],
+      {
+        src: "10.10.20.11",
+        dst: "203.0.113.10",
+        scope: "dc1:prod",
+        earliest: 0,
+        latest: 200,
+      },
+    );
+
+    expect(result.tcpStallCount).toBe(0);
+    expect(result.mismatchedHopCount).toBe(0);
+    expect(result.hops[2].mtuAudit?.badge).toBeUndefined();
+  });
+
+  it("Finding 9: does not flag normal 1500 edge/firewall hops against 9216 core fabric", () => {
+    const edgeFabricPath: TraceHop[] = [
+      {
+        kind: "endpoint",
+        device: "vm-client-01",
+        label: "vm-client-01",
+        in: "eth0",
+        evidence: "observed",
+        sources: [],
+        seen: ["eth0"],
+      },
+      {
+        kind: "switch",
+        device: "leaf-101",
+        label: "leaf-101",
+        in: "Ethernet1/1",
+        evidence: "observed",
+        sources: ["Stream NetFlow"],
+        seen: ["Ethernet1/1"],
+      },
+      {
+        kind: "firewall",
+        device: "ftd-edge",
+        label: "ftd-edge",
+        in: "inside",
+        evidence: "observed",
+        sources: ["FTD eStreamer"],
+        seen: ["inside"],
+      },
+    ];
+    const result = auditPathMtu(
+      edgeFabricPath,
+      [
+        {
+          sourcetype: "otel:gnmi",
+          "atlas.scope": "dc1:prod",
+          "server.address": "192.0.2.10:50051",
+          "atlas.interface": "eth0",
+          _time: 100,
+          metric_name: "openconfig.interfaces.interface.state.mtu",
+          value: 1500,
+        },
+        {
+          sourcetype: "cisco:dc:nexus9k:dme",
+          scope: "dc1:prod",
+          _time: 100,
+          host: "leaf-101",
+          component: "l1PhysIf",
+          interface: "Ethernet1/1",
+          mtu: 9216,
+        },
+        {
+          sourcetype: "sc4snmp:event",
+          scope: "dc1:prod",
+          _time: 100,
+          host: "ftd-edge:161",
+          ifName: "inside",
+          ifMtu: 1500,
+        },
+        // Even with a TCP stall on the flow, 1500 edge -> 9216 fabric -> 1500 firewall is not an MTU mismatch
+        {
+          sourcetype: "stream:tcp",
+          src_ip: "10.10.20.11",
+          dest_ip: "203.0.113.10",
+          bytes_out: 4000,
+          bytes_in: 0,
+          time_taken: 2_500_000,
+          _time: 105,
+        },
+      ],
+      {
+        src: "10.10.20.11",
+        dst: "203.0.113.10",
+        scope: "dc1:prod",
+        earliest: 50,
+        latest: 150,
+      },
+    );
+
+    expect(result.tcpStallCount).toBe(1);
+    expect(result.mismatchedHopCount).toBe(0);
+    expect(result.hops[2].mtuAudit?.badge).toBeUndefined();
+    expect(result.hops[2].mtuAudit?.status).toBe("ok");
+  });
 });
 
 describe("asymmetricRouting", () => {
@@ -1091,6 +1394,90 @@ describe("asymmetricRouting", () => {
     expect(result.hops[0].routingDiagnostics?.coverage).toBe("covered");
     expect(result.hops[1].routingDiagnostics?.coverage).toBe("not_covered");
   });
+
+  it("does not flag a reverse-initiated FTD session whose responder counters confirm both directions", () => {
+    const result = auditAsymmetricRouting(
+      baseHops,
+      [
+        {
+          sourcetype: "cisco:sfw:estreamer",
+          Device: "ftd-edge",
+          DeviceIP: "192.0.2.1",
+          InitiatorIP: "203.0.113.10",
+          ResponderIP: "10.10.20.11",
+          AC_RuleAction: "Allow",
+          InitiatorPackets: 3,
+          ResponderPackets: 4,
+          InitiatorBytes: 500,
+          ResponderBytes: 3100,
+          _time: 100,
+        },
+      ],
+      { src: "10.10.20.11", dst: "203.0.113.10", scope: "dc1:prod" },
+    );
+
+    expect(result.asymmetricFirewallFindings).toHaveLength(0);
+    expect(result.observers[0].directionRole).toBe("bidirectional");
+    expect(result.status).toBe("symmetric_observed");
+  });
+
+  it("stays partial when one switch sees only forward and another only reverse", () => {
+    const result = auditAsymmetricRouting(
+      baseHops,
+      [
+        {
+          sourcetype: "stream:netflow",
+          exporter_ip: "10.1.1.1",
+          src_ip: "10.10.20.11",
+          dest_ip: "203.0.113.10",
+          _time: 100,
+        },
+        {
+          sourcetype: "stream:netflow",
+          exporter_ip: "10.9.9.9",
+          src_ip: "203.0.113.10",
+          dest_ip: "10.10.20.11",
+          _time: 101,
+        },
+      ],
+      { src: "10.10.20.11", dst: "203.0.113.10", scope: "dc1:prod" },
+    );
+
+    expect(result.forwardObserverCount).toBe(1);
+    expect(result.reverseObserverCount).toBe(1);
+    expect(result.status).toBe("partial");
+  });
+
+  it("treats FTD observation rows without permits as not allowed and drops rows without endpoints", () => {
+    const result = auditAsymmetricRouting(
+      baseHops,
+      [
+        {
+          row_type: "observation",
+          flow_source: "ftd",
+          direction: "forward",
+          observer: "ftd-edge",
+          observer_device: "ftd-edge",
+          src: "10.10.20.11",
+          dst: "203.0.113.10",
+          records: 1,
+        },
+        {
+          row_type: "observation",
+          flow_source: "netflow",
+          direction: "reverse",
+          observer: "leaf-101",
+          observer_device: "leaf-101",
+          records: 1,
+        },
+      ],
+      { src: "10.10.20.11", dst: "203.0.113.10", scope: "dc1:prod" },
+    );
+
+    expect(result.observers).toHaveLength(1);
+    expect(result.observers[0].firewallAllowForwardCount).toBe(0);
+    expect(result.asymmetricFirewallFindings).toHaveLength(0);
+  });
 });
 
 describe("pathDiagnostics SPL builders", () => {
@@ -1148,35 +1535,102 @@ describe("pathDiagnostics SPL builders", () => {
     );
     expect(snmpEventSpl).not.toContain("_raw");
 
-    const snmpMstatsSpl = buildSc4snmpMtuSearch({
+    const snmpMstatsJob = buildSc4snmpMtuSearchJob({
       index: "netmetrics",
       mode: "mstats",
+      scope: "dc1:prod",
       earliest: 100,
       latest: 200,
     });
+    expect(snmpMstatsJob.earliest).toBe(100);
+    expect(snmpMstatsJob.latest).toBe(200);
+    const snmpMstatsSpl = snmpMstatsJob.search;
     expect(snmpMstatsSpl).toContain('fillnull_value="-"');
     expect(snmpMstatsSpl).toContain("sc4snmp.IF-MIB.ifMtu");
     expect(snmpMstatsSpl).toContain('index="netmetrics"');
+    expect(snmpMstatsSpl).toContain('"atlas.scope"="dc1:prod"');
+    expect(snmpMstatsSpl).toContain(
+      'BY "atlas.scope" sourcetype host ifName ifIndex',
+    );
+    expect(snmpMstatsSpl).toContain(
+      'latest_time("sc4snmp.IF-MIB.ifMtu") AS _time',
+    );
+    expect(snmpMstatsSpl).toContain('eval metric_name="sc4snmp.IF-MIB.ifMtu"');
     expect(snmpMstatsSpl).toContain("| head ");
-    expect(snmpMstatsSpl.indexOf("earliest=100")).toBeLessThan(
-      snmpMstatsSpl.indexOf("WHERE "),
-    );
-    expect(snmpMstatsSpl.slice(snmpMstatsSpl.indexOf("WHERE "))).not.toContain(
-      "earliest=",
-    );
+    expect(snmpMstatsSpl).not.toContain("earliest=");
+    expect(
+      buildSc4snmpMtuSearch({
+        index: "netmetrics",
+        mode: "mstats",
+        scope: "dc1:prod",
+        earliest: 100,
+        latest: 200,
+      }),
+    ).toBe(snmpMstatsSpl);
 
-    const gnmiSpl = buildGnmiMtuSearch({
+    const gnmiJob = buildGnmiMtuSearchJob({
       index: "otel_metrics",
       scope: "dc1:prod",
       earliest: 100,
       latest: 200,
     });
+    expect(gnmiJob.earliest).toBe(100);
+    expect(gnmiJob.latest).toBe(200);
+    const gnmiSpl = gnmiJob.search;
     expect(gnmiSpl).toContain('fillnull_value="-"');
     expect(gnmiSpl).toContain("openconfig.interfaces.interface.state.mtu");
-    expect(gnmiSpl.indexOf("earliest=100")).toBeLessThan(
-      gnmiSpl.indexOf("WHERE "),
+    expect(gnmiSpl).toContain(
+      'BY "atlas.scope" sourcetype "gnmi.target" "server.address" "atlas.interface" "atlas.ifindex"',
     );
-    expect(gnmiSpl.slice(gnmiSpl.indexOf("WHERE "))).not.toContain("earliest=");
+    expect(gnmiSpl).toContain(
+      'latest_time("openconfig.interfaces.interface.state.mtu") AS _time',
+    );
+    expect(gnmiSpl).toContain(
+      'eval metric_name="openconfig.interfaces.interface.state.mtu"',
+    );
+    expect(gnmiSpl).not.toContain("earliest=");
+    expect(
+      buildGnmiMtuSearch({
+        index: "otel_metrics",
+        scope: "dc1:prod",
+        earliest: 100,
+        latest: 200,
+      }),
+    ).toBe(gnmiSpl);
+
+    // Round-trip: rows shaped like the updated mstats builders parse cleanly in extractMtuReadings
+    const roundTripReadings = extractMtuReadings(
+      [
+        {
+          "atlas.scope": "dc1:prod",
+          sourcetype: "sc4snmp_metrics",
+          host: "192.0.2.14:161",
+          ifName: "Ethernet1/1",
+          ifIndex: "101",
+          ifMtu: "1500",
+          metric_name: "sc4snmp.IF-MIB.ifMtu",
+          _time: 150,
+        },
+        {
+          "atlas.scope": "dc1:prod",
+          sourcetype: "otel:gnmireverse",
+          "gnmi.target": "192.0.2.13",
+          "server.address": "-",
+          "atlas.interface": "Ethernet1/2",
+          "atlas.ifindex": "102",
+          mtu: "9216",
+          metric_name: "openconfig.interfaces.interface.state.mtu",
+          _time: 150,
+        },
+      ],
+      { scope: "dc1:prod", earliest: 100, latest: 200 },
+    );
+    expect(roundTripReadings).toHaveLength(2);
+    expect(roundTripReadings[0].sourceKind).toBe("sc4snmp_ifmib");
+    expect(roundTripReadings[0].mtu).toBe(1500);
+    expect(roundTripReadings[1].sourceKind).toBe("otel_gnmi");
+    expect(roundTripReadings[1].device).toBe("192.0.2.13");
+    expect(roundTripReadings[1].mtu).toBe(9216);
 
     const icmpSpl = buildIcmpPtbSearch({
       index: "netflow",
@@ -1186,18 +1640,26 @@ describe("pathDiagnostics SPL builders", () => {
       latest: 200,
     });
     expect(icmpSpl).toContain('sourcetype="stream:icmp"');
+    expect(icmpSpl).toContain('cidrmatch("10.10.20.11/32",dest_ip)');
+    expect(icmpSpl).toContain('cidrmatch("::ffff:10.10.20.11/128",dest_ip)');
+    expect(icmpSpl.indexOf("| where ")).toBeLessThan(
+      icmpSpl.indexOf("| head "),
+    );
     expect(icmpSpl.indexOf("| head ")).toBeLessThan(
       icmpSpl.indexOf("| table "),
     );
 
     const tcpSpl = buildTcpStallSearch({
       index: "netflow",
-      srcIp: "10.10.20.11",
-      dstIp: "203.0.113.10",
+      srcIp: "2001:0db8:0000:0000:0000:0000:0000:0001",
+      dstIp: "2001:db8::2",
       earliest: 100,
       latest: 200,
     });
     expect(tcpSpl).toContain('sourcetype="stream:tcp"');
+    expect(tcpSpl).toContain('cidrmatch("2001:db8::1/128",src_ip)');
+    expect(tcpSpl).toContain('cidrmatch("2001:db8::2/128",dest_ip)');
+    expect(tcpSpl.indexOf("| where ")).toBeLessThan(tcpSpl.indexOf("| head "));
 
     const sflowSpl = buildObserverDirectionSearch({
       index: "netflow",
@@ -1207,6 +1669,10 @@ describe("pathDiagnostics SPL builders", () => {
       earliest: 100,
       latest: 200,
     });
+    expect(sflowSpl).toContain('cidrmatch("::ffff:10.10.20.11/128",src_ip)');
+    expect(sflowSpl.indexOf("| where ")).toBeLessThan(
+      sflowSpl.indexOf("| head "),
+    );
     expect(sflowSpl).not.toContain("http_url");
     expect(sflowSpl).not.toContain("src_user");
     expect(sflowSpl).not.toContain("dest_user");

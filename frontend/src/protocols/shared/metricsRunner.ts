@@ -10,6 +10,7 @@ import {
   MAX_METRICS_WINDOW_SECONDS,
   sourceForLens,
   type BaseProtocolProfile,
+  type ProtocolFilter,
   type ProtocolLensId,
   type ProtocolSourceOutcome,
 } from "./contract";
@@ -49,12 +50,17 @@ export interface MetricFilterClause {
   values: readonly string[];
 }
 
+export type MetricFilterCondition =
+  | MetricFilterClause
+  | { all: readonly MetricFilterCondition[] }
+  | { any: readonly MetricFilterCondition[] };
+
 export interface BoundedMetricsSummaryOptions {
   lens: ProtocolLensId;
   profile: BaseProtocolProfile;
   metrics: readonly MetricSeriesSpec[];
   dimensions: readonly string[];
-  filters?: readonly MetricFilterClause[];
+  filters?: readonly MetricFilterCondition[];
   rankBy?: string;
   /** Keep the lowest ranked values when capped (e.g. down=0 states). */
   rankOrder?: "asc" | "desc";
@@ -147,11 +153,148 @@ function validateMetricsWindow(earliest: number, latest: number): void {
   }
 }
 
+function compileMetricFilterCondition(
+  lens: ProtocolLensId,
+  condition: MetricFilterCondition,
+): string {
+  if ("any" in condition) {
+    if (!condition.any.length || condition.any.length > 64) {
+      throw new Error("Metrics OR filter group must contain 1..64 conditions.");
+    }
+    const parts = condition.any.map((c) =>
+      compileMetricFilterCondition(lens, c),
+    );
+    return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+  }
+  if ("all" in condition) {
+    if (!condition.all.length || condition.all.length > 64) {
+      throw new Error(
+        "Metrics AND filter group must contain 1..64 conditions.",
+      );
+    }
+    const parts = condition.all.map((c) =>
+      compileMetricFilterCondition(lens, c),
+    );
+    return parts.length === 1 ? parts[0] : `(${parts.join(" AND ")})`;
+  }
+  const clause = condition;
+  if (!METRIC_DIMENSION_RE.test(clause.field)) {
+    throw new Error(`Invalid metrics filter field "${clause.field}".`);
+  }
+  if (!isFieldAllowedForLens(lens, clause.field)) {
+    throw new Error(
+      `Metrics filter field "${clause.field}" is not allowlisted for protocol lens "${lens}".`,
+    );
+  }
+  if (!clause.values.length || clause.values.length > 64) {
+    throw new Error(
+      `Metrics filter "${clause.field}" must provide 1..64 literal values.`,
+    );
+  }
+  const quotedVals = clause.values.map((v) => `"${literal(v, 128)}"`);
+  const lhs = quoteDimIdent(clause.field);
+  if (clause.op === "IN") {
+    return `${lhs} IN (${quotedVals.join(", ")})`;
+  }
+  if (clause.op === "=" || clause.op === "!=") {
+    if (quotedVals.length !== 1) {
+      throw new Error(
+        `Metrics filter "${clause.field}" with "${clause.op}" requires exactly 1 value.`,
+      );
+    }
+    return `${lhs}${clause.op}${quotedVals[0]}`;
+  }
+  throw new Error(
+    `Unsupported metrics filter operator "${String(clause.op)}".`,
+  );
+}
+
+/**
+ * Builds literal-quoted `| mstats WHERE` filter conditions for probe/check
+ * endpoints (`srcField` -> `dstField`) and optional L4 `portField`, supporting
+ * both directional (`src -> dst`) and bidirectional (`A <-> B` or single
+ * endpoint in either role) filtering.
+ */
+export function buildMetricFlowEndpointFilters(options: {
+  filter?: ProtocolFilter;
+  srcField: string;
+  dstField: string;
+  portField?: string;
+  deviceField?: string;
+}): MetricFilterCondition[] {
+  const {
+    filter,
+    srcField,
+    dstField,
+    portField,
+    deviceField = srcField,
+  } = options;
+  if (!filter) return [];
+  const filters: MetricFilterCondition[] = [];
+
+  if (filter.device) {
+    filters.push({ field: deviceField, op: "=", values: [filter.device] });
+  }
+
+  if (filter.bidirectional) {
+    if (filter.src && filter.dst) {
+      filters.push({
+        any: [
+          {
+            all: [
+              { field: srcField, op: "=", values: [filter.src] },
+              { field: dstField, op: "=", values: [filter.dst] },
+            ],
+          },
+          {
+            all: [
+              { field: srcField, op: "=", values: [filter.dst] },
+              { field: dstField, op: "=", values: [filter.src] },
+            ],
+          },
+        ],
+      });
+    } else if (filter.src || filter.dst) {
+      const target = (filter.src ?? filter.dst)!;
+      if (srcField === dstField) {
+        filters.push({ field: srcField, op: "=", values: [target] });
+      } else {
+        filters.push({
+          any: [
+            { field: srcField, op: "=", values: [target] },
+            { field: dstField, op: "=", values: [target] },
+          ],
+        });
+      }
+    }
+  } else {
+    if (
+      filter.src &&
+      !(
+        filter.device &&
+        deviceField === srcField &&
+        filter.src === filter.device
+      )
+    ) {
+      filters.push({ field: srcField, op: "=", values: [filter.src] });
+    }
+    if (filter.dst) {
+      filters.push({ field: dstField, op: "=", values: [filter.dst] });
+    }
+  }
+
+  if (filter.port && portField) {
+    filters.push({ field: portField, op: "=", values: [filter.port] });
+  }
+
+  return filters;
+}
+
 function validateSpecsAndDimensions(
   lens: ProtocolLensId,
   metrics: readonly MetricSeriesSpec[],
   dimensions: readonly string[],
-  filters?: readonly MetricFilterClause[],
+  filters?: readonly MetricFilterCondition[],
 ): { aggClause: string; dimClause: string; filterClause: string } {
   if (!metrics.length) {
     throw new Error(
@@ -195,38 +338,9 @@ function validateSpecsAndDimensions(
     }
     dimParts.push(quoteDimIdent(dim));
   }
-  const filterParts: string[] = [];
-  for (const clause of filters ?? []) {
-    if (!METRIC_DIMENSION_RE.test(clause.field)) {
-      throw new Error(`Invalid metrics filter field "${clause.field}".`);
-    }
-    if (!isFieldAllowedForLens(lens, clause.field)) {
-      throw new Error(
-        `Metrics filter field "${clause.field}" is not allowlisted for protocol lens "${lens}".`,
-      );
-    }
-    if (!clause.values.length || clause.values.length > 64) {
-      throw new Error(
-        `Metrics filter "${clause.field}" must provide 1..64 literal values.`,
-      );
-    }
-    const quotedVals = clause.values.map((v) => `"${literal(v, 128)}"`);
-    const lhs = quoteDimIdent(clause.field);
-    if (clause.op === "IN") {
-      filterParts.push(`${lhs} IN (${quotedVals.join(", ")})`);
-    } else if (clause.op === "=" || clause.op === "!=") {
-      if (quotedVals.length !== 1) {
-        throw new Error(
-          `Metrics filter "${clause.field}" with "${clause.op}" requires exactly 1 value.`,
-        );
-      }
-      filterParts.push(`${lhs}${clause.op}${quotedVals[0]}`);
-    } else {
-      throw new Error(
-        `Unsupported metrics filter operator "${String(clause.op)}".`,
-      );
-    }
-  }
+  const filterParts = (filters ?? []).map((cond) =>
+    compileMetricFilterCondition(lens, cond),
+  );
   return {
     aggClause: aggParts.join(" "),
     dimClause: dimParts.join(" "),
@@ -306,7 +420,7 @@ export function buildBoundedMstatsTrendSpl(
     options.spanSeconds,
   );
   const idx = literal(options.profile.index, 80);
-  const combinedFilters: MetricFilterClause[] = [
+  const combinedFilters: MetricFilterCondition[] = [
     ...(options.filters ?? []),
     {
       field: options.entityField,
@@ -328,6 +442,59 @@ export function buildBoundedMstatsTrendSpl(
 }
 
 const MSTATS_FILLNULL_SENTINEL = "-";
+
+const metricsIndexVisibility = new Map<string, Promise<boolean>>();
+
+/**
+ * Checks whether a Splunk metrics index is visible to the caller's role.
+ *
+ * Uses `/services/data/indexes` with `datatype=metric` rather than:
+ * - `| eventcount summarize=false`, which does not reliably inventory
+ *   `datatype=metric` indexes across Splunk roles/versions, or
+ * - `| mcatalog`, which returns 0 rows for an empty-but-visible metrics index.
+ *
+ * Cached per session; probe failures (e.g. missing REST capability) fall back
+ * to `true` and clear the cache so empty visible indexes are never falsely
+ * reported as blocked.
+ */
+async function isMetricsIndexVisible(
+  client: SearchClient,
+  lens: ProtocolLensId,
+  index: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const cached = metricsIndexVisibility.get(index);
+  if (cached) return cached;
+  const probeQueued = queuedSearchSignal(signal);
+  const probe = optionalJobs
+    .run(sourceForLens(lens), `metrics-index-visibility:${index}`, client, {
+      search: `| rest /services/data/indexes datatype=metric count=0 | search title="${literal(index, 80)}" disabled!=1 disabled!="true" | head 1 | table title`,
+      earliest: "0",
+      latest: "now",
+      maxRows: 1,
+      allowEmpty: true,
+      overflow: "truncate",
+      signal: probeQueued.signal,
+      onLifecycle: probeQueued.onLifecycle,
+    })
+    .then((result) => result.rows.length > 0)
+    .finally(() => {
+      probeQueued.dispose();
+    });
+  metricsIndexVisibility.set(index, probe);
+  try {
+    return await probe;
+  } catch (error) {
+    metricsIndexVisibility.delete(index);
+    if (signal.aborted) throw error;
+    return true;
+  }
+}
+
+/** Test hook: forget cached metrics index visibility between cases. */
+export function resetMetricsIndexVisibilityCache(): void {
+  metricsIndexVisibility.clear();
+}
 
 function stripFillnullSentinels(
   row: ProtocolRow,
@@ -408,6 +575,21 @@ async function dispatchMetricsSpl(
       }
       return projected;
     });
+    if (
+      rows.length === 0 &&
+      client.verifiesIndexVisibility &&
+      !(await isMetricsIndexVisible(client, lens, profile.index, signal))
+    ) {
+      return {
+        rows: [],
+        capped: false,
+        outcome: {
+          ...outcomeBase,
+          state: "blocked",
+          detail: `Metrics index ${profile.index} is not visible to your role; check its searchable indexes.`,
+        },
+      };
+    }
     return {
       rows,
       capped,

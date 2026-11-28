@@ -15,8 +15,8 @@ Synthetic fixtures for `frontend/src/data/otelNetworkAdapters/` and `tests/splun
 | Metric / Field | Scraper | Status | Notes |
 | --- | --- | --- | --- |
 | `cisco.device.up` | `system` | **Unverified live** (upstream `development` stability) | `1` = SSH scrape succeeded, `0` = SSH scrape failed (does not prove switch data-plane down) |
-| `system.cpu.utilization` | `system` | **Unverified live** (`development` stability) | Unit may arrive as `[0..1]` ratio or `[0..100]` percent depending on collector pipeline |
-| `system.memory.utilization` | `system` | **Unverified live** (`development` stability) | Unit may arrive as `[0..1]` ratio or `[0..100]` percent |
+| `system.cpu.utilization` | `system` | **Unverified live** (`development` stability) | Requires an explicit `unit` (`%`/`percent` or `1`/`ratio`) or `utilizationScale` option; unitless values are withheld as `unreported` |
+| `system.memory.utilization` | `system` | **Unverified live** (`development` stability) | Requires an explicit `unit` (`%`/`percent` or `1`/`ratio`) or `utilizationScale` option; unitless values are withheld as `unreported` |
 | `system.network.io` | `interfaces` | **Unverified live** (`development` stability) | Byte counter with `direction` (`receive` / `transmit`) |
 | `system.network.errors` | `interfaces` | **Unverified live** (`development` stability) | Per-interface error count with `direction` |
 | `system.network.packet.dropped` | `interfaces` | **Unverified live** (`development` stability) | Per-interface drop count with `direction` |
@@ -40,7 +40,7 @@ Synthetic fixtures for `frontend/src/data/otelNetworkAdapters/` and `tests/splun
 | `service.name`, `k8s.cluster.name`, `k8s.namespace.name`, `k8s.pod.name`, `k8s.node.name` | Resource attributes | **Unverified live** | Requires Kubernetes attributes processor in collector pipeline |
 | `server.address`, `server.port`, `network.peer.address`, `network.peer.port`, `network.transport`, `network.protocol.name` | Network attributes | **Unverified live** | OTel SemConv v1.23+ network attributes |
 | `http.request.method`, `http.response.status_code`, `rpc.system`, `db.system` | L7 attributes | **Unverified live** | Query strings, full URLs, SQL statements, cookies, and auth headers are excluded |
-| `http.server.request.duration`, `http.client.request.duration`, `rpc.server.duration`, `db.client.operation.duration` | OTLP Metrics | **Unverified live** | Optional OBI metrics path via `| mstats` |
+| `http.server.request.duration`, `http.client.request.duration`, `rpc.server.duration`, `db.client.operation.duration` | OTLP Metrics | **Unverified live** | Optional OBI metrics path via `| mstats` (OTel SemConv seconds `s`, scaled `x1000` to `latencyMs`) |
 
 ## 3. `k8s_net_events.ndjson` (`k8s_events` receiver)
 

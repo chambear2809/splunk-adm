@@ -9,7 +9,6 @@ export interface RemoteSaseExtraConfig {
   blockWarnCount?: number;
   flapWarnCount?: number;
   latencyWarnMs?: number;
-  lossWarnPct?: number;
 }
 
 export interface ResolvedRemoteSaseThresholds {
@@ -17,7 +16,6 @@ export interface ResolvedRemoteSaseThresholds {
   blockWarnCount: number;
   flapWarnCount: number;
   latencyWarnMs: number;
-  lossWarnPct: number;
 }
 
 export const DEFAULT_REMOTE_SASE_THRESHOLDS: ResolvedRemoteSaseThresholds = {
@@ -25,7 +23,6 @@ export const DEFAULT_REMOTE_SASE_THRESHOLDS: ResolvedRemoteSaseThresholds = {
   blockWarnCount: 1,
   flapWarnCount: 1,
   latencyWarnMs: 250,
-  lossWarnPct: 2,
 };
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
@@ -33,7 +30,6 @@ const ALLOWED_EXTRA_KEYS = new Set<string>([
   "blockWarnCount",
   "flapWarnCount",
   "latencyWarnMs",
-  "lossWarnPct",
 ]);
 
 const ALLOWED_SOURCE_KINDS = new Set<RemoteSaseSourceKind>([
@@ -114,14 +110,6 @@ export function validateRemoteSaseExtra(
       "latencyWarnMs",
       1,
       60_000,
-    );
-  }
-  if (extra.lossWarnPct !== undefined) {
-    out.lossWarnPct = validatePositiveInt(
-      extra.lossWarnPct,
-      "lossWarnPct",
-      1,
-      100,
     );
   }
   return Object.keys(out).length ? out : undefined;

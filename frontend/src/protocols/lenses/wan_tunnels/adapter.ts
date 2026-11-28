@@ -118,6 +118,7 @@ export const MERAKI_WAN_PROJECTED_FIELDS = [
   "uplink",
   "transport",
   "tunnel_name",
+  "local_system_ip",
   "peer",
   "ip",
   "status",
@@ -372,8 +373,12 @@ export function buildMerakiWanSearch(options: {
   predicates.push(
     ...buildFlowEndpointPredicates({
       filter: options.filter,
-      srcFields: ["ip"],
-      dstFields: ["peer"],
+      srcFields: ['"uplinks{}.publicIp"', "local_system_ip"],
+      dstFields: [
+        "ip",
+        '"merakiVpnPeers{}.networkName"',
+        '"merakiVpnPeers{}.networkId"',
+      ],
     }),
   );
   if (options.filter?.device) {
@@ -384,7 +389,9 @@ export function buildMerakiWanSearch(options: {
   }
   if (options.filter?.iface) {
     const iface = literal(options.filter.iface, 64);
-    predicates.push(`(uplink="${iface}" OR 'uplinks{}.interface'="${iface}")`);
+    predicates.push(
+      `(uplink="${iface}" OR "uplinks{}.interface"="${iface}" OR "merakiVpnPeers{}.jitterSummaries{}.senderUplink"="${iface}")`,
+    );
   }
   const tableClause = buildAllowedFieldsClause(
     "wan_tunnels",
@@ -398,6 +405,7 @@ export function buildMerakiWanSearch(options: {
     `device=coalesce(device, deviceName, serial, host), ` +
     `uplink=coalesce(uplink, mvindex('uplinks{}.interface', 0), mvindex('merakiVpnPeers{}.jitterSummaries{}.senderUplink', 0)), ` +
     `transport=coalesce(transport, uplink), ` +
+    `local_system_ip=coalesce(local_system_ip, mvindex('uplinks{}.publicIp', 0)), ` +
     `peer=coalesce(peer, mvindex('merakiVpnPeers{}.networkName', 0), mvindex('merakiVpnPeers{}.networkId', 0)), ` +
     `status=coalesce(status, deviceStatus, mvindex('uplinks{}.status', 0)), ` +
     `lossPercent=coalesce(lossPercent, mvindex('timeSeries{}.lossPercent', -1), mvindex('merakiVpnPeers{}.lossPercentageSummaries{}.avgLossPercentage', 0)), ` +
@@ -1084,17 +1092,22 @@ export function normalizeWanTunnelsRow(
 
     let uplinkStatus = "";
     let firstUplinkName = "";
+    let firstUplinkPublicIp = "";
     const uplinkNames: string[] = [];
+    const uplinkPublicIps: string[] = [];
     if (Array.isArray(row.uplinks) && row.uplinks.length > 0) {
       for (const item of row.uplinks) {
         const uObj = asObject(item);
         const uName = asString(uObj?.interface);
         if (uName) uplinkNames.push(uName);
+        const uPub = asString(uObj?.publicIp);
+        if (uPub) uplinkPublicIps.push(uPub);
       }
       const firstUplink = asObject(row.uplinks[0]);
       if (firstUplink) {
         firstUplinkName = asString(firstUplink.interface);
         uplinkStatus = asString(firstUplink.status);
+        firstUplinkPublicIp = asString(firstUplink.publicIp);
       }
     }
 
@@ -1116,9 +1129,15 @@ export function normalizeWanTunnelsRow(
     const tunnelName =
       asString(row.tunnel_name ?? row.tunnel) ||
       (peer ? `${uplink} · ${peer}` : `${device} ${uplink}`);
+    // Per Meraki API v1 getOrganizationDevicesUplinksLossAndLatency, `ip` is the
+    // probe destination IP, while local uplink public IP lives on uplinks[].publicIp.
     const ipRaw = asString(row.ip);
-    const localSystemIp = normalizeWanIp(ipRaw);
-    const remoteSystemIp = normalizeWanIp(peer);
+    const localIpRaw =
+      asString(row.local_system_ip ?? row.publicIp) ||
+      firstUplinkPublicIp ||
+      asString(row["uplinks{}.publicIp"]);
+    const localSystemIp = normalizeWanIp(localIpRaw);
+    const remoteSystemIp = normalizeWanIp(peer) ?? normalizeWanIp(ipRaw);
     const stateRaw =
       asString(row.status ?? row.state ?? row.deviceStatus) || uplinkStatus;
     const stateDown = Boolean(
@@ -1150,8 +1169,17 @@ export function normalizeWanTunnelsRow(
       tunnelName,
       uplinkNames,
     ]);
-    const srcAliases = collectUniqueStrings([localSystemIp]);
-    const dstAliases = collectUniqueStrings([remoteSystemIp, peer]);
+    const srcAliases = collectUniqueStrings([
+      localSystemIp,
+      localIpRaw,
+      uplinkPublicIps,
+    ]);
+    const dstAliases = collectUniqueStrings([
+      remoteSystemIp,
+      normalizeWanIp(ipRaw),
+      ipRaw,
+      peer,
+    ]);
 
     const nativeDetails: string[] = [];
     if (sourcetype) nativeDetails.push(`sourcetype: ${sourcetype}`);
@@ -1642,6 +1670,11 @@ const UNSUPPORTED_SRC_FILTER_FAMILIES = new Set<WanTunnelsSourceFamily>([
   "aruba_wan",
 ]);
 
+const UNQUALIFIED_WAN_FAMILIES = new Set<WanTunnelsSourceFamily>([
+  "aruba_edgeconnect",
+  "aruba_wan",
+]);
+
 const SRC_UNSUPPORTED_DETAIL_MARKER = "local IP (src) filtering is not covered";
 
 function isSrcUnsupportedOutcome(outcome: ProtocolSourceOutcome): boolean {
@@ -1889,69 +1922,92 @@ export function buildWanTunnelsAnalysis(options: {
       .map((e) => e.jitterMs)
       .filter((v): v is number => v !== undefined);
 
-    const counterVals = orderedEvents
-      .map((e) => e.flapCounter)
-      .filter((v): v is number => v !== undefined);
-    const counterDelta =
-      counterVals.length >= 2
-        ? Math.max(...counterVals) - Math.min(...counterVals)
-        : counterVals.length === 1 && counterVals[0] === 0
-          ? 0
-          : undefined;
-    let prevCounter: number | undefined;
+    // Group counter & state sequences per device so multi-device tunnels do not
+    // merge independent counters, and treat counter decreases as resets (summing positive deltas).
+    const eventsByDevice = new Map<string, NormalizedWanTunnelEvent[]>();
     for (const ev of orderedEvents) {
-      if (ev.flapCounter === undefined) continue;
-      if (prevCounter !== undefined && ev.flapCounter > prevCounter) {
-        flapSamples.push({
-          timestamp: ev.timestamp,
-          value: ev.flapCounter - prevCounter,
-        });
-        transitionEventSet.add(ev);
-      } else {
-        flapSamples.push({ timestamp: ev.timestamp, value: 0 });
-      }
-      prevCounter = ev.flapCounter;
+      const devKey = `${ev.device}\0${ev.localSystemIp ?? ""}`;
+      const list = eventsByDevice.get(devKey) ?? [];
+      list.push(ev);
+      eventsByDevice.set(devKey, list);
     }
+
+    let counterDeltaSum = 0;
+    let hasCounterDelta = false;
+    for (const devEvents of eventsByDevice.values()) {
+      const devCounters = devEvents.filter((e) => e.flapCounter !== undefined);
+      if (!devCounters.length) continue;
+      if (devCounters.length === 1) {
+        if (devCounters[0].flapCounter === 0) {
+          hasCounterDelta = true;
+          flapSamples.push({ timestamp: devCounters[0].timestamp, value: 0 });
+        }
+        continue;
+      }
+      hasCounterDelta = true;
+      let prevCounter = devCounters[0].flapCounter!;
+      flapSamples.push({ timestamp: devCounters[0].timestamp, value: 0 });
+      for (let i = 1; i < devCounters.length; i += 1) {
+        const ev = devCounters[i];
+        const curr = ev.flapCounter!;
+        if (curr > prevCounter) {
+          const delta = curr - prevCounter;
+          counterDeltaSum += delta;
+          flapSamples.push({ timestamp: ev.timestamp, value: delta });
+          transitionEventSet.add(ev);
+        } else {
+          // Decrease (counter reset) or unchanged -> 0 delta, advance baseline
+          flapSamples.push({ timestamp: ev.timestamp, value: 0 });
+        }
+        prevCounter = curr;
+      }
+    }
+    const counterDelta = hasCounterDelta ? counterDeltaSum : undefined;
 
     const hasSyslog = orderedEvents.some((e) => e.isSyslogStateEvent);
     let transitionFlaps: number | undefined;
     if (hasSyslog) {
       let syslogFlaps = 0;
-      let inDownState = false;
-      for (const ev of orderedEvents) {
-        if (!ev.isSyslogStateEvent) continue;
-        const isDown = Boolean(
-          ev.state && DOWN_OR_DEGRADED_STATE_RE.test(ev.state),
-        );
-        const isUp =
-          !isDown &&
-          Boolean(ev.state && UP_OR_RECOVERY_STATE_RE.test(ev.state));
-        if (isDown) {
-          if (!inDownState) {
-            syslogFlaps += 1;
-            inDownState = true;
-            flapSamples.push({ timestamp: ev.timestamp, value: 1 });
+      for (const devEvents of eventsByDevice.values()) {
+        let inDownState = false;
+        for (const ev of devEvents) {
+          if (!ev.isSyslogStateEvent) continue;
+          const isDown = Boolean(
+            ev.state && DOWN_OR_DEGRADED_STATE_RE.test(ev.state),
+          );
+          const isUp =
+            !isDown &&
+            Boolean(ev.state && UP_OR_RECOVERY_STATE_RE.test(ev.state));
+          if (isDown) {
+            if (!inDownState) {
+              syslogFlaps += 1;
+              inDownState = true;
+              flapSamples.push({ timestamp: ev.timestamp, value: 1 });
+              transitionEventSet.add(ev);
+            }
+          } else if (isUp) {
+            inDownState = false;
+            flapSamples.push({ timestamp: ev.timestamp, value: 0 });
             transitionEventSet.add(ev);
+          } else {
+            flapSamples.push({ timestamp: ev.timestamp, value: 0 });
           }
-        } else if (isUp) {
-          inDownState = false;
-          flapSamples.push({ timestamp: ev.timestamp, value: 0 });
-          transitionEventSet.add(ev);
-        } else {
-          flapSamples.push({ timestamp: ev.timestamp, value: 0 });
         }
       }
       transitionFlaps = syslogFlaps;
     } else {
-      const statePolls = orderedEvents.filter((e) => e.state !== undefined);
-      if (statePolls.length >= 2) {
-        let pollFlaps = 0;
+      let pollFlapsTotal = 0;
+      let hasPollFlaps = false;
+      for (const devEvents of eventsByDevice.values()) {
+        const statePolls = devEvents.filter((e) => e.state !== undefined);
+        if (statePolls.length < 2) continue;
+        hasPollFlaps = true;
         let prevState: "up" | "down" | undefined;
         for (const ev of statePolls) {
           const isDown = DOWN_OR_DEGRADED_STATE_RE.test(ev.state!);
           const isUp = !isDown && UP_OR_RECOVERY_STATE_RE.test(ev.state!);
           if (prevState === "up" && isDown) {
-            pollFlaps += 1;
+            pollFlapsTotal += 1;
             flapSamples.push({ timestamp: ev.timestamp, value: 1 });
             transitionEventSet.add(ev);
           } else {
@@ -1963,7 +2019,9 @@ export function buildWanTunnelsAnalysis(options: {
           if (isDown) prevState = "down";
           else if (isUp) prevState = "up";
         }
-        transitionFlaps = pollFlaps;
+      }
+      if (hasPollFlaps) {
+        transitionFlaps = pollFlapsTotal;
       }
     }
 
@@ -2167,6 +2225,9 @@ export function buildWanTunnelsAnalysis(options: {
     "sum",
   );
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "breached-tunnels",
@@ -2174,49 +2235,72 @@ export function buildWanTunnelsAnalysis(options: {
       value:
         coveredRows.length === 0 && breachedRows.length === 0
           ? "Not covered"
-          : formatCount(breachedRows.length),
+          : `${capPrefix}${formatCount(breachedRows.length)}`,
       ...(coveredRows.length > 0 || breachedRows.length > 0
         ? { unit: breachedRows.length === 1 ? "tunnel" : "tunnels" }
         : {}),
       status:
         breachedRows.length > 0
           ? "attention"
-          : coveredRows.length > 0
-            ? "ok"
-            : "not_covered",
+          : capped
+            ? "unknown"
+            : coveredRows.length > 0
+              ? "ok"
+              : "not_covered",
+      ...(capped
+        ? { hint: `Tunnels breaching SLA thresholds${capHintSuffix}` }
+        : {}),
       ...(breachSpark.length ? { sparkline: breachSpark } : {}),
     },
     {
       id: "peak-loss",
       label: "Peak Loss",
-      value: peakLoss !== undefined ? formatSlaValue(peakLoss) : "Not covered",
+      value:
+        peakLoss !== undefined
+          ? `${capPrefix}${formatSlaValue(peakLoss)}`
+          : "Not covered",
       ...(peakLoss !== undefined ? { unit: "%" } : {}),
       status:
         peakLoss === undefined
           ? "not_covered"
           : peakLoss >= thresholds.lossWarnPct
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped && peakLoss !== undefined
+        ? { hint: `Peak packet loss observed${capHintSuffix}` }
+        : {}),
       ...(lossSpark.length ? { sparkline: lossSpark } : {}),
     },
     {
       id: "peak-latency",
       label: "Peak Latency",
       value:
-        peakLatency !== undefined ? formatSlaValue(peakLatency) : "Not covered",
+        peakLatency !== undefined
+          ? `${capPrefix}${formatSlaValue(peakLatency)}`
+          : "Not covered",
       ...(peakLatency !== undefined ? { unit: "ms" } : {}),
       status:
         peakLatency === undefined
           ? "not_covered"
           : peakLatency >= thresholds.latencyWarnMs
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped && peakLatency !== undefined
+        ? { hint: `Peak tunnel latency observed${capHintSuffix}` }
+        : {}),
       ...(latencySpark.length ? { sparkline: latencySpark } : {}),
     },
     {
       id: "tunnel-flaps",
       label: "Tunnel Flaps",
-      value: totalFlaps !== undefined ? formatCount(totalFlaps) : "Not covered",
+      value:
+        totalFlaps !== undefined
+          ? `${capPrefix}${formatCount(totalFlaps)}`
+          : "Not covered",
       ...(totalFlaps !== undefined
         ? { unit: totalFlaps === 1 ? "flap" : "flaps" }
         : {}),
@@ -2225,7 +2309,12 @@ export function buildWanTunnelsAnalysis(options: {
           ? "not_covered"
           : totalFlaps >= thresholds.flapWarnCount
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped && totalFlaps !== undefined
+        ? { hint: `Tunnel flap count observed${capHintSuffix}` }
+        : {}),
       ...(flapSpark.length ? { sparkline: flapSpark } : {}),
     },
   ];
@@ -2470,6 +2559,19 @@ export function buildWanTunnelsAnalysis(options: {
     verdictStatus = "not_covered";
   }
 
+  const allUnqualified =
+    rows.length > 0 &&
+    rows.every((r) => UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily));
+  const anyUnqualified = rows.some((r) =>
+    UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily),
+  );
+  if (allUnqualified && verdictStatus === "ok") {
+    verdictStatus = "unknown";
+  }
+  if (anyUnqualified && !verdict.toLowerCase().includes("unqualified")) {
+    verdict = `${verdict.replace(/\.$/, "")}; selected Aruba source remains unqualified pending Splunkbase verification.`;
+  }
+
   const degradedForSources = anyDegraded || anyCappedOutcome;
   ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
     verdict,
@@ -2543,13 +2645,7 @@ function resolveSourcesForProfile(
   if (thresholds.sourceKind !== "auto") {
     return [thresholds.sourceKind];
   }
-  return [
-    "catalyst_sdwan",
-    "meraki",
-    "pan_vpn",
-    "fortigate_sdwan",
-    "aruba_edgeconnect",
-  ];
+  return ["catalyst_sdwan", "meraki", "pan_vpn", "fortigate_sdwan"];
 }
 
 function buildSearchForFamily(options: {

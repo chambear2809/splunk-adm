@@ -990,4 +990,61 @@ describe("investigateQosIcmp & summarizeQosIcmp", () => {
       ),
     ).rejects.toThrow();
   });
+
+  it("pushes down and re-filters bidirectional single-address and pair endpoint filters on icmp_check", async () => {
+    const icmpProfile = makeProfile({
+      id: "icmp-probe",
+      index: "otel_metrics",
+      extra: { sourceKind: "icmp_check" },
+    });
+    const singleSpl = buildQosIcmpCheckSummarySpl({
+      profile: icmpProfile,
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { src: "10.5.0.1", bidirectional: true },
+    });
+    expect(singleSpl).toContain('(host="10.5.0.1" OR dest_ip="10.5.0.1")');
+
+    const pairSpl = buildQosIcmpCheckSummarySpl({
+      profile: icmpProfile,
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { src: "10.5.0.1", dst: "10.5.0.2", bidirectional: true },
+    });
+    expect(pairSpl).toContain(
+      '((host="10.5.0.1" AND dest_ip="10.5.0.2") OR (host="10.5.0.2" AND dest_ip="10.5.0.1"))',
+    );
+
+    const res = await investigateQosIcmp(
+      {
+        search: vi.fn().mockResolvedValue({
+          rows: [
+            {
+              host: "10.5.0.2",
+              dest_ip: "10.5.0.1",
+              probe_rtt_ms: 12,
+              probe_loss_pct: 0,
+            },
+            {
+              host: "10.9.9.9",
+              dest_ip: "10.5.0.1",
+              probe_rtt_ms: 12,
+              probe_loss_pct: 0,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        }),
+      },
+      makeRequest({
+        filter: { src: "10.5.0.1", dst: "10.5.0.2", bidirectional: true },
+      }),
+      makeConfig([icmpProfile]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0].srcIp).toBe("10.5.0.2");
+    expect(res.rows[0].dstIp).toBe("10.5.0.1");
+  });
 });

@@ -1250,4 +1250,29 @@ describe("Task 2B.1: Infoblox DNS (UNQUALIFIED), Route 53 Resolver, and OTel dns
     expect(search).not.toHaveBeenCalled();
     expect(res.verdictStatus).toBe("not_covered");
   });
+
+  it("pushes down bidirectional endpoint predicates on host/resolver in dns_check mstats", () => {
+    const dnsProfile = makeProfile({
+      id: "dns-check-1",
+      index: "otel_metrics",
+      extra: { sourceKind: "dns_check" },
+    });
+    const singleSpl = buildDnsCheckSummarySpl({
+      profile: dnsProfile,
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { src: "10.8.0.10", bidirectional: true },
+    });
+    expect(singleSpl).toContain('(host="10.8.0.10" OR resolver="10.8.0.10")');
+
+    const pairSpl = buildDnsCheckSummarySpl({
+      profile: dnsProfile,
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { src: "10.8.0.10", dst: "10.8.0.53", bidirectional: true },
+    });
+    expect(pairSpl).toContain(
+      '((host="10.8.0.10" AND resolver="10.8.0.53") OR (host="10.8.0.53" AND resolver="10.8.0.10"))',
+    );
+  });
 });

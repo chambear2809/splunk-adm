@@ -106,7 +106,13 @@ function projectFixtureRows(
           /(?:PAT\s+pool|xlate\s+pool|pool)\s+([A-Za-z0-9._:/-]+)/i.exec(
             item.event,
           )?.[1];
-        const ratio = /(\d{1,12})\/(\d{1,12})/.exec(item.event);
+        const ratio =
+          /(?:connection|embryonic\s+connection|per-client\s+embryonic\s+connection)\s+limit\s+exceeded\s+(\d{1,12})\/(\d{1,12})/i.exec(
+            item.event,
+          );
+        const limitIds = new Set(["201003", "201011", "201012", "202011"]);
+        const activeCnt = msgId && limitIds.has(msgId) ? ratio?.[1] : undefined;
+        const limitCnt = msgId && limitIds.has(msgId) ? ratio?.[2] : undefined;
         const hasUser = /\b(?:Username|src_user|dest_user)\s*=/i.test(
           item.event,
         );
@@ -123,15 +129,15 @@ function projectFixtureRows(
         ]);
         const sourceMatch = !hasUser && msgId && allowed.has(msgId) ? "1" : "0";
         const parseOk =
-          sourceMatch === "1" && (pool || ratio?.[1] || ratio?.[2]) ? "1" : "0";
+          sourceMatch === "1" && (pool || activeCnt || limitCnt) ? "1" : "0";
         return {
           ...base,
           nat_msg_id: msgId,
           nat_pool: pool,
           nat_device: item.host,
-          nat_active_count: ratio?.[1],
-          nat_limit: ratio?.[2],
-          nat_timestamp: iso,
+          nat_active_count: activeCnt,
+          nat_limit: limitCnt,
+          nat_timestamp: String(item.time),
           nat_source_match: sourceMatch,
           nat_parse_ok: parseOk,
         };
@@ -325,12 +331,35 @@ function projectFixtureRows(
       const metricName =
         spath(body, "metric_name") ?? spath(body, "MetricName");
       const pool = spath(body, "dimensions.NatGatewayId");
-      const val =
-        spath(body, "Sum") ??
-        spath(body, "Maximum") ??
-        spath(body, "Average") ??
-        spath(body, "Minimum") ??
-        spath(body, "SampleCount");
+      const isActiveConn = metricName === "ActiveConnectionCount";
+      const val = isActiveConn
+        ? (spath(body, "Maximum") ??
+          spath(body, "Average") ??
+          spath(body, "Minimum") ??
+          spath(body, "Sum") ??
+          spath(body, "SampleCount"))
+        : (spath(body, "Sum") ??
+          spath(body, "Maximum") ??
+          spath(body, "Average") ??
+          spath(body, "Minimum") ??
+          spath(body, "SampleCount"));
+      const stat = isActiveConn
+        ? spath(body, "Maximum") !== undefined
+          ? "Maximum"
+          : spath(body, "Average") !== undefined
+            ? "Average"
+            : spath(body, "Minimum") !== undefined
+              ? "Minimum"
+              : spath(body, "Sum") !== undefined
+                ? "Sum"
+                : spath(body, "SampleCount") !== undefined
+                  ? "SampleCount"
+                  : undefined
+        : spath(body, "Sum") !== undefined
+          ? "Sum"
+          : spath(body, "Maximum") !== undefined
+            ? "Maximum"
+            : undefined;
       const unit = spath(body, "unit") ?? spath(body, "Unit");
       const sourceMatch =
         ns === "AWS/NATGateway" &&
@@ -348,14 +377,8 @@ function projectFixtureRows(
         nat_device: pool,
         nat_metric_value: val,
         nat_metric_unit: unit,
-        nat_statistic:
-          spath(body, "Sum") !== undefined
-            ? "Sum"
-            : spath(body, "Maximum") !== undefined
-              ? "Maximum"
-              : undefined,
+        nat_statistic: stat,
         nat_period_seconds: spath(body, "Period") ?? spath(body, "period"),
-        nat_limit: spath(body, "connection_limit"),
         nat_active_count:
           metricName === "ActiveConnectionCount" ? val : undefined,
         nat_error_count: metricName === "ErrorPortAllocation" ? val : undefined,
@@ -595,8 +618,12 @@ describe("nat_saturation normalization and honesty boundaries", () => {
       status: "attention",
       poolName: "pat_egress_public",
     });
+    expect(asa.records[0].activeCount).toBeUndefined();
+    expect(asa.records[0].limitCount).toBeUndefined();
     expect(asa.records[1]).toMatchObject({
       signalKind: "session_table_saturation",
+      activeCount: 250000,
+      limitCount: 250000,
       utilizationPct: 100,
       status: "attention",
     });
@@ -654,9 +681,12 @@ describe("nat_saturation normalization and honesty boundaries", () => {
     });
     expect(aws.records[1]).toMatchObject({
       signalKind: "session_table_saturation",
-      utilizationPct: 80,
-      status: "attention",
+      activeCount: 44000,
+      statistic: "Maximum",
+      status: "unknown",
     });
+    expect(aws.records[1].utilizationPct).toBeUndefined();
+    expect(aws.records[1].limitCount).toBeUndefined();
     expect(aws.records[0].limitations).toContain(
       "overlaps_cloud_transit_aws_natgw_avoid_double_count",
     );
@@ -809,7 +839,8 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
     expect(bySource.fortigate_session.status).toBe("attention");
     expect(bySource.f5_snat.status).toBe("attention");
     expect(bySource.aws_natgw.status).toBe("none_observed");
-    expect(bySource.sc4snmp_session.status).toBe("ok");
+    expect(bySource.sc4snmp_session.status).toBe("not_covered");
+    expect(bySource.sc4snmp_session.result.error).toMatch(/metricsIndex/i);
 
     const html = renderToStaticMarkup(
       <NatSaturationResultView investigation={investigation} />,
@@ -821,6 +852,21 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
     expect(html).toContain("Connections");
     expect(html).toContain("Percent");
     expect(html).toContain("no cross-device sums");
+
+    // When metricsIndex IS provided, SC4SNMP | mstats queries netmetrics and returns unknown (no limit MIB)
+    const withMetrics = await investigateNatSaturation(
+      client,
+      selection,
+      new AbortController().signal,
+      {
+        sources: ["sc4snmp_session"],
+        configurationClient,
+        metricsIndex: "netmetrics",
+      },
+    );
+    expect(withMetrics.sources[0].status).toBe("unknown");
+    expect(withMetrics.sources[0].result.records[0].status).toBe("unknown");
+    expect(withMetrics.sources[0].result.records[0].index).toBe("netmetrics");
   });
 
   it("renders Not covered when schemaQualified=false and dispatches nothing on initial render", async () => {
@@ -961,5 +1007,136 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
     expect(html).toContain('data-status-chip="unknown"');
     expect(html).toContain("(lower bound; partial result)");
     expect(html).toContain("Partial or incomplete result");
+  });
+
+  it("uses epoch fallback (no TZ-mislabeled strftime Z), anchors ASA regex, drops AWS invented limits, and requires SC4SNMP metricsIndex + limit", async () => {
+    const config = makeConfig();
+    // F2: no contract emits strftime(...Z); uses tostring(_time)
+    for (const source of [
+      "asa_nat",
+      "pan_session",
+      "fortigate_session",
+      "f5_snat",
+    ] as const) {
+      const spl = buildNatSaturationSearch(source, config, selection);
+      expect(spl).not.toContain('strftime(_time,"%Y-%m-%dT%H:%M:%SZ")');
+      expect(spl).toContain("tostring(_time)");
+    }
+
+    // F2: epoch fallback (both integer and fractional tostring(_time)) normalizes cleanly
+    const asaRows = projectFixtureRows("asa_nat", envelopes("asa_nat.ndjson"));
+    const epochNormalized = normalizeNatSaturationEventEvidence(
+      ASA_NAT_CONTRACT,
+      [{ ...asaRows[0], nat_timestamp: `${BASE + 120}.250` }],
+      selection,
+      config,
+    );
+    expect(epochNormalized.rejected).toBe(0);
+    expect(epochNormalized.records[0].eventTime).toBeCloseTo(BASE + 120.25);
+
+    // F6: ASA 305005 / 202010 with IP/port (10.40.1.15/51422) and no pool/limit phrase never extracts 15/51422
+    const bogusAsaRows = projectFixtureRows("asa_nat", [
+      {
+        time: BASE + 120,
+        host: "asa-edge-01",
+        index: "nat_saturation",
+        sourcetype: "cisco:asa",
+        event:
+          "%ASA-3-305005: No translation group found for tcp src inside:10.40.1.15/51422 dst outside:198.51.100.20/443",
+      },
+    ]);
+    expect(bogusAsaRows[0].nat_active_count).toBeUndefined();
+    expect(bogusAsaRows[0].nat_limit).toBeUndefined();
+    expect(bogusAsaRows[0].nat_parse_ok).toBe("0");
+    expect(
+      normalizeNatSaturationEventEvidence(
+        ASA_NAT_CONTRACT,
+        bogusAsaRows,
+        selection,
+        config,
+      ).rejected,
+    ).toBe(1);
+
+    // F4 & F11: AWS NATGW SPL prefers Maximum for ActiveConnectionCount, Sum for ErrorPortAllocation, and never projects connection_limit/port_limit
+    const awsSpl = buildNatSaturationSearch("aws_natgw", config, selection);
+    expect(awsSpl).toContain(
+      'if(nat_metric_name="ActiveConnectionCount",coalesce(spath(_raw,"Maximum")',
+    );
+    expect(awsSpl).not.toContain("connection_limit");
+    expect(awsSpl).not.toContain("port_limit");
+    expect(awsSpl).toContain("nat_limit=null()");
+
+    // F7: SC4SNMP returns unknown without CPU >= 90%, preserves stat dimensions, and filters/splits by statType when configured
+    const mstatsConfig = makeConfig({ indexes: ["netmetrics"] });
+    const snmpNormal = normalizeSc4snmpSessionEvidence(
+      [
+        {
+          host: "sc4snmp-asa-01",
+          cfw_connections: "185400",
+          cfwConnectionStatService: "6",
+          cfwConnectionStatType: "6",
+          cpu_pct: "55",
+        },
+        {
+          host: "sc4snmp-asa-01",
+          cfw_connections: "210000",
+          cfwConnectionStatType: "7",
+          cpu_pct: "55",
+        },
+      ],
+      selection,
+      mstatsConfig,
+      { statType: "6" },
+    );
+    expect(snmpNormal.rejected).toBe(1);
+    expect(snmpNormal.records).toHaveLength(1);
+    expect(snmpNormal.records[0].status).toBe("unknown");
+    expect(snmpNormal.records[0].observerContext).toContainEqual({
+      label: "Stat Type",
+      value: "6",
+    });
+
+    const mstatsSplSplit = buildNatSaturationSearch(
+      "sc4snmp_session",
+      mstatsConfig,
+      selection,
+      {
+        metricsIndex: "netmetrics",
+        statType: "6",
+        splitByStatDimensions: true,
+      },
+    );
+    expect(mstatsSplSplit).toContain('cfwConnectionStatType="6"');
+    expect(mstatsSplSplit).toContain(
+      "BY host cfwConnectionStatService cfwConnectionStatType",
+    );
+
+    // F8: unconfigured / placeholder metricsIndex skips mstats without querying event index
+    const searchSpy = vi.fn();
+    const resPlaceholder = await loadNatSaturationEvidence(
+      { search: searchSpy },
+      "sc4snmp_session",
+      selection,
+      new AbortController().signal,
+      {
+        read: async () => ({
+          fingerprint: "a".repeat(64),
+          trafficContract: 1,
+          summaryIndexes: ["adm_summary"],
+          mappings: MAPPINGS,
+          identities: [],
+          identityAvailable: true,
+          dns: [],
+          supplemental: [structuredClone(config)],
+          maxAgeSeconds: 3600,
+        }),
+      },
+      { metricsIndex: "unconfigured_optional" },
+    );
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(resPlaceholder.state).toBe("not_selected");
+    expect(
+      summarizeNatSaturationResult("sc4snmp_session", resPlaceholder).status,
+    ).toBe("not_covered");
   });
 });

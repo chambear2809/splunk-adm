@@ -80,6 +80,10 @@ describe("protocol field allowlists and sensitive-field guards", () => {
         includeRowExpansion: true,
       }),
     ).toBe(true);
+    expect(isFieldAllowedForLens("optics_hardware", "entPhysicalIndex")).toBe(
+      true,
+    );
+    expect(isFieldAllowedForLens("remote_sase", "adm_session_key")).toBe(true);
   });
 
   it("does not false-positive on forbidden words inside quoted filter literals", () => {

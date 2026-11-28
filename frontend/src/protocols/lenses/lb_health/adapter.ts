@@ -473,7 +473,8 @@ export function buildLbHealthSearch(options: {
       maxRows: options.maxRows,
     });
     const rexEnrich =
-      '| rex field=syslog_msg "Pool\\\\s+(?<f5_sys_pool>\\\\S+)(?:\\\\s+member\\\\s+(?<f5_sys_pm>(?:\\\\S+/)?(?<f5_sys_mip>[0-9A-Fa-f:.]{2,45})(?:%\\\\d{1,5})?:(?<f5_sys_mport>\\\\d{1,5})))?"' +
+      '| rex field=syslog_msg "Pool\\\\s+(?<f5_sys_pool>\\\\S+)(?:\\\\s+member\\\\s+(?<f5_sys_pm>\\\\S+))?"' +
+      ' | rex field=f5_sys_pm "^(?:\\\\S+/)?(?:\\\\[(?<f5_sys_mip6b>[0-9A-Fa-f:.]+)(?:%\\\\d{1,5})?\\\\]:(?<f5_sys_mport6b>\\\\d{1,5})|(?<f5_sys_mip4>\\\\d{1,3}(?:\\\\.\\\\d{1,3}){3})(?:%\\\\d{1,5})?:(?<f5_sys_mport4>\\\\d{1,5})|(?<f5_sys_mip6>[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)(?:%\\\\d{1,5})?\\\\.(?<f5_sys_mport6>\\\\d{1,5}))$"' +
       ' | rex field=syslog_msg "Node\\\\s+(?:\\\\S+\\\\s+)?address\\\\s+(?<f5_sys_node_ip>[0-9A-Fa-f:.]{2,45})(?:%\\\\d{1,5})?"' +
       ' | rex field=syslog_msg "(?i)monitor status\\\\s+(?<f5_sys_mon>[A-Za-z0-9_-]+)"' +
       ' | rex field=syslog_msg "(?i)session status\\\\s+(?<f5_sys_sess>[A-Za-z0-9_ -]+?)(?:\\\\.|$)"' +
@@ -481,8 +482,8 @@ export function buildLbHealthSearch(options: {
     const evalEnrich =
       "| eval pool=coalesce(pool,f5_sys_pool)," +
       " pool_member=coalesce(pool_member,f5_sys_pm,f5_sys_node_ip)," +
-      " member_ip=coalesce(member_ip,f5_sys_mip,f5_sys_node_ip)," +
-      " member_port=coalesce(member_port,f5_sys_mport)," +
+      " member_ip=coalesce(member_ip,f5_sys_mip6b,f5_sys_mip4,f5_sys_mip6,f5_sys_node_ip)," +
+      " member_port=coalesce(member_port,f5_sys_mport6b,f5_sys_mport4,f5_sys_mport6)," +
       " snat_pool=coalesce(snat_pool,f5_sys_snat)," +
       ' member_status=lower(coalesce(member_status,f5_sys_mon,f5_sys_sess,case(code=="01070638" OR code=="01070640","down",code=="01070727" OR code=="01070728","up",code=="01010029","snat_exhausted",code=="010c0018" OR code=="010c0019" OR code=="010c0052" OR code=="010c0053" OR code=="010c0054","ha_transition",true(),"status_changed"))),' +
       " error_reason=coalesce(error_reason,code)," +
@@ -1221,17 +1222,38 @@ const NETSCALER_BALANCER_REASON_RE =
 
 function parseSocketMember(raw: string): { ip?: string; port?: number } {
   const cleaned = raw.trim().replace(/^\/[^/]+\//, "");
-  const m = /^\[?([0-9A-Fa-f:.]{2,45}?)\]?(?:%\d{1,5})?:(\d{1,5})$/.exec(
+  const bracketed = /^\[([0-9A-Fa-f:.]+)(?:%\d{1,5})?\]:(\d{1,5})$/.exec(
     cleaned,
   );
-  if (m) {
-    const port = parsePort(m[2]);
+  if (bracketed) {
+    const port = parsePort(bracketed[2]);
     return {
-      ip: isIpLiteral(m[1]) ? normalizeLbIp(m[1]) : undefined,
+      ip: isIpLiteral(bracketed[1]) ? normalizeLbIp(bracketed[1]) : undefined,
       ...(port !== undefined ? { port } : {}),
     };
   }
-  const withoutRd = cleaned.replace(/%\d{1,5}$/, "");
+  const ipv4Port = /^(\d{1,3}(?:\.\d{1,3}){3})(?:%\d{1,5})?:(\d{1,5})$/.exec(
+    cleaned,
+  );
+  if (ipv4Port) {
+    const port = parsePort(ipv4Port[2]);
+    return {
+      ip: isIpLiteral(ipv4Port[1]) ? normalizeLbIp(ipv4Port[1]) : undefined,
+      ...(port !== undefined ? { port } : {}),
+    };
+  }
+  const f5Ipv6DotPort =
+    /^([0-9A-Fa-f:]*:[0-9A-Fa-f:]*)(?:%\d{1,5})?\.(\d{1,5})$/.exec(cleaned);
+  if (f5Ipv6DotPort) {
+    const port = parsePort(f5Ipv6DotPort[2]);
+    return {
+      ip: isIpLiteral(f5Ipv6DotPort[1])
+        ? normalizeLbIp(f5Ipv6DotPort[1])
+        : undefined,
+      ...(port !== undefined ? { port } : {}),
+    };
+  }
+  const withoutRd = cleaned.replace(/^\[|\]$/g, "").replace(/%\d{1,5}$/, "");
   if (isIpLiteral(withoutRd)) {
     return { ip: normalizeLbIp(withoutRd) };
   }
@@ -3904,27 +3926,32 @@ export async function investigateLbHealth(
       }
 
       const targets = resolveLbHealthSearchTargets(sk);
-      const targetResults = await Promise.all(
-        targets.map(async (target) => {
-          signal.throwIfAborted();
-          const spl = buildLbHealthSearch({
-            index: profile.index,
-            target,
-            filter: request.filter,
-            maxRows: MAX_INPUT_ROWS,
-          });
-          const res = await runBoundedProtocolSearch(client, {
-            lens: "lb_health",
-            profile,
-            spl,
-            earliest: request.earliest,
-            latest: request.latest,
-            signal,
-            keySuffix: target,
-          });
-          return { target, res };
-        }),
-      );
+      // Serial on purpose: optionalJobs admits one search per source, and the
+      // queue deadline starts at enqueue, so Promise.all fan-out queues later
+      // targets behind earlier ones and triggers false 60s queue timeouts.
+      const targetResults: Array<{
+        target: LbHealthSearchTarget;
+        res: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
+      }> = [];
+      for (const target of targets) {
+        signal.throwIfAborted();
+        const spl = buildLbHealthSearch({
+          index: profile.index,
+          target,
+          filter: request.filter,
+          maxRows: MAX_INPUT_ROWS,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "lb_health",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          signal,
+          keySuffix: target,
+        });
+        targetResults.push({ target, res });
+      }
 
       for (const { target, res } of targetResults) {
         outcomes.push(res.outcome);

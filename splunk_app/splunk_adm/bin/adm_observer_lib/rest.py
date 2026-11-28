@@ -280,6 +280,17 @@ def handle_request(request, token):
         )
     document = validate_mapping(body)
     try:
+        existing_rows = store.scan(MAPPING_LIMIT + 1, fields="_key")
+    except TypeError:
+        existing_rows = store.scan(MAPPING_LIMIT + 1)
+    existing_keys = {row.get("_key") for row in existing_rows if isinstance(row, dict)}
+    if len(existing_rows) > MAPPING_LIMIT or (
+        len(existing_rows) >= MAPPING_LIMIT and document["_key"] not in existing_keys
+    ):
+        raise Unavailable(
+            "Observer mapping history limit reached; writes are disabled."
+        )
+    try:
         store.insert(document)
     except Forbidden:
         raise

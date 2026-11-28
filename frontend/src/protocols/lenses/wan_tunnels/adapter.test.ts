@@ -667,7 +667,7 @@ describe("wan_tunnels normalizers and threshold analysis", () => {
     );
   });
 
-  it("auto mode dispatches isolated searches including aruba_edgeconnect (excluding aruba_wan) and never mixes Aruba rows into Catalyst IDs", async () => {
+  it("auto mode excludes unqualified aruba_edgeconnect and aruba_wan, and keeps opt-in Aruba rows isolated from Catalyst IDs", async () => {
     const seenSpls: string[] = [];
     const client: SearchClient = {
       search: vi.fn(async (opts: { search: string }) => {
@@ -721,25 +721,51 @@ describe("wan_tunnels normalizers and threshold analysis", () => {
       }),
     };
 
-    const config: ProtocolConfiguration = {
+    const autoConfig: ProtocolConfiguration = {
       profiles: [makeProfile({ index: "wan_all" })],
-      fingerprint: "fp-wan-auto-aruba",
+      fingerprint: "fp-wan-auto-no-aruba",
+    };
+
+    const autoRes = await investigateWanTunnels(
+      client,
+      makeRequest(),
+      autoConfig,
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(seenSpls).toHaveLength(4);
+    expect(
+      seenSpls.some((s) => s.includes('sourcetype="aruba:sdwan:tunnel"')),
+    ).toBe(false);
+    expect(seenSpls.some((s) => s.includes('sourcetype="aruba:syslog"'))).toBe(
+      false,
+    );
+    expect(autoRes.rows).toHaveLength(1);
+    expect(autoRes.rows[0].sourceFamily).toBe("catalyst_sdwan");
+
+    // When Aruba EdgeConnect is explicitly opted in alongside Catalyst, IDs remain strictly separate
+    const mixedConfig: ProtocolConfiguration = {
+      profiles: [
+        makeProfile({
+          id: "wan-cat",
+          index: "wan_all",
+          extra: { sourceKind: "catalyst_sdwan" },
+        }),
+        makeProfile({
+          id: "wan-ec",
+          index: "aruba_sdwan",
+          extra: { sourceKind: "aruba_edgeconnect" },
+        }),
+      ],
+      fingerprint: "fp-wan-optin-aruba",
     };
 
     const res = await investigateWanTunnels(
       client,
       makeRequest(),
-      config,
+      mixedConfig,
       new AbortController().signal,
       { skipConfigRecheck: true },
-    );
-
-    expect(seenSpls).toHaveLength(5);
-    expect(
-      seenSpls.some((s) => s.includes('sourcetype="aruba:sdwan:tunnel"')),
-    ).toBe(true);
-    expect(seenSpls.some((s) => s.includes('sourcetype="aruba:syslog"'))).toBe(
-      false,
     );
 
     // Catalyst row remains ok (0.1% loss) and strictly separate from Aruba EdgeConnect (4.9% loss)
@@ -1024,7 +1050,7 @@ describe("wan_tunnels normalizers and threshold analysis", () => {
       new AbortController().signal,
       { skipConfigRecheck: true },
     );
-    expect(searchFn).toHaveBeenCalledTimes(3);
+    expect(searchFn).toHaveBeenCalledTimes(2);
     const issuedSpls = searchFn.mock.calls.map((c) => c[0].search);
     expect(issuedSpls.some((s) => s.includes("pan:system"))).toBe(false);
     expect(issuedSpls.some((s) => s.includes("fortigate_event"))).toBe(false);
@@ -1063,14 +1089,14 @@ describe("wan_tunnels normalizers and threshold analysis", () => {
         networkId: "N_v6map",
         uplink: "wan1",
         ip: "::ffff:198.51.100.14",
-        peer: "::ffff:203.0.113.10",
+        uplinks: [{ interface: "wan1", publicIp: "::ffff:192.0.2.55" }],
         lossPercent: 0.5,
         latencyMs: 30,
       },
       "meraki",
     );
-    expect(merakiEv?.localSystemIp).toBe("198.51.100.14");
-    expect(merakiEv?.remoteSystemIp).toBe("203.0.113.10");
+    expect(merakiEv?.localSystemIp).toBe("192.0.2.55");
+    expect(merakiEv?.remoteSystemIp).toBe("198.51.100.14");
   });
 });
 
@@ -1307,5 +1333,172 @@ describe("degraded coverage, blocked/unavailable, and config recheck", () => {
     expect(operatorDoc).toContain("6302");
     expect(operatorDoc).toContain("4668");
     expect(operatorDoc.toLowerCase()).toContain("unqualified");
+  });
+});
+
+describe("reviewer fixes: per-device flap delta with resets, Meraki raw filters & ip dst, unqualified verdict cap, capped KPIs", () => {
+  it("groups flap counter deltas per device and treats decreases as counter resets (summing positive deltas)", () => {
+    // Device A: 10 -> 12 (+2) -> reset to 2 (+0) -> 5 (+3) => +5
+    // Device B: 100 -> 102 (+2) => +2
+    // Total across both devices = 7 (not max-min 102-2 = 100!)
+    const devAEvents = [
+      { offset: 0, flap_count: 10 },
+      { offset: 60, flap_count: 12 },
+      { offset: 120, flap_count: 2 },
+      { offset: 180, flap_count: 5 },
+    ].map(({ offset, flap_count }) => ({
+      event: normalizeWanTunnelsRow(
+        {
+          _time: EARLIEST + offset,
+          host: "edge-branch-01",
+          local_system_ip: "10.255.1.1",
+          sourcetype: "cisco:sdwan:tunnelhealth",
+          site_id: "site-ha",
+          color: "mpls",
+          tunnel_name: "ha-mpls",
+          state: "up",
+          loss_percentage: 0.1,
+          latency: 20,
+          flap_count,
+        },
+        "catalyst_sdwan",
+      )!,
+      indexName: "cisco_sdwan",
+    }));
+
+    const devBEvents = [
+      { offset: 30, flap_count: 100 },
+      { offset: 90, flap_count: 102 },
+    ].map(({ offset, flap_count }) => ({
+      event: normalizeWanTunnelsRow(
+        {
+          _time: EARLIEST + offset,
+          host: "edge-branch-02",
+          local_system_ip: "10.255.1.2",
+          sourcetype: "cisco:sdwan:tunnelhealth",
+          site_id: "site-ha",
+          color: "mpls",
+          tunnel_name: "ha-mpls",
+          state: "up",
+          loss_percentage: 0.1,
+          latency: 20,
+          flap_count,
+        },
+        "catalyst_sdwan",
+      )!,
+      indexName: "cisco_sdwan",
+    }));
+
+    const analysis = buildWanTunnelsAnalysis({
+      events: [...devAEvents, ...devBEvents],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-ha",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows).toHaveLength(1);
+    expect(analysis.rows[0].flapCount).toBe(7);
+    expect(analysis.kpis.find((k) => k.id === "tunnel-flaps")?.value).toBe("7");
+  });
+
+  it("filters Meraki SPL on raw field names with double-quoted brace paths and maps ip as destination", () => {
+    const merakiSpl = buildMerakiWanSearch({
+      index: "meraki",
+      filter: {
+        src: "192.0.2.55",
+        dst: "198.51.100.14",
+        iface: "wan1",
+      },
+      maxRows: 256,
+    });
+    const headIdx = merakiSpl.indexOf("| head ");
+    const searchPart = merakiSpl.slice(0, headIdx);
+    expect(searchPart).not.toContain('peer="198.51.100.14"');
+    expect(searchPart).toContain('ip="198.51.100.14"');
+    expect(searchPart).toContain(
+      '"merakiVpnPeers{}.networkName"="198.51.100.14"',
+    );
+    expect(searchPart).toContain('"uplinks{}.publicIp"="192.0.2.55"');
+    expect(searchPart).toContain('"uplinks{}.interface"="wan1"');
+    expect(searchPart).not.toContain("'uplinks{}.interface'");
+  });
+
+  it("caps verdict at unknown for healthy unqualified-only Aruba results and labels capped KPIs as lower bounds", () => {
+    const healthyAruba = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 10,
+        host: "ec-branch-01",
+        sourcetype: "aruba:sdwan:tunnel",
+        site: "site-ec-ok",
+        device: "ec-branch-01",
+        transport: "mpls",
+        tunnel_name: "ec-mpls",
+        state: "up",
+        loss_pct: 0.1,
+        latency_ms: 15,
+        jitter_ms: 2,
+      },
+      "aruba_edgeconnect",
+    )!;
+
+    const unqualifiedOk = buildWanTunnelsAnalysis({
+      events: [{ event: healthyAruba, indexName: "aruba_sdwan" }],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-ec",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(unqualifiedOk.verdictStatus).toBe("unknown");
+    expect(unqualifiedOk.verdict.toLowerCase()).toContain("unqualified");
+
+    const healthyCatalyst = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 10,
+        host: "edge-01",
+        sourcetype: "cisco:sdwan:tunnelhealth",
+        site_id: "site-ok",
+        color: "mpls",
+        tunnel_name: "ok-mpls",
+        state: "up",
+        loss_percentage: 0.2,
+        latency: 20,
+      },
+      "catalyst_sdwan",
+    )!;
+    const cappedAnalysis = buildWanTunnelsAnalysis({
+      events: [{ event: healthyCatalyst, indexName: "cisco_sdwan" }],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-cat",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const breachKpi = cappedAnalysis.kpis.find(
+      (k) => k.id === "breached-tunnels",
+    )!;
+    expect(breachKpi.value).toBe("≥ 0");
+    expect(breachKpi.status).toBe("unknown");
+    expect(breachKpi.hint).toContain("lower bound");
   });
 });

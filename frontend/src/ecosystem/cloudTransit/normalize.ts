@@ -91,6 +91,7 @@ function classifyObservation(
   metricValue: number,
   metricUnit: string,
   bgpStateRaw: string | undefined,
+  statusDetail: string | undefined,
 ): {
   signalKind: CloudTransitSignalKind;
   status: "ok" | "attention" | "unknown";
@@ -105,6 +106,18 @@ function classifyObservation(
       bgpState = "up";
     } else if (bgpStateRaw === "down" || metricValue === 0) {
       bgpState = "down";
+    } else if (metricValue > 0 && metricValue < 1) {
+      return {
+        signalKind: "bgp_state",
+        status: "attention",
+        bgpState: "unknown",
+        honestMeaning:
+          "BGP control-plane state metric reported fractional value (" +
+          metricValue +
+          ") on this " +
+          contract.label +
+          " sensor, indicating partial-interval down/flap state.",
+      };
     } else {
       throw new Error("Unsupported BGP state metric value.");
     }
@@ -124,6 +137,25 @@ function classifyObservation(
   }
   if (DROP_METRICS.has(metricName)) {
     const hasDrops = metricValue > 0;
+    const isNatOutOfResources =
+      metricName === "router.googleapis.com/nat/dropped_sent_packets_count" &&
+      statusDetail?.trim().toUpperCase() === "OUT_OF_RESOURCES";
+    if (isNatOutOfResources) {
+      return {
+        signalKind: "port_exhaustion",
+        status: hasDrops ? "attention" : "ok",
+        honestMeaning: hasDrops
+          ? contract.label +
+            " sensor reported " +
+            metricValue +
+            " " +
+            metricUnit +
+            " dropped sent packets (reason=OUT_OF_RESOURCES); Cloud NAT port/resource exhaustion signal on this gateway only."
+          : "Zero OUT_OF_RESOURCES NAT drops reported by this " +
+            contract.label +
+            " sensor for this interval; does not prove end-to-end packet delivery.",
+      };
+    }
     return {
       signalKind: "blackhole_drop",
       status: hasDrops ? "attention" : "ok",
@@ -153,7 +185,7 @@ function classifyObservation(
           metricValue +
           " " +
           metricUnit +
-          " (max connections from a VM to a single internet endpoint; no matching router.googleapis.com/nat/allocated_ports reading for this gateway and interval to compute utilization %) — port exhaustion evidence only, never endpoint identity.",
+          " (per-VM maximum connections to a single destination endpoint; no per-VM port allocation denominator exists to compute saturation %) — port exhaustion evidence only, never endpoint identity.",
       };
     }
     const attention = isError ? metricValue > 0 : false;
@@ -170,15 +202,64 @@ function classifyObservation(
     };
   }
   if (LINK_METRICS.has(metricName)) {
-    const down =
-      metricName === "ArpAvailability" ? metricValue < 100 : metricValue === 0;
+    if (metricName === "ArpAvailability") {
+      if (metricValue > 100) {
+        return {
+          signalKind: "link_state",
+          status: "unknown",
+          honestMeaning:
+            contract.label +
+            " reported out-of-range ArpAvailability (" +
+            metricValue +
+            ").",
+        };
+      }
+      const down = metricValue < 100;
+      return {
+        signalKind: "link_state",
+        status: down ? "attention" : "ok",
+        honestMeaning: down
+          ? contract.label + " circuit/attachment operational state is down."
+          : contract.label +
+            " circuit/attachment operational state is up on this sensor only; this does NOT prove packet delivery.",
+      };
+    }
+    if (metricValue === 1) {
+      return {
+        signalKind: "link_state",
+        status: "ok",
+        honestMeaning:
+          contract.label +
+          " circuit/attachment operational state is up on this sensor only; this does NOT prove packet delivery.",
+      };
+    }
+    if (metricValue === 0) {
+      return {
+        signalKind: "link_state",
+        status: "attention",
+        honestMeaning:
+          contract.label + " circuit/attachment operational state is down.",
+      };
+    }
+    if (metricValue > 0 && metricValue < 1) {
+      return {
+        signalKind: "link_state",
+        status: "attention",
+        honestMeaning:
+          contract.label +
+          " circuit/attachment operational state flapped during the interval (fractional value " +
+          metricValue +
+          " on this sensor).",
+      };
+    }
     return {
       signalKind: "link_state",
-      status: down ? "attention" : "ok",
-      honestMeaning: down
-        ? contract.label + " circuit/attachment operational state is down."
-        : contract.label +
-          " circuit/attachment operational state is up on this sensor only; this does NOT prove packet delivery.",
+      status: "unknown",
+      honestMeaning:
+        contract.label +
+        " reported unexpected link state value (" +
+        metricValue +
+        ").",
     };
   }
   return {
@@ -316,12 +397,14 @@ export function normalizeCloudTransitEvidence(
       );
       const subResourceId = first(row, "ct_sub_resource_id", 255);
       const bgpStateRaw = first(row, "ct_bgp_state", 32);
+      const statusDetail = first(row, "ct_status_detail", 128);
       const classified = classifyObservation(
         contract,
         metricName,
         metricValue,
         metricUnit,
         bgpStateRaw,
+        statusDetail,
       );
       const observerContext = buildObserverContext(
         row,
@@ -339,6 +422,9 @@ export function normalizeCloudTransitEvidence(
         limitations.push("bgp_up_is_not_packet_delivery");
       if (classified.signalKind === "port_exhaustion")
         limitations.push("port_allocation_is_exhaustion_evidence_not_identity");
+
+      if (metricName === "router.googleapis.com/nat/port_usage")
+        limitations.push("gcp_nat_port_usage_has_no_per_vm_denominator");
 
       records.push({
         schemaVersion: 1,
@@ -379,50 +465,6 @@ export function normalizeCloudTransitEvidence(
       });
     } catch {
       rejected++;
-    }
-  }
-  if (contract.transitSource === "gcp_cloud_router") {
-    for (const obs of records) {
-      if (obs.metricName !== "router.googleapis.com/nat/port_usage") continue;
-      const allocatedMatches = records.filter(
-        (candidate) =>
-          candidate.metricName ===
-            "router.googleapis.com/nat/allocated_ports" &&
-          candidate.authority === obs.authority &&
-          candidate.scope === obs.scope &&
-          candidate.resource.id === obs.resource.id &&
-          (candidate.resource.subResourceId ?? "") ===
-            (obs.resource.subResourceId ?? "") &&
-          candidate.eventTime === obs.eventTime &&
-          (candidate.periodSeconds === undefined ||
-            obs.periodSeconds === undefined ||
-            candidate.periodSeconds === obs.periodSeconds),
-      );
-      if (
-        allocatedMatches.length === 1 &&
-        allocatedMatches[0].metricValue > 0
-      ) {
-        const allocatedPorts = allocatedMatches[0].metricValue;
-        const utilizationPct =
-          Math.round((obs.metricValue / allocatedPorts) * 1000) / 10;
-        obs.allocatedPorts = allocatedPorts;
-        obs.utilizationPct = utilizationPct;
-        obs.status = utilizationPct >= 80 ? "attention" : "ok";
-        obs.honestMeaning =
-          "router.googleapis.com/nat/port_usage reported " +
-          obs.metricValue +
-          " " +
-          obs.metricUnit +
-          " (" +
-          utilizationPct +
-          "% of " +
-          allocatedPorts +
-          " router.googleapis.com/nat/allocated_ports on this gateway and interval) — port exhaustion evidence only, never endpoint identity.";
-      } else {
-        obs.limitations.push(
-          "gcp_nat_port_usage_without_allocated_ports_denominator",
-        );
-      }
     }
   }
   return { records, rejected };

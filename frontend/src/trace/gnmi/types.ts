@@ -31,6 +31,12 @@ export interface GnmiSearchOptions {
   mode?: "mstats" | "events";
 }
 
+export interface GnmiBoundedSearch {
+  search: string;
+  earliest: number;
+  latest: number;
+}
+
 export interface GnmiCounterSample {
   value: number;
   sampledAt: number;

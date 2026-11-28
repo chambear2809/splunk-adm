@@ -36,7 +36,7 @@ const vite = await createServer({
 try {
   const mod = await vite.ssrLoadModule('/frontend/src/trace/gnmi/search.ts');
   if (input.kind === 'mstats') {
-    console.log(JSON.stringify(mod.buildGnmiMstatsSearch(input.options)));
+    console.log(JSON.stringify(mod.buildGnmiMstatsSearchJob(input.options)));
   } else if (input.kind === 'events') {
     console.log(JSON.stringify(mod.buildGnmiEventSearch(input.options)));
   } else {
@@ -48,7 +48,7 @@ try {
 """
 
 
-def _build_spl(kind: str, options: dict) -> str:
+def _build_spl(kind: str, options: dict):
     completed = subprocess.run(
         ["node", "--input-type=module", "-e", FRONTEND_SPL_RUNNER],
         cwd=ROOT,
@@ -168,7 +168,7 @@ class OtelGnmiLabTest(unittest.TestCase):
             ("qos_queue", "oc_qos_queue_drops", "19"),
         ]
         for family, alias, expected_val in checks:
-            spl = _build_spl(
+            job = _build_spl(
                 "mstats",
                 {
                     "index": METRICS_INDEX,
@@ -180,13 +180,16 @@ class OtelGnmiLabTest(unittest.TestCase):
                     "transport": "gnmireverse",
                 },
             )
+            spl = job["search"]
+            self.assertEqual(job["earliest"], self.earliest)
+            self.assertEqual(job["latest"], self.latest + 60)
             self.assertNotIn("*", spl)
             self.assertNotIn("AND AND", spl)
             self.assertNotRegex(spl, r"\bearliest=")
             self.assertNotRegex(spl, r"\blatest=")
             for forbidden in EXCLUDED_FIELDS:
                 self.assertNotIn(forbidden, spl)
-            rows = _poll_search(spl, self.earliest, self.latest + 60, min_rows=1)
+            rows = _poll_search(spl, job["earliest"], job["latest"], min_rows=1)
             self.assertGreaterEqual(len(rows), 1, f"{family}: {spl}\n{rows!r}")
             self.assertEqual(str(rows[0].get(alias)), expected_val, rows)
             for row in rows:

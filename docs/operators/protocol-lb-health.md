@@ -61,7 +61,7 @@ The **Load Balancer Pool Health** lens inspects VIP, pool/service-group, and mem
 
 ## 8. Profile Configuration (`adm_protocol_profiles`)
 
-Configure one `auto` profile — which dispatches bounded parallel searches across all supported internal (`f5_ltm`, `aws_elb`, `haproxy`, `netscaler`, `f5_syslog`) and edge (`nginx`, `cloudflare`, `cisco_mcd`) sourcetypes so multi-tier edge + internal paths correlate in one scope — or source-scoped profiles under the same `scope`:
+Configure one `auto` profile — which dispatches bounded sequential searches across all supported internal (`f5_ltm`, `aws_elb`, `haproxy`, `netscaler`, `f5_syslog`) and edge (`nginx`, `cloudflare`, `cisco_mcd`) sourcetypes so multi-tier edge + internal paths correlate in one scope — or source-scoped profiles under the same `scope`:
 
 ```json
 {

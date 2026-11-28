@@ -22,9 +22,9 @@ import {
 import { formatCount, formatDurationMs } from "../../shared/format";
 import {
   buildBoundedMstatsSummarySpl,
+  buildMetricFlowEndpointFilters,
   runBoundedMetricsSummary,
   type BoundedMetricsSummaryOptions,
-  type MetricFilterClause,
   type MetricSeriesSpec,
 } from "../../shared/metricsRunner";
 import {
@@ -301,30 +301,12 @@ export function buildDnsCheckSummaryOptions(options: {
   filter?: ProtocolFilter;
   maxRows?: number;
 }): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
-  const filters: MetricFilterClause[] = [];
-  if (options.filter?.device) {
-    filters.push({
-      field: "host",
-      op: "=",
-      values: [options.filter.device],
-    });
-  }
-  if (!options.filter?.bidirectional) {
-    if (options.filter?.src && options.filter.src !== options.filter.device) {
-      filters.push({
-        field: "host",
-        op: "=",
-        values: [options.filter.src],
-      });
-    }
-    if (options.filter?.dst) {
-      filters.push({
-        field: "resolver",
-        op: "=",
-        values: [options.filter.dst],
-      });
-    }
-  }
+  const filters = buildMetricFlowEndpointFilters({
+    filter: options.filter,
+    srcField: "host",
+    dstField: "resolver",
+    deviceField: "host",
+  });
   return {
     lens: "dns_ops",
     profile: options.profile,

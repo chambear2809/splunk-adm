@@ -7,6 +7,7 @@ import type {
   SupplementalSourceConfiguration,
 } from "../../data/evidenceConfig";
 import type { SearchClient } from "../../data/searchClient";
+import type { SupplementalResult } from "../../data/supplementalEvidence";
 import type { Row } from "../../rows";
 import {
   CHECKPOINT_TRAFFIC_CONTRACT,
@@ -35,6 +36,7 @@ import {
   summarizeMultiVendorResult,
   type MultiVendorContract,
   type MultiVendorFirewallSource,
+  type MultiVendorTrafficObservation,
 } from "./index";
 
 interface Envelope {
@@ -718,5 +720,95 @@ describe("multi-vendor isolated loader, summaries, and UI panel", () => {
       "checkpoint_traffic",
       "nsx_dfw_traffic",
     ]);
+  });
+
+  it("never returns ok on lower-bound/capped/rejected results or all not_reported rows", () => {
+    const juniperRows = envelopes("juniper_traffic.ndjson").map((e) =>
+      projectCimEnvelope(JUNIPER_TRAFFIC_CONTRACT, e),
+    );
+    const normalized = normalizeMultiVendorEvidence(
+      MULTI_VENDOR_CONTRACTS.juniper_traffic,
+      juniperRows,
+      JUNIPER_SELECTION,
+      JUNIPER_CONFIG,
+    );
+    const allowRecord = normalized.records.find(
+      (r) => r.policyDecision === "allow",
+    )!;
+    const denyRecord = normalized.records.find(
+      (r) => r.policyDecision === "deny",
+    )!;
+
+    const baseResult: SupplementalResult<MultiVendorTrafficObservation> = {
+      schemaVersion: 1,
+      source: "juniper_traffic",
+      selection: JUNIPER_SELECTION,
+      capturedAt: 1764246900,
+      inspectedWindow: JUNIPER_SELECTION.window,
+      configurationFingerprint: "a".repeat(64),
+      configurationChanged: false,
+      state: "complete",
+      schemaQualified: true,
+      inputCount: 1,
+      inputCapped: false,
+      outputCapped: false,
+      rejected: 0,
+      oversized: 0,
+      records: [allowRecord],
+      coverage: [],
+    };
+
+    expect(
+      summarizeMultiVendorResult("juniper_traffic", baseResult).status,
+    ).toBe("ok");
+
+    // Lower-bound (inputCapped / outputCapped / rejected > 0 / oversized > 0) with allow-only must downgrade to unknown
+    for (const override of [
+      { inputCapped: true },
+      { outputCapped: true },
+      { rejected: 1 },
+      { oversized: 1 },
+    ]) {
+      const summary = summarizeMultiVendorResult("juniper_traffic", {
+        ...baseResult,
+        ...override,
+      });
+      expect(summary.status).toBe("unknown");
+      expect(summary.decisions.lowerBound).toBe(true);
+    }
+
+    // Lower-bound with 0 records must downgrade to unknown (never none_observed)
+    for (const override of [
+      { inputCapped: true },
+      { outputCapped: true },
+      { rejected: 1 },
+      { oversized: 1 },
+    ]) {
+      const summary = summarizeMultiVendorResult("juniper_traffic", {
+        ...baseResult,
+        inputCount: 0,
+        records: [],
+        ...override,
+      });
+      expect(summary.status).toBe("unknown");
+      expect(summary.decisions.lowerBound).toBe(true);
+    }
+
+    // Visible deny stays attention even when lowerBound is true
+    expect(
+      summarizeMultiVendorResult("juniper_traffic", {
+        ...baseResult,
+        inputCapped: true,
+        records: [denyRecord],
+      }).status,
+    ).toBe("attention");
+
+    // All not_reported rows (allow === 0 && deny === 0) must return unknown, never ok
+    expect(
+      summarizeMultiVendorResult("juniper_traffic", {
+        ...baseResult,
+        records: [{ ...allowRecord, policyDecision: "not_reported" }],
+      }).status,
+    ).toBe("unknown");
   });
 });

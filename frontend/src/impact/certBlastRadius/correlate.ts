@@ -706,6 +706,7 @@ export interface CorrelateCertBlastRadiusOptions {
   thresholds?: Partial<CertBlastRadiusThresholds>;
   referenceEpoch?: number;
   unqualifiedSources?: readonly UnqualifiedCertSource[];
+  capped?: boolean;
 }
 
 /**
@@ -858,7 +859,9 @@ export function correlateCertBlastRadius(
   const coverage =
     coveredCount === 0
       ? "not_covered"
-      : unqualifiedSources.length > 0 || notCoveredCount > 0
+      : unqualifiedSources.length > 0 ||
+          notCoveredCount > 0 ||
+          options.capped === true
         ? "partial"
         : "covered";
 

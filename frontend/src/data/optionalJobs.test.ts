@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { OptionalJobBudget } from "./optionalJobs";
 import type { SearchClient, SearchRequest } from "./searchClient";
+import { queuedSearchSignal } from "../protocols/shared/searchDeadline";
 
 const result = { rows: [], warnings: [], errors: [] };
 const request = (signal = new AbortController().signal): SearchRequest => ({
@@ -154,5 +155,108 @@ describe("optional DNS native execution admission", () => {
     await tick();
     expect(requests).toHaveLength(2);
     expect(budget.cleanupPending).toBe(2);
+  });
+
+  it("fans out lifecycle events to queued coalesced consumers so neither trips the 60s queue timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const budget = new OptionalJobBudget();
+      let resolve!: (value: typeof result) => void;
+      const events1: string[] = [];
+      const events2: string[] = [];
+      let searchReq!: SearchRequest;
+      const client: SearchClient = {
+        search: vi.fn((req) => {
+          searchReq = req;
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<typeof result>((yes) => {
+            resolve = yes;
+          });
+        }),
+      };
+      const q1 = queuedSearchSignal(new AbortController().signal);
+      const q2 = queuedSearchSignal(new AbortController().signal);
+      budget.coreStarted();
+      const first = budget.run("dns_stream", "same-queued", client, {
+        ...request(q1.signal),
+        onLifecycle: (e) => {
+          events1.push(e.state);
+          q1.onLifecycle(e);
+        },
+      });
+      const second = budget.run("dns_stream", "same-queued", client, {
+        ...request(q2.signal),
+        onLifecycle: (e) => {
+          events2.push(e.state);
+          q2.onLifecycle(e);
+        },
+      });
+      budget.coreFinished();
+      await tick();
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(q1.queueTimedOut()).toBe(false);
+      expect(q2.queueTimedOut()).toBe(false);
+      expect(q1.signal.aborted).toBe(false);
+      expect(q2.signal.aborted).toBe(false);
+      expect(events1).toEqual(["creating"]);
+      expect(events2).toEqual(["creating"]);
+      searchReq.onLifecycle?.({ state: "released", sid: "sid-1" });
+      resolve(result);
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        result,
+        result,
+      ]);
+      expect(events2).toEqual(["creating", "released"]);
+      q1.dispose();
+      q2.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("immediately emits creating to a second consumer joining after creating already fired", async () => {
+    vi.useFakeTimers();
+    try {
+      const budget = new OptionalJobBudget();
+      let resolve!: (value: typeof result) => void;
+      const events2: string[] = [];
+      const client: SearchClient = {
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<typeof result>((yes) => {
+            resolve = yes;
+          });
+        }),
+      };
+      const q1 = queuedSearchSignal(new AbortController().signal);
+      const first = budget.run("dns_stream", "in-flight", client, {
+        ...request(q1.signal),
+        onLifecycle: q1.onLifecycle,
+      });
+      await tick();
+
+      const c2 = new AbortController();
+      const q2 = queuedSearchSignal(c2.signal);
+      const second = budget.run("dns_stream", "in-flight", client, {
+        ...request(q2.signal),
+        onLifecycle: (e) => {
+          events2.push(e.state);
+          q2.onLifecycle(e);
+        },
+      });
+      expect(events2).toEqual(["creating"]);
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(q2.queueTimedOut()).toBe(false);
+      expect(q2.signal.aborted).toBe(false);
+      resolve(result);
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        result,
+        result,
+      ]);
+      q1.dispose();
+      q2.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

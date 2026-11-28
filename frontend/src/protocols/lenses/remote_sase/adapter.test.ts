@@ -87,14 +87,12 @@ describe("validateRemoteSaseExtra", () => {
         blockWarnCount: 1,
         flapWarnCount: 2,
         latencyWarnMs: 250,
-        lossWarnPct: 2,
       }),
     ).toEqual({
       sourceKind: "auto",
       blockWarnCount: 1,
       flapWarnCount: 2,
       latencyWarnMs: 250,
-      lossWarnPct: 2,
     });
 
     for (const kind of [
@@ -127,8 +125,8 @@ describe("validateRemoteSaseExtra", () => {
     expect(() => validateRemoteSaseExtra({ latencyWarnMs: 60_001 })).toThrow(
       /remote_sase extra\.latencyWarnMs/,
     );
-    expect(() => validateRemoteSaseExtra({ lossWarnPct: 101 })).toThrow(
-      /remote_sase extra\.lossWarnPct/,
+    expect(() => validateRemoteSaseExtra({ lossWarnPct: 2 })).toThrow(
+      /Unsupported remote_sase profile extra configuration key/,
     );
   });
 });
@@ -376,6 +374,24 @@ describe("SPL safety, head-before-table, ASA/NVM rules, and overview privacy bou
       maxRows: 32,
     });
     expect(expSpl).toContain('sourcetype="cisco:asa"');
+    expect(expSpl).toMatch(
+      /sourcetype="cisco:asa" \(mnemonics IN \([^)]*"113039"[^)]*\) OR message_id IN/,
+    );
+    expect(expSpl.indexOf("| where isnotnull(mnemonics)")).toBeGreaterThan(-1);
+    expect(expSpl.indexOf("| where isnotnull(mnemonics)")).toBeLessThan(
+      expSpl.indexOf("| head 17"),
+    );
+    const asaRaw = new URLSearchParams(
+      buildRemoteSaseRawEventsUrl({
+        index: "sase_vpn",
+        sourceKind: "asa_vpn",
+        sourcetypes: ["cisco:asa"],
+        gateway: "asa-vpn-gw01.corp.local",
+        earliest: 0,
+        latest: 100,
+      }).split("?")[1],
+    ).get("q");
+    expect(asaRaw).toMatch(/message_id IN \([^)]*"113039"/);
     expect(expSpl).toContain("| head 17");
     expect(expSpl).toContain("user_name");
     expect(() =>
@@ -697,7 +713,7 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
     expect(normalAnalysis.kpis.find((k) => k.id === "vpn-flaps")?.value).toBe(
       "0",
     );
-    expect(normalAnalysis.verdictStatus).toBe("ok");
+    expect(normalAnalysis.verdictStatus).toBe("unknown");
     expect(normalAnalysis.verdict.toLowerCase()).toContain("unqualified");
 
     // Abnormal reason -> flap
@@ -713,7 +729,51 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
     );
     expect(abnormalDisconnect?.outcomeCategory).toBe("flap");
 
-    // Ordinary disconnect followed within 60s by connect on same gateway/tunnel -> flap
+    // Ordinary disconnect followed within 60s by connect on shared gateway/tunnel WITHOUT a per-session key -> NOT a flap
+    const sharedGwDisc = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 300,
+        sourcetype: "cisco:asa",
+        gateway: "asa-gw-02",
+        tunnel: "RAVPN-Split",
+        mnemonics: "722023",
+      },
+      "asa_vpn",
+    );
+    const sharedGwConn = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 360,
+        sourcetype: "cisco:asa",
+        gateway: "asa-gw-02",
+        tunnel: "RAVPN-Split",
+        mnemonics: "722022",
+      },
+      "asa_vpn",
+    );
+    const noSessionKeyAnalysis = buildRemoteSaseAnalysis({
+      events: [sharedGwDisc!, sharedGwConn!].map((event) => ({
+        event,
+        indexName: "sase_vpn",
+      })),
+      thresholds: resolveRemoteSaseThresholds(
+        makeProfile({ extra: { sourceKind: "asa_vpn" } }),
+      ),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_remote_sase",
+          profile: "rs-asa",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(
+      noSessionKeyAnalysis.kpis.find((k) => k.id === "vpn-flaps")?.value,
+    ).toBe("0");
+
+    // Same per-session key disconnect + connect within 60s -> flap
     const rapidReconnectDisc = normalizeRemoteSaseRow(
       {
         _time: EARLIEST + 300,
@@ -721,6 +781,7 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
         gateway: "asa-gw-02",
         tunnel: "RAVPN-Split",
         mnemonics: "722023",
+        adm_session_key: "hash-user-a-session",
       },
       "asa_vpn",
     );
@@ -731,11 +792,27 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
         gateway: "asa-gw-02",
         tunnel: "RAVPN-Split",
         mnemonics: "722022",
+        adm_session_key: "hash-user-a-session",
+      },
+      "asa_vpn",
+    );
+    const differentUserConn = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 330,
+        sourcetype: "cisco:asa",
+        gateway: "asa-gw-02",
+        tunnel: "RAVPN-Split",
+        mnemonics: "722022",
+        adm_session_key: "hash-user-b-session",
       },
       "asa_vpn",
     );
     const reconnectAnalysis = buildRemoteSaseAnalysis({
-      events: [rapidReconnectDisc!, rapidReconnectConn!].map((event) => ({
+      events: [
+        rapidReconnectDisc!,
+        rapidReconnectConn!,
+        differentUserConn!,
+      ].map((event) => ({
         event,
         indexName: "sase_vpn",
       })),
@@ -757,6 +834,9 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
       reconnectAnalysis.kpis.find((k) => k.id === "vpn-flaps")?.value,
     ).toBe("1");
     expect(reconnectAnalysis.verdictStatus).toBe("attention");
+    expect(JSON.stringify(reconnectAnalysis.rows)).not.toContain(
+      "hash-user-a-session",
+    );
   });
 
   it("M9: treats NVM-only results as flow context (not_covered gateway health, never healthy)", async () => {
@@ -935,7 +1015,7 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
       new AbortController().signal,
       { skipConfigRecheck: true },
     );
-    expect(res.verdictStatus).toBe("ok");
+    expect(res.verdictStatus).toBe("unknown");
     expect(res.verdict.toLowerCase()).toContain("unqualified");
   });
 
@@ -995,5 +1075,104 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
       { skipConfigRecheck: true },
     );
     expect(summary.status).not.toBe("ok");
+  });
+});
+
+describe("reviewer fixes: drill-in filters, untruncated reason classification, GP duration units, capped KPIs", () => {
+  it("propagates summary src/dst/port filters into buildRemoteSaseRawEventsUrl", () => {
+    const rawUrl = buildRemoteSaseRawEventsUrl({
+      index: "nvm_idx",
+      sourceKind: "nvm",
+      sourcetypes: ["cisco:nvm:flowdata:v2"],
+      gateway: "api.example.net",
+      tunnel: "en0",
+      filter: {
+        src: "10.90.1.5",
+        dst: "198.51.100.40",
+        port: "443",
+        bidirectional: false,
+      },
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const q = decodeURIComponent(rawUrl.split("?q=")[1].split("&")[0]);
+    expect(q).toContain('sa="10.90.1.5"');
+    expect(q).toContain('da="198.51.100.40"');
+    expect(q).toContain('sp="443"');
+    expect(q).toContain('dp="443"');
+  });
+
+  it("classifies outcome from untruncated scrubbed reason (>48 chars) and treats GlobalProtect duration as seconds", () => {
+    const longReasonEv = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 100,
+        sourcetype: "cisco:asa",
+        host: "asa-gw-01",
+        mnemonics: "722023",
+        reason:
+          "Remote peer teardown triggered after prolonged keepalive timeout and Lost Carrier",
+      },
+      "asa_vpn",
+    )!;
+    expect(longReasonEv.reason.length).toBeLessThanOrEqual(48);
+    expect(longReasonEv.outcomeCategory).toBe("flap");
+
+    const gpEv = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 120,
+        sourcetype: "pan:globalprotect",
+        portal: "gp-portal-01",
+        tunnel: "gp-ipsec",
+        action: "gateway-connected",
+        status: "ok",
+        duration: 310,
+      },
+      "globalprotect",
+    )!;
+    expect(gpEv.sessionDurationSec).toBe(310);
+    expect(gpEv.latencyMs).toBeUndefined();
+
+    const gpSpl = buildRemoteSaseGlobalProtectSearch({
+      index: "sase_vpn",
+      maxRows: 256,
+    });
+    expect(gpSpl).not.toContain("duration=coalesce(duration, latency_ms");
+  });
+
+  it("labels capped KPI counts with lower-bound prefix and avoids ok status on capped counts", () => {
+    const thresholds = resolveRemoteSaseThresholds();
+    const okEv = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 60,
+        sourcetype: "cisco:secure:access",
+        gateway: "sjc1-ztna-gw01",
+        tunnel: "ztna-tunnel-02",
+        action: "Allowed",
+        status: "ok",
+        reason: "Allowed",
+      },
+      "umbrella",
+    )!;
+
+    const analysis = buildRemoteSaseAnalysis({
+      events: [{ event: okEv, indexName: "sase_vpn" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_remote_sase",
+          profile: "rs-umb",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const blockedKpi = analysis.kpis.find((k) => k.id === "blocked-sessions")!;
+    expect(blockedKpi.value).toBe("≥ 0");
+    expect(blockedKpi.status).toBe("unknown");
+    expect(blockedKpi.hint).toContain("lower bound");
+    expect(analysis.verdictStatus).not.toBe("ok");
   });
 });

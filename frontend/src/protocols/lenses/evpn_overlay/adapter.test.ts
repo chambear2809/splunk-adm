@@ -1112,3 +1112,216 @@ describe("M4/M5/M6 & degraded-source non-OK invariants", () => {
     }
   });
 });
+
+describe("reviewer regression fixes (trend cap, drill-in predicates, lower-bound, matrix unknown, trend filter)", () => {
+  it("does not mark summary capped or block OK verdict when only EVPN trend exceeds 256 rows (H1)", async () => {
+    const trendRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: EARLIEST + (i % 30) * 20,
+      host: "leaf-201.dc1.example",
+      bgp_peer: `10.255.0.${(i % 10) + 1}`,
+      route_count: 1000,
+    }));
+    const client: SearchClient = {
+      search: vi.fn(async (opts: { search: string }) => {
+        if (opts.search.includes("span=")) {
+          return { rows: trendRows, warnings: [], errors: [] };
+        }
+        if (opts.search.includes("Cisco-IOS-XE-bgp-oper")) {
+          return {
+            rows: [
+              {
+                _time: EARLIEST + 60,
+                host: "leaf-201.dc1.example",
+                bgp_peer: "10.255.0.10",
+                vrf: "default",
+                route_count: 1000,
+                hold_time: 90,
+                status: 6,
+              },
+            ],
+            warnings: [],
+            errors: [],
+          };
+        }
+        return { rows: [], warnings: [], errors: [] };
+      }),
+    };
+    const cfg = makeConfig([
+      makeProfile({ id: "evpn-yang", extra: { sourceKind: "yang_grpc" } }),
+    ]);
+
+    const res = await investigateEvpnOverlay(
+      client,
+      makeRequest(),
+      cfg,
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.capped).toBe(false);
+    expect(res.trendCapped).toBe(true);
+    expect(res.verdictStatus).toBe("ok");
+    expect(res.bannerState).toBeUndefined();
+    const scaleKpi = res.kpis.find((k) => k.id === "evpn-route-scale");
+    expect(scaleKpi?.hint).toContain("sparkline trend truncated");
+  });
+
+  it("includes NVE/VNI/VRF/BGP peer predicates in raw drill-in URLs (M12)", () => {
+    const nveUrl = buildEvpnOverlayRawEventsUrl({
+      index: "netmetrics",
+      sourceKind: "yang_grpc",
+      recordKind: "nve_peer",
+      vendor: "nxos",
+      device: "leaf-101.dc1.example",
+      nve: "nve1",
+      nvePeer: "10.255.1.102",
+      vni: "10100",
+      vrf: "VRF-PROD",
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const nveQ =
+      new URL(nveUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(nveQ).toContain('host="leaf-101.dc1.example"');
+    expect(nveQ).toContain('nve="nve1"');
+    expect(nveQ).toContain('nve_peer="10.255.1.102"');
+    expect(nveQ).toContain('vni="10100"');
+    expect(nveQ).toContain('vrf="VRF-PROD"');
+
+    const bgpUrl = buildEvpnOverlayRawEventsUrl({
+      index: "netmetrics",
+      sourceKind: "openconfig_evpn",
+      recordKind: "bgp_evpn",
+      device: "leaf-101.dc1.example",
+      bgpPeer: "10.255.0.10",
+      vrf: "default",
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const bgpQ =
+      new URL(bgpUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(bgpQ).toContain('host="leaf-101.dc1.example"');
+    expect(bgpQ).toContain('bgp_peer="10.255.0.10"');
+    expect(bgpQ).toContain('vrf="default"');
+  });
+
+  it("prefixes capped KPI counts with >= lower-bound indicator (M18)", () => {
+    const thresholds = resolveEvpnOverlayThresholds(makeProfile());
+    const ev = normalizeEvpnOverlayRow(
+      {
+        _time: EARLIEST + 60,
+        host: "leaf-101.dc1.example",
+        nve: "nve1",
+        nve_peer: "10.255.1.102",
+        vni: "10100",
+        vrf: "VRF-PROD",
+        status: 2,
+      },
+      "yang_grpc",
+      thresholds,
+      "iosxe",
+    )!;
+    const analysis = buildEvpnOverlayAnalysis({
+      events: [{ event: ev, indexName: "netmetrics" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_evpn_overlay",
+          profile: "evpn-dc1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const nveKpi = analysis.kpis.find((k) => k.id === "nve-peers-down");
+    expect(nveKpi?.value).toBe("≥ 1");
+    expect(nveKpi?.hint).toContain("lower bound; sample capped");
+  });
+
+  it("preserves unknown status in HeatMatrix cells and propagates request filters to trend SPL (L22)", async () => {
+    const thresholds = resolveEvpnOverlayThresholds(makeProfile());
+    const unknownBgp = normalizeEvpnOverlayRow(
+      {
+        _time: EARLIEST + 60,
+        host: "leaf-301.dc1.example",
+        bgp_peer: "10.255.0.99",
+        vrf: "default",
+        status: 99,
+      },
+      "yang_grpc",
+      thresholds,
+      "iosxe",
+    )!;
+    const analysis = buildEvpnOverlayAnalysis({
+      events: [{ event: unknownBgp, indexName: "netmetrics" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_evpn_overlay",
+          profile: "evpn-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows[0].status).toBe("unknown");
+    expect(analysis.matrixCells[0].status).toBe("unknown");
+    expect(analysis.matrixCells[0].value).toBe("Unknown");
+
+    const trendSpl = buildEvpnTrendSpl({
+      index: "netmetrics",
+      sourceKind: "yang_grpc",
+      vendor: "iosxe",
+      entityValues: ["leaf-301.dc1.example"],
+      filter: { device: "leaf-301.dc1.example", dst: "10.255.0.99" },
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    expect(trendSpl).toContain('host="leaf-301.dc1.example"');
+    expect(trendSpl).toContain('bgp_peer="10.255.0.99"');
+
+    const seenTrendSpls: string[] = [];
+    const client: SearchClient = {
+      search: vi.fn(async (opts: { search: string }) => {
+        if (opts.search.includes("span=")) {
+          seenTrendSpls.push(opts.search);
+          return { rows: [], warnings: [], errors: [] };
+        }
+        if (opts.search.includes("Cisco-IOS-XE-bgp-oper")) {
+          return {
+            rows: [
+              {
+                _time: EARLIEST + 60,
+                host: "leaf-301.dc1.example",
+                bgp_peer: "10.255.0.99",
+                vrf: "default",
+                route_count: 100,
+                hold_time: 90,
+                status: 6,
+              },
+            ],
+            warnings: [],
+            errors: [],
+          };
+        }
+        return { rows: [], warnings: [], errors: [] };
+      }),
+    };
+    await investigateEvpnOverlay(
+      client,
+      makeRequest({ filter: { dst: "10.255.0.99" } }),
+      makeConfig([
+        makeProfile({ id: "evpn-yang", extra: { sourceKind: "yang_grpc" } }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(
+      seenTrendSpls.some((s) => s.includes('bgp_peer="10.255.0.99"')),
+    ).toBe(true);
+  });
+});

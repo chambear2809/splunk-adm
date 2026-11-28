@@ -18,10 +18,12 @@ import { buildAllowedFieldsClause } from "../../shared/fields";
 import {
   buildFlowEndpointPredicates,
   ipv4MappedVariants,
+  matchesFlowEndpoints,
 } from "../../shared/filterSpl";
 import { formatCount } from "../../shared/format";
 import {
   buildBoundedMstatsSummarySpl,
+  buildMetricFlowEndpointFilters,
   runBoundedMetricsSummary,
   type BoundedMetricsSummaryOptions,
   type MetricFilterClause,
@@ -278,37 +280,12 @@ export function buildQosIcmpCheckSummaryOptions(options: {
   filter?: ProtocolFilter;
   maxRows?: number;
 }): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
-  const filters: MetricFilterClause[] = [];
-  if (options.filter?.device) {
-    filters.push({
-      field: "host",
-      op: "=",
-      values: [options.filter.device],
-    });
-  } else if (options.filter?.src && !options.filter.bidirectional) {
-    filters.push({
-      field: "host",
-      op: "=",
-      values: [options.filter.src],
-    });
-  }
-  if (
-    options.filter?.bidirectional &&
-    options.filter.src &&
-    options.filter.dst
-  ) {
-    filters.push({
-      field: "dest_ip",
-      op: "IN",
-      values: [options.filter.src, options.filter.dst],
-    });
-  } else if (options.filter?.dst) {
-    filters.push({
-      field: "dest_ip",
-      op: "=",
-      values: [options.filter.dst],
-    });
-  }
+  const filters = buildMetricFlowEndpointFilters({
+    filter: options.filter,
+    srcField: "host",
+    dstField: "dest_ip",
+    deviceField: "host",
+  });
   return {
     lens: "qos_icmp",
     profile: options.profile,
@@ -3011,7 +2988,12 @@ export async function investigateQosIcmp(
       if (res.capped) capped = true;
       for (const row of res.rows) {
         const norm = normalizeIcmpCheckMetricRow(row);
-        if (norm) collected.push({ event: norm, indexName: profile.index });
+        if (
+          norm &&
+          matchesFlowEndpoints(request.filter, norm.host, norm.dstIp)
+        ) {
+          collected.push({ event: norm, indexName: profile.index });
+        }
       }
     }
 

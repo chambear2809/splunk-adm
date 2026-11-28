@@ -1,5 +1,6 @@
 import { literal } from "../../data/evidence";
 import type {
+  GnmiBoundedSearch,
   GnmiFamily,
   GnmiSearchOptions,
   GnmiTlsPolicyConfig,
@@ -402,14 +403,16 @@ export function validateGnmiCollectorSecurityConfig(
 }
 
 /**
- * Build a bounded `| mstats` query for one OpenConfig telemetry family.
- * Enforces explicit metric names (never `*`), `atlas.scope`, bounded window,
- * and `| head (maxRows + 1)`.
+ * Build a bounded `| mstats` query for one OpenConfig telemetry family, returning
+ * `{ search, earliest, latest }` so callers dispatch the Splunk search job with
+ * the validated window instead of running an all-time `| mstats` search.
  */
-export function buildGnmiMstatsSearch(options: GnmiSearchOptions): string {
+export function buildGnmiMstatsSearchJob(
+  options: GnmiSearchOptions,
+): GnmiBoundedSearch {
   const index = validateIndex(options.index);
   const scope = validateScope(options.scope);
-  validateWindow(options.earliest, options.latest);
+  const [earliest, latest] = validateWindow(options.earliest, options.latest);
   const headLimit = clampRows(options.maxRows);
 
   const spec = GNMI_FAMILY_METRICS[options.family];
@@ -455,7 +458,16 @@ export function buildGnmiMstatsSearch(options: GnmiSearchOptions): string {
     `| fields - ${timeAliases.join(" ")} ` +
     `| sort 0 - _time | head ${headLimit}`;
   assertNoForbiddenGnmiFields(spl);
-  return spl;
+  return { search: spl, earliest, latest };
+}
+
+/**
+ * Build a bounded `| mstats` query string for one OpenConfig telemetry family.
+ * Prefer `buildGnmiMstatsSearchJob` so callers receive the validated `earliest`/`latest`
+ * bounds for search job dispatch.
+ */
+export function buildGnmiMstatsSearch(options: GnmiSearchOptions): string {
+  return buildGnmiMstatsSearchJob(options).search;
 }
 
 /**

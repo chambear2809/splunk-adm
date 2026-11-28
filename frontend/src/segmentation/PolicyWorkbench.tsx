@@ -96,6 +96,7 @@ export function PolicyWorkbench({
   const [end, setEnd] = useState(graph.window.end);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [selectedFmcPolicyId, setSelectedFmcPolicyId] = useState("");
   const controller = useRef<AbortController>();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
@@ -184,13 +185,32 @@ export function PolicyWorkbench({
     [ruleSet, draftContext, evidence],
   );
   const noRules = ruleSet.rules.length === 0;
+  const fmcPolicies = useMemo(() => {
+    if (!fmcPolicyRules?.length) return [];
+    const seen = new Map<string, string>();
+    for (const rule of fmcPolicyRules) {
+      if (!seen.has(rule.policyId)) {
+        seen.set(rule.policyId, rule.policyName);
+      }
+    }
+    return [...seen.entries()].map(([policyId, policyName]) => ({
+      policyId,
+      policyName,
+    }));
+  }, [fmcPolicyRules]);
+  const activeFmcPolicyId =
+    selectedFmcPolicyId &&
+    fmcPolicies.some((p) => p.policyId === selectedFmcPolicyId)
+      ? selectedFmcPolicyId
+      : "";
   const fmcCoverage = useMemo(() => {
     if (!fmcPolicyRules?.length) return undefined;
     return evaluateFmcRuleCoverage(
       conversationsFromGraph(evidence),
       fmcPolicyRules,
+      activeFmcPolicyId ? { policyId: activeFmcPolicyId } : {},
     );
-  }, [evidence, fmcPolicyRules]);
+  }, [evidence, fmcPolicyRules, activeFmcPolicyId]);
 
   return (
     <section className="atlas-seg" aria-labelledby="atlas-seg-title">
@@ -271,6 +291,28 @@ export function PolicyWorkbench({
         >
           <h3>FMC policy intent</h3>
           <p className="muted small">{FMC_POLICY_INTENT_LABEL}</p>
+          {fmcPolicies.length > 1 && (
+            <div className="atlas-seg-window">
+              <label>
+                FMC policy scope
+                <select
+                  aria-label="FMC policy scope"
+                  value={activeFmcPolicyId}
+                  onChange={(e) => setSelectedFmcPolicyId(e.target.value)}
+                >
+                  <option value="">
+                    All policies ({fmcPolicies.length} · per-policy evaluation
+                    sums)
+                  </option>
+                  {fmcPolicies.map((p) => (
+                    <option key={p.policyId} value={p.policyId}>
+                      {p.policyName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <div className="atlas-seg-tallies">
             <div className="atlas-seg-tally ok">
               <b>Allow intent</b>
@@ -281,11 +323,18 @@ export function PolicyWorkbench({
               <span>{fmcCoverage.counts.coveredByDenyIntent}</span>
             </div>
             <div className="atlas-seg-tally">
+              <b>Unknown placement</b>
+              <span>{fmcCoverage.counts.unknownPlacement}</span>
+            </div>
+            <div className="atlas-seg-tally">
               <b>No matching rule</b>
               <span>{fmcCoverage.counts.noMatchingRule}</span>
             </div>
           </div>
           <p className="muted small">
+            {fmcCoverage.policyResults.length > 1
+              ? `Per-policy evaluation sums across ${fmcCoverage.policyResults.length} policies (${fmcCoverage.conversationMatches.length} evaluations over ${fmcCoverage.totalConversations} conversations).`
+              : `${fmcCoverage.policyResults[0]?.policyName ?? "Policy"} (${fmcCoverage.totalConversations} conversations).`}{" "}
             {fmcCoverage.snapshotLabel}. {fmcCoverage.shadowedRules.length}{" "}
             shadowed, {fmcCoverage.unhitRules.length} unhit,{" "}
             {fmcCoverage.waveBlockers.length} pre-migration blockers.

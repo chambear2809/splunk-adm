@@ -225,8 +225,10 @@ describe("attachIntersightFiHops", () => {
     expect(out[2]).toEqual(hops[2]);
   });
 
-  it("2. keeps single-fabric (A only) hop as inferred and emits degraded/outage-risk Blast Radius flag", () => {
-    const hops = makeDualVdsAndFiHops();
+  it("2. keeps single-fabric (A only) hop as inferred and emits degraded/outage-risk Blast Radius flag when all host vmnics resolve to one fabric", () => {
+    const hops = makeDualVdsAndFiHops().map((h) =>
+      h.kind === "virtual_switch" ? { ...h, out: "vmnic2" } : h,
+    );
     const singleFabricRows = makeDualFabricRows().filter(
       (r) =>
         !("Moid" in r && (r.Moid === "ahei-002" || r.Moid === "epp-b-1-9")) &&
@@ -255,6 +257,71 @@ describe("attachIntersightFiHops", () => {
       }),
     );
     expect(extractIntersightRedundancyFlags(out)).toHaveLength(1);
+  });
+
+  it("2c. uses all host vmnics from inventory even when adjacent vswitch.out only lists the flow uplink", () => {
+    const hops = makeDualVdsAndFiHops().map((h) =>
+      h.kind === "virtual_switch" ? { ...h, out: "vmnic2" } : h,
+    );
+    const out = attachIntersightFiHops(hops, makeDualFabricRows(), {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+
+    expect(out[1].intersight?.coverage).toBe("covered");
+    expect(out[1].intersight?.redundancy).toBe("dual_fabric");
+    expect(out[1].intersight?.fabrics).toEqual(["A", "B"]);
+    expect(out[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(extractIntersightRedundancyFlags(out)).toEqual([]);
+  });
+
+  it("2d. emits partial (never single_fabric outage) when a host vmnic lacks Intersight hostEth or port telemetry", () => {
+    const hops = makeDualVdsAndFiHops();
+
+    // Case 1: vmnic3 lacks adapterHostEthInterface
+    const missingHostEthRows = makeDualFabricRows().filter(
+      (r) => !("Moid" in r && r.Moid === "ahei-002"),
+    );
+    const outMissingHostEth = attachIntersightFiHops(hops, missingHostEthRows, {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    expect(outMissingHostEth[1].intersight?.coverage).toBe("partial");
+    expect(outMissingHostEth[1].intersight?.redundancy).toBe("partial");
+    expect(outMissingHostEth[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(outMissingHostEth[1].intersight?.reason).toContain("vmnic3");
+    expect(extractIntersightRedundancyFlags(outMissingHostEth)).toEqual([]);
+
+    // Case 2: vmnic3 has adapterHostEthInterface (up) but lacks etherPhysicalPort and etherPortChannel
+    const missingPortRows = makeDualFabricRows().filter(
+      (r) =>
+        !("Moid" in r && (r.Moid === "epp-b-1-9" || r.Moid === "epc-b-102")),
+    );
+    const outMissingPort = attachIntersightFiHops(hops, missingPortRows, {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    expect(outMissingPort[1].intersight?.coverage).toBe("partial");
+    expect(outMissingPort[1].intersight?.redundancy).toBe("partial");
+    expect(outMissingPort[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(outMissingPort[1].intersight?.reason).toContain("vmnic3");
+
+    // Case 3: vswitch.out lists vmnic3, but ESXi inventory omitted vmnic3
+    const missingInventoryRows = makeDualFabricRows().filter(
+      (r) => !("vmnic" in r && r.vmnic === "vmnic3"),
+    );
+    const outMissingInv = attachIntersightFiHops(hops, missingInventoryRows, {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    expect(outMissingInv[1].intersight?.coverage).toBe("partial");
+    expect(outMissingInv[1].intersight?.redundancy).toBe("partial");
+    expect(outMissingInv[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(outMissingInv[1].intersight?.reason).toContain("vmnic3");
   });
 
   it("2b. treats down FI-B port as single-fabric A only and emits single-fabric flag", () => {
@@ -417,7 +484,10 @@ describe("attachIntersightFiHops", () => {
     });
 
     expect(out[1].evidence).toBe("inferred");
-    expect(out[1].intersight?.redundancy).toBe("single_fabric");
+    expect(out[1].intersight?.coverage).toBe("partial");
+    expect(out[1].intersight?.redundancy).toBe("partial");
+    expect(out[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(out[1].intersight?.reason).toContain("vmnic3");
     expect(out[1].intersight?.fabrics).toEqual(["A"]);
   });
 });

@@ -69,7 +69,7 @@ Create one or more profiles for `lens: "state_events"` under a scope (for exampl
 
 | Key | Type | Default | Allowed Range / Values |
 | --- | --- | --- | --- |
-| `sourceKind` | `"auto" \| "syslog" \| "aci_faults" \| "arista_eos" \| "juniper_junos" \| "pan_system" \| "fortigate_event" \| "f5_syslog" \| "cisco_asa_ftd" \| "k8s_events"` | `"auto"` | `"auto"` runs Cisco operational syslog, ACI `faultInst`/`eventRecord` (when `includeAci` is `true`), and all six multi-vendor SC4S operational syslog searches as parallel bounded jobs. `k8s_events` is opt-in and fail closed until live readback. |
+| `sourceKind` | `"auto" \| "syslog" \| "aci_faults" \| "arista_eos" \| "juniper_junos" \| "pan_system" \| "fortigate_event" \| "f5_syslog" \| "cisco_asa_ftd" \| "k8s_events"` | `"auto"` | `"auto"` runs Cisco operational syslog, ACI `faultInst`/`eventRecord` (when `includeAci` is `true`), and all six multi-vendor SC4S operational syslog searches as sequential bounded jobs (one per-source optional job at a time). `k8s_events` is opt-in and fail closed until live readback. |
 | `burstWarnCount` | integer | `5` | `[1, 1000]` — devices with `eventCount ≥ burstWarnCount` are flagged `Attention`. |
 | `maxSeverityAttention` | integer | `3` | `[0, 7]` — syslog or ACI events with numeric severity `≤ maxSeverityAttention` (`3` = Error or worse: Emergency `0`, Alert `1`, Critical `2`, Error `3`) flag the device `Attention`. |
 | `includeAci` | boolean | `true` | Exact boolean. When `false`, excludes ACI syslog (`cisco:aci`, `cisco:dc:aci:syslog`) and skips ACI `faultInst`/`eventRecord` (and ACI `aaaModLR` overlay) queries. Contradictory `{ "sourceKind": "aci_faults", "includeAci": false }` fails validation. |
@@ -85,7 +85,7 @@ Unknown keys or out-of-range values fail closed during profile validation.
   - **Juniper Junos:** Allowlists `rpd`, `chassisd`, `l2ald`, `mib2d`, `bfdd`, blocking `mgd` commit audit and `sshd` login events.
   - **Palo Alto PAN-OS:** Allowlists `subtype` in `routing`, `ha`, `vpn`, blocking `subtype=general` admin logins and config commits.
   - **Fortinet FortiGate:** Allowlists operational `logid` prefixes (`01000200`, `01000203`, `01000370`, `01010371`, `01130229`), blocking admin login (`0100032001`) and SSL-VPN user (`0101039424`) events.
-  - **F5 BIG-IP:** Allowlists explicit operational `mcpd`/`sod`/`tmm` codes and drops `AUDIT` messages, blocking `01070417` (`AUDIT`) and `01220002` (iRule free-form HTTP text).
+  - **F5 BIG-IP:** Allowlists explicit operational `mcpd`/`sod`/`tmm` (including numbered `tmm<N>`) codes and drops `AUDIT` messages, blocking `01070417` (`AUDIT`) and `01220002` (iRule free-form HTTP text).
   - **Cisco ASA/FTD:** Allowlists explicit 6-digit operational IDs and blocks `Username\s*=`, excluding remote-access VPN user messages such as `%ASA-6-713228`.
 - **Redacted Config-Change & Change-Window Overlay Privacy:** When `includeChangeMarkers` is `true` (default), separate bounded searches overlay `"info"` / `"neutral"` timeline markers without mixing them into operational device rows, KPIs, or fault verdicts:
   - **`pan:config` (PAN TA 7523):** `buildPanConfigChangeSearch` projects only `_time`, `host`, `sourcetype`, `change_source="pan_config"`, `change_id` (from `seqno` / `change_id`), and `subtype`. It never selects or projects `cmd`, `command`, `diff`, `xpath`, `user`, `username`, `admin`, `login`, or `_raw`.

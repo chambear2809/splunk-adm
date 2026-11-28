@@ -318,7 +318,98 @@ class ObserverMappingTests(unittest.TestCase):
             )
             self.assertTrue(res["idempotent"])
             # Duplicate check must use single-key point get, never a full scan.
-            self.assertEqual(calls, [("insert", doc["_key"]), ("get", doc["_key"])])
+            self.assertEqual(
+                calls,
+                [
+                    ("scan", observer_rest.MAPPING_LIMIT + 1, "_key"),
+                    ("insert", doc["_key"]),
+                    ("get", doc["_key"]),
+                ],
+            )
+
+    def test_post_enforces_mapping_limit_before_insert(self):
+        existing_doc = validate_mapping(
+            {
+                "observer_kind": "cluster",
+                "observer": "atlas-k3s-existing",
+                "scope": "dc1",
+            }
+        )
+
+        class LimitStore:
+            def __init__(self, token, collection):
+                self.session_key = token
+                self.inserted = []
+                self.rows = [
+                    {"_key": existing_doc["_key"]},
+                    *(
+                        {"_key": f"k-{i}"}
+                        for i in range(observer_rest.MAPPING_LIMIT - 1)
+                    ),
+                ]
+
+            def allows_write(self, capability):
+                return True
+
+            def scan(self, limit, *, fields=None):
+                return self.rows[:limit]
+
+            def insert(self, document):
+                self.inserted.append(document["_key"])
+                raise RuntimeError("duplicate")
+
+            def get(self, key):
+                return dict(existing_doc) if key == existing_doc["_key"] else None
+
+        with patch.object(observer_rest, "SplunkCollectionStore", LimitStore):
+            # New mapping at MAPPING_LIMIT must be rejected with Unavailable before insert
+            with self.assertRaises(Unavailable) as ctx:
+                observer_rest.handle_request(
+                    {
+                        "method": "POST",
+                        "payload": {
+                            "observer_kind": "cluster",
+                            "observer": "atlas-k3s-new",
+                            "scope": "dc1",
+                        },
+                    },
+                    "token",
+                )
+            self.assertIn("history limit reached", str(ctx.exception))
+
+            # Idempotent re-POST of an existing key at exact MAPPING_LIMIT still succeeds
+            res = observer_rest.handle_request(
+                {
+                    "method": "POST",
+                    "payload": {
+                        "observer_kind": "cluster",
+                        "observer": "atlas-k3s-existing",
+                        "scope": "dc1",
+                    },
+                },
+                "token",
+            )
+            self.assertTrue(res["idempotent"])
+
+        class OverLimitStore(LimitStore):
+            def __init__(self, token, collection):
+                super().__init__(token, collection)
+                self.rows.append({"_key": "k-overflow"})
+
+        with patch.object(observer_rest, "SplunkCollectionStore", OverLimitStore):
+            with self.assertRaises(Unavailable) as ctx:
+                observer_rest.handle_request(
+                    {
+                        "method": "POST",
+                        "payload": {
+                            "observer_kind": "cluster",
+                            "observer": "atlas-k3s-existing",
+                            "scope": "dc1",
+                        },
+                    },
+                    "token",
+                )
+            self.assertIn("history limit reached", str(ctx.exception))
 
     def test_transit_resource_id_accepts_azure_resource_paths(self):
         azure_id = (

@@ -158,7 +158,12 @@ export function natSaturationSearchWindow(
 export function buildNatMstatsSearch(
   config: SupplementalSourceConfiguration,
   input: EvidenceSelection,
-  options: { metricsIndex?: string; maxRows?: number } = {},
+  options: {
+    metricsIndex?: string;
+    maxRows?: number;
+    statType?: string;
+    splitByStatDimensions?: boolean;
+  } = {},
 ): string {
   const selection = validateSelection(input);
   const targetIndexes = options.metricsIndex
@@ -190,16 +195,30 @@ export function buildNatMstatsSearch(
       `${spec.agg}(${quoteMetricIdent(spec.metric)}) AS ${spec.alias}`,
     );
   }
-  const dimParts = SC4SNMP_SESSION_CONTRACT.dimensions.map((dim) => {
+  const dimensions = options.splitByStatDimensions
+    ? [
+        ...SC4SNMP_SESSION_CONTRACT.dimensions,
+        "cfwConnectionStatService",
+        "cfwConnectionStatType",
+      ]
+    : SC4SNMP_SESSION_CONTRACT.dimensions;
+  const dimParts = dimensions.map((dim) => {
     if (!NAT_METRIC_DIMENSION_RE.test(dim))
       throw new Error(`Invalid metric dimension "${dim}".`);
     return quoteDimIdent(dim);
   });
+  let statTypeClause = "";
+  if (options.statType !== undefined) {
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(options.statType)) {
+      throw new Error("Invalid SC4SNMP cfwConnectionStatType filter.");
+    }
+    statTypeClause = ` AND cfwConnectionStatType="${literal(options.statType, 64)}"`;
+  }
   const rankBy = literal(SC4SNMP_SESSION_CONTRACT.rankBy, 64);
   if (!SC4SNMP_SESSION_CONTRACT.metrics.some((m) => m.alias === rankBy))
     throw new Error(`Invalid mstats rankBy "${rankBy}".`);
   return (
-    `| mstats ${aggParts.join(" ")} WHERE ${idxClause} AND host IN (${quotedList(authorities)}) BY ${dimParts.join(" ")} ` +
+    `| mstats ${aggParts.join(" ")} WHERE ${idxClause} AND host IN (${quotedList(authorities)})${statTypeClause} BY ${dimParts.join(" ")} ` +
     `| sort 0 - ${rankBy} | head ${maxRows + 1}`
   );
 }
@@ -219,7 +238,12 @@ export function buildNatSaturationSearch(
   natSource: NatSaturationSource,
   config: SupplementalSourceConfiguration,
   input: EvidenceSelection,
-  options: { metricsIndex?: string; maxRows?: number } = {},
+  options: {
+    metricsIndex?: string;
+    maxRows?: number;
+    statType?: string;
+    splitByStatDimensions?: boolean;
+  } = {},
 ): string {
   if (natSource === "sc4snmp_session") {
     return buildNatMstatsSearch(config, input, options);

@@ -110,9 +110,14 @@ function parseNumeric(
 }
 
 function parseEventTimestamp(value: string, rowTime: number): number {
-  if (/^\d{10}$/.test(value)) return Number(value);
   if (/^\d{19}$/.test(value))
     return Number(value.slice(0, 10)) + Number(value.slice(10)) / 1e9;
+  if (/^\d{1,12}(?:\.\d{1,9})?$/.test(value)) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 253402300799)
+      throw new Error("NAT saturation epoch timestamp is out of bounds.");
+    return parsed;
+  }
   if (/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
     const naive = slashNaiveSeconds(value);
     const offset = Math.round(rowTime) - naive;
@@ -347,7 +352,7 @@ function classifyAwsNatGwRow(
   utilizationPct: number | undefined,
 ): {
   signalKind: NatSignalKind;
-  status: "ok" | "attention";
+  status: "ok" | "attention" | "unknown";
   metricName: string;
   metricUnit: string;
   honestMeaning: string;
@@ -365,16 +370,21 @@ function classifyAwsNatGwRow(
     };
   }
   if (metricName === "ActiveConnectionCount") {
-    const attention = utilizationPct !== undefined && utilizationPct >= 80;
+    const status: "ok" | "attention" | "unknown" =
+      utilizationPct === undefined
+        ? "unknown"
+        : utilizationPct >= 80
+          ? "attention"
+          : "ok";
     return {
       signalKind: "session_table_saturation",
-      status: attention ? "attention" : "ok",
+      status,
       metricName,
       metricUnit,
       honestMeaning:
         utilizationPct !== undefined
           ? `AWS NAT Gateway ActiveConnectionCount = ${metricValue} (${utilizationPct}% of reported limit); overlaps cloudTransit aws_natgw.`
-          : `AWS NAT Gateway ActiveConnectionCount = ${metricValue} ${metricUnit} (no explicit gateway limit reported; overlaps cloudTransit aws_natgw).`,
+          : `AWS NAT Gateway ActiveConnectionCount = ${metricValue} ${metricUnit} (CloudWatch provides no NAT gateway connection limit; saturation % unknown; overlaps cloudTransit aws_natgw).`,
     };
   }
   throw new Error("Unsupported AWS NAT Gateway metric.");
@@ -519,7 +529,7 @@ export function normalizeNatSaturationEventEvidence(
 
       let classified: {
         signalKind: NatSignalKind;
-        status: "ok" | "attention";
+        status: "ok" | "attention" | "unknown";
         metricName: string;
         metricUnit: string;
         honestMeaning: string;
@@ -655,7 +665,7 @@ export function normalizeSc4snmpSessionEvidence(
   rows: readonly Row[],
   input: EvidenceSelection,
   config: SupplementalSourceConfiguration,
-  options: { metricsIndex?: string } = {},
+  options: { metricsIndex?: string; statType?: string } = {},
 ): { records: NatSaturationObservation[]; rejected: number } {
   const selection = validateSelection(input);
   if (
@@ -687,6 +697,13 @@ export function normalizeSc4snmpSessionEvidence(
       ) as NatGatewayObserverMapping | undefined;
       if (!mapping) throw new Error("Missing nat_gateway observer mapping.");
 
+      const statService = text(row, "cfwConnectionStatService", 64);
+      const statType = text(row, "cfwConnectionStatType", 64);
+      if (options.statType !== undefined && statType !== options.statType)
+        throw new Error(
+          "SC4SNMP row does not match requested cfwConnectionStatType.",
+        );
+
       const cfwConnections = parseNumeric(
         text(row, "cfw_connections", 32),
         Number.MAX_SAFE_INTEGER,
@@ -716,12 +733,31 @@ export function normalizeSc4snmpSessionEvidence(
         cfwConnections !== undefined || cfwPeak !== undefined
           ? "Connections"
           : "Percent";
-      const status: "ok" | "attention" =
-        cpuPct !== undefined && cpuPct >= 90 ? "attention" : "ok";
+      const status: "ok" | "attention" | "unknown" =
+        cpuPct !== undefined && cpuPct >= 90 ? "attention" : "unknown";
 
       const observerContext: { label: string; value: string }[] = [];
       if (mapping.region)
         observerContext.push({ label: "Region", value: mapping.region });
+      if (statService)
+        observerContext.push({ label: "Stat Service", value: statService });
+      if (statType)
+        observerContext.push({ label: "Stat Type", value: statType });
+
+      const hasCfw = cfwConnections !== undefined || cfwPeak !== undefined;
+      const splitByDimension = Boolean(statService || statType);
+      const statScopeNote = splitByDimension
+        ? ` (${[statService ? `service=${statService}` : undefined, statType ? `type=${statType}` : undefined].filter(Boolean).join(", ")})`
+        : "";
+      const limitations = [
+        "unqualified_source_not_live_verified",
+        "single_sensor_saturation_not_summed_across_devices",
+        "no_session_table_limit_mib_no_fabricated_pct",
+        "no_dependency_edges_or_drop_proof_elsewhere",
+      ];
+      if (hasCfw && !splitByDimension) {
+        limitations.push("cfw_connection_stat_not_split_by_service_or_type");
+      }
 
       records.push({
         schemaVersion: 1,
@@ -743,10 +779,9 @@ export function normalizeSc4snmpSessionEvidence(
         ...(cfwPeak !== undefined ? { peakCount: cfwPeak } : {}),
         ...(cpuPct !== undefined ? { cpuPct } : {}),
         ...(storageUsed !== undefined ? { storageUsed } : {}),
-        honestMeaning:
-          cfwConnections !== undefined || cfwPeak !== undefined
-            ? "SC4SNMP cfwConnectionStatValue reports active/peak firewall connections on this host only; no session-table limit MIB is present to compute saturation %."
-            : `SC4SNMP HOST-RESOURCES-MIB hrProcessorLoad = ${cpuPct}% on this host only.`,
+        honestMeaning: hasCfw
+          ? `SC4SNMP cfwConnectionStatValue${statScopeNote} reports firewall connection counter on this host only; no session-table limit MIB is present to compute saturation % (status unknown unless CPU >= 90%).`
+          : `SC4SNMP HOST-RESOURCES-MIB hrProcessorLoad = ${cpuPct}% on this host only; no session-table limit MIB is present (status unknown unless CPU >= 90%).`,
         observerContext,
         eventTime: selection.window.end,
         rowTime: selection.window.end,
@@ -755,12 +790,7 @@ export function normalizeSc4snmpSessionEvidence(
         attribution: "context_only",
         attributionReason:
           "SC4SNMP metrics summary via verified nat_gateway host; context only, never summed across hosts.",
-        limitations: [
-          "unqualified_source_not_live_verified",
-          "single_sensor_saturation_not_summed_across_devices",
-          "no_session_table_limit_mib_no_fabricated_pct",
-          "no_dependency_edges_or_drop_proof_elsewhere",
-        ],
+        limitations,
       });
     } catch {
       rejected++;
@@ -774,7 +804,7 @@ async function loadSc4snmpSessionEvidence(
   input: EvidenceSelection,
   signal: AbortSignal,
   configurationClient: EvidenceConfigClient = evidenceConfigClient,
-  options: { metricsIndex?: string } = {},
+  options: { metricsIndex?: string; statType?: string } = {},
 ): Promise<SupplementalResult<NatSaturationObservation>> {
   const selection = validateSelection(input);
   const config = await configurationClient.read(
@@ -807,6 +837,17 @@ async function loadSc4snmpSessionEvidence(
     coverage: [...NAT_SATURATION_COVERAGE],
   };
   if (source.state !== "active" || source.schemaQualified !== true) return base;
+  const metricsIndex = options.metricsIndex?.trim();
+  if (!metricsIndex || metricsIndex === "unconfigured_optional") {
+    base.state = "not_selected";
+    base.errorCode = "configuration";
+    base.error =
+      "SC4SNMP session metrics require a configured metricsIndex (e.g. adm_index_netmetrics); skipped so | mstats does not query the nat_saturation event index.";
+    base.coverage.push(
+      "SC4SNMP | mstats skipped: metricsIndex is absent or unconfigured (adm_index_netmetrics).",
+    );
+    return base;
+  }
   let stage: NonNullable<
     SupplementalResult<NatSaturationObservation>["errorCode"]
   > = "configuration";

@@ -206,10 +206,19 @@ export function makeNetworkAccessRowId(
   nasSwitch: string,
   nasPort: string,
   reasonKey: string,
+  sourceKind?: string,
+  indexName?: string,
 ): string {
   const cleanPart = (val: string) =>
     val.replace(/[^A-Za-z0-9._:/-]/g, "_") || "unknown";
-  const sanitized = `${cleanPart(nasSwitch)}__${cleanPart(nasPort)}__${cleanPart(reasonKey)}`;
+  const prefix = [sourceKind, indexName].filter((v): v is string => Boolean(v));
+  const parts = [
+    ...prefix.map(cleanPart),
+    cleanPart(nasSwitch),
+    cleanPart(nasPort),
+    cleanPart(reasonKey),
+  ];
+  const sanitized = parts.join("__");
   const base = /^[A-Za-z0-9]/.test(sanitized) ? sanitized : `na_${sanitized}`;
   if (base.length <= 128) return base;
   let hash = 2166136261;
@@ -250,6 +259,50 @@ function buildEndpointSrcPredicates(
   return [`(${srcFields.map((f) => `${f}="${src}"`).join(" OR ")})`];
 }
 
+export type NetworkAccessOutcomeFilter = "all" | "failure" | "non_failure";
+
+const SYSLOG_NAS_FIELDS = [
+  "NetworkDeviceName",
+  "Device_Name",
+  "Device_IP_Address",
+  "NAS_IP_Address",
+  "nas_ip",
+  "switch",
+  "device",
+  "host",
+] as const;
+
+const SYSLOG_PORT_FIELDS = [
+  "NAS_Port_Id",
+  "src_int",
+  "nas_port_id",
+  "interface",
+  "NAS_Port",
+] as const;
+
+const SYSLOG_SRC_FIELDS = [
+  "Framed_IP_Address",
+  "Remote_Address",
+  "framed_ip",
+] as const;
+
+const MONITORING_NAS_FIELDS = [
+  "network_device_name",
+  "networkDeviceName",
+  "nas_ip_address",
+  "nasIpAddress",
+  "ise_host",
+  "host",
+] as const;
+
+const MONITORING_PORT_FIELDS = [
+  "nas_port_id",
+  "nasPortId",
+  "interface",
+] as const;
+
+const MONITORING_SRC_FIELDS = ["framed_ip", "framed_ip_address"] as const;
+
 /**
  * Builds the Overview/Matrix bounded SPL for SC4S / Catalyst TA `cisco:ise:syslog`.
  * Never projects identity fields, `_raw`, `ConfigChangeData`, or `OpenApiResponse`.
@@ -258,40 +311,49 @@ export function buildNetworkAccessSyslogSearch(options: {
   index: string;
   filter?: ProtocolFilter;
   maxRows: number;
+  outcomeFilter?: NetworkAccessOutcomeFilter;
 }): string {
   const index = literal(options.index, 80);
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const outcomeFilter = options.outcomeFilter ?? "all";
   const codeList = ISE_AUTH_MESSAGE_CODES.map((c) => `"${c}"`).join(", ");
+  const passedCodeList = [...ISE_PASSED_CODES].map((c) => `"${c}"`).join(", ");
+  const failedCodeList = [...ISE_FAILED_CODES].map((c) => `"${c}"`).join(", ");
   const predicates: string[] = [
     `index=${index}`,
     `sourcetype="cisco:ise:syslog"`,
     `(MESSAGE_CODE IN (${codeList}) OR log_type IN ("Passed_Authentications", "Failed_Attempts", "RADIUS-Failed-Attempt"))`,
     ...buildDeviceAndIfacePredicates(
       options.filter,
-      [
-        "NetworkDeviceName",
-        "Device_Name",
-        "Device_IP_Address",
-        "NAS_IP_Address",
-        "nas_ip",
-        "switch",
-        "device",
-        "host",
-      ],
-      ["NAS_Port_Id", "src_int", "nas_port_id", "interface", "NAS_Port"],
+      SYSLOG_NAS_FIELDS,
+      SYSLOG_PORT_FIELDS,
     ),
-    ...buildEndpointSrcPredicates(options.filter, [
-      "Framed_IP_Address",
-      "Remote_Address",
-      "framed_ip",
-    ]),
+    ...buildEndpointSrcPredicates(options.filter, SYSLOG_SRC_FIELDS),
   ];
+  if (outcomeFilter === "failure") {
+    predicates.push(
+      `(MESSAGE_CODE IN (${failedCodeList}) OR log_type IN ("Failed_Attempts", "RADIUS-Failed-Attempt") OR FailureReason=* OR OpenSSLErrorMessage=* OR AuthenticationStatus="Failed" OR AuthenticationStatus="failed" OR AuthenticationStatus="failure")`,
+    );
+  } else if (outcomeFilter === "non_failure") {
+    predicates.push(
+      `NOT (MESSAGE_CODE IN (${failedCodeList}) OR log_type IN ("Failed_Attempts", "RADIUS-Failed-Attempt"))`,
+    );
+  }
+  const preHeadWhere =
+    outcomeFilter === "failure"
+      ? `| eval _adm_mc=coalesce(message_code, MESSAGE_CODE) ` +
+        `| where NOT (_adm_mc IN (${passedCodeList}) OR log_type=="Passed_Authentications" OR lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success") `
+      : outcomeFilter === "non_failure"
+        ? `| eval _adm_mc=coalesce(message_code, MESSAGE_CODE), _adm_fr=coalesce(failure_reason, FailureReason, reason, OpenSSLErrorMessage) ` +
+          `| where NOT (_adm_mc IN (${failedCodeList}) OR log_type IN ("Failed_Attempts", "RADIUS-Failed-Attempt") OR lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure" OR (isnotnull(_adm_fr) AND NOT (_adm_mc IN (${passedCodeList}) OR log_type=="Passed_Authentications" OR lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success"))) `
+        : "";
   const tableClause = buildAllowedFieldsClause(
     "network_access",
     NETWORK_ACCESS_OVERVIEW_FIELDS,
   );
   return (
     `search ${predicates.join(" ")} ` +
+    preHeadWhere +
     `| head ${headLimit} ` +
     `| eval message_code=coalesce(message_code, MESSAGE_CODE), ` +
     `ise_event=coalesce(ise_event, log_type, MESSAGE_CLASS), ` +
@@ -308,7 +370,7 @@ export function buildNetworkAccessSyslogSearch(options: {
     `sgt=coalesce(sgt, security_group_tag, CTS_Security_Group), ` +
     `dacl=coalesce(dacl, Airespace_ACL_Name, Filter_Id), ` +
     `ssid=coalesce(ssid, SSID, Called_Station_SSID), ` +
-    `status=coalesce(status, case(message_code IN ("5200","5231","5232","5233","5236"), "success", message_code IN ("5400","5405","5411","5417","5434","5435","5440","11213","11504","11520","12508","12514","12516","12552","12561"), "failure", isnotnull(failure_reason), "failure", lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success", "success", lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure", "failure", log_type=="Passed_Authentications", "success", log_type=="Failed_Attempts" OR log_type=="RADIUS-Failed-Attempt", "failure", true(), null())) ` +
+    `status=coalesce(status, case(message_code IN ("5200","5231","5232","5233","5236"), "success", message_code IN ("5400","5405","5411","5417","5434","5435","5440","11213","11504","11520","12508","12514","12516","12552","12561"), "failure", lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure", "failure", lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success", "success", log_type=="Passed_Authentications", "success", log_type=="Failed_Attempts" OR log_type=="RADIUS-Failed-Attempt", "failure", isnotnull(failure_reason), "failure", true(), null())) ` +
     tableClause
   );
 }
@@ -323,35 +385,39 @@ export function buildNetworkAccessMonitoringSearch(options: {
   index: string;
   filter?: ProtocolFilter;
   maxRows: number;
+  outcomeFilter?: NetworkAccessOutcomeFilter;
 }): string {
   const index = literal(options.index, 80);
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const outcomeFilter = options.outcomeFilter ?? "all";
   const predicates: string[] = [
     `index=${index}`,
     `((sourcetype="cisco:ise:monitoring" (ise_dataset="monitoring_auth_status" OR passed=* OR failed=* OR failure_reason=* OR failureReason=* OR AuthenticationStatus=*)) OR (sourcetype="cisco:ise:pxgrid" (ise_service="com.cisco.ise.radius" OR ise_service="pxgrid_radius_failures" OR passed=* OR failed=* OR failure_reason=* OR failureReason=*)))`,
     ...buildDeviceAndIfacePredicates(
       options.filter,
-      [
-        "network_device_name",
-        "networkDeviceName",
-        "nas_ip_address",
-        "nasIpAddress",
-        "ise_host",
-        "host",
-      ],
-      ["nas_port_id", "nasPortId", "interface"],
+      MONITORING_NAS_FIELDS,
+      MONITORING_PORT_FIELDS,
     ),
-    ...buildEndpointSrcPredicates(options.filter, [
-      "framed_ip",
-      "framed_ip_address",
-    ]),
+    ...buildEndpointSrcPredicates(options.filter, MONITORING_SRC_FIELDS),
   ];
+  if (outcomeFilter === "failure") {
+    predicates.push(
+      `(failed=true OR failed=1 OR failure_reason=* OR failureReason=* OR cause=* OR ise_service="pxgrid_radius_failures" OR AuthenticationStatus="Failed" OR AuthenticationStatus="failed" OR AuthenticationStatus="failure")`,
+    );
+  }
+  const preHeadWhere =
+    outcomeFilter === "failure"
+      ? `| where (lower(failed)=="true" OR failed==1 OR lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure" OR (NOT (lower(passed)=="true" OR passed==1 OR lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success") AND (isnotnull(failure_reason) OR isnotnull(failureReason) OR isnotnull(cause) OR ise_service=="pxgrid_radius_failures"))) `
+      : outcomeFilter === "non_failure"
+        ? `| where NOT (lower(failed)=="true" OR failed==1 OR lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure" OR (NOT (lower(passed)=="true" OR passed==1 OR lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success") AND (isnotnull(failure_reason) OR isnotnull(failureReason) OR isnotnull(cause) OR ise_service=="pxgrid_radius_failures"))) `
+        : "";
   const tableClause = buildAllowedFieldsClause(
     "network_access",
     NETWORK_ACCESS_OVERVIEW_FIELDS,
   );
   return (
     `search ${predicates.join(" ")} ` +
+    preHeadWhere +
     `| head ${headLimit} ` +
     `| eval ise_event=coalesce(ise_event, ise_dataset, ise_service), ` +
     `nas_ip=coalesce(nas_ip, nas_ip_address, nasIpAddress), ` +
@@ -363,7 +429,7 @@ export function buildNetworkAccessMonitoringSearch(options: {
     `failure_reason=coalesce(failure_reason, failureReason, cause), ` +
     `message_code=coalesce(message_code, code), ` +
     `policy=coalesce(policy, selected_azn_profiles), ` +
-    `status=coalesce(status, if(lower(passed)=="true" OR passed==1, "success", if(lower(failed)=="true" OR failed==1 OR isnotnull(failure_reason), "failure", null()))) ` +
+    `status=coalesce(status, if(lower(failed)=="true" OR failed==1 OR lower(AuthenticationStatus)=="failed" OR lower(AuthenticationStatus)=="failure", "failure", if(lower(passed)=="true" OR passed==1 OR lower(AuthenticationStatus)=="passed" OR lower(AuthenticationStatus)=="success", "success", if(isnotnull(failure_reason) OR ise_event=="pxgrid_radius_failures", "failure", null())))) ` +
     tableClause
   );
 }
@@ -570,7 +636,8 @@ export function buildNetworkAccessRowExpansionSearch(options: {
 }
 
 /**
- * Builds a `literal()`-quoted `/app/splunk_adm/search?...` deep link for raw events.
+ * Builds a `literal()`-quoted `/app/splunk_adm/search?...` deep link for raw events,
+ * aligned with the summary predicate fields (`Device_Name`, `NAS_IP_Address`, `src_int`, etc.).
  */
 export function buildNetworkAccessRawEventsUrl(options: {
   index: string;
@@ -579,6 +646,7 @@ export function buildNetworkAccessRawEventsUrl(options: {
   nasSwitch: string;
   nasIp?: string;
   nasPort?: string;
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
 }): string {
@@ -590,6 +658,20 @@ export function buildNetworkAccessRawEventsUrl(options: {
       ? `(sourcetype="cisco:ise:monitoring" OR sourcetype="cisco:ise:pxgrid")`
       : `sourcetype="cisco:ise:syslog"`;
 
+  const nasFields =
+    options.sourceKind === "ise_monitoring"
+      ? MONITORING_NAS_FIELDS
+      : SYSLOG_NAS_FIELDS;
+  const portFields =
+    options.sourceKind === "ise_monitoring"
+      ? MONITORING_PORT_FIELDS
+      : SYSLOG_PORT_FIELDS;
+  const srcFields =
+    options.sourceKind === "ise_monitoring"
+      ? MONITORING_SRC_FIELDS
+      : SYSLOG_SRC_FIELDS;
+
+  const predicates: string[] = [`index=${index}`, stClause];
   const nasTargets = [
     ...new Set(
       [options.nasIp, options.nasSwitch].filter((v): v is string =>
@@ -597,34 +679,28 @@ export function buildNetworkAccessRawEventsUrl(options: {
       ),
     ),
   ];
-  const nasClause = nasTargets.length
-    ? ` (${nasTargets
+  if (nasTargets.length) {
+    predicates.push(
+      `(${nasTargets
         .flatMap((v) => {
           const s = literal(v, 128);
-          return options.sourceKind === "ise_monitoring"
-            ? [
-                `nas_ip_address="${s}"`,
-                `nasIpAddress="${s}"`,
-                `network_device_name="${s}"`,
-                `host="${s}"`,
-              ]
-            : [
-                `Device_IP_Address="${s}"`,
-                `NetworkDeviceName="${s}"`,
-                `host="${s}"`,
-              ];
+          return nasFields.map((f) => `${f}="${s}"`);
         })
-        .join(" OR ")})`
-    : "";
+        .join(" OR ")})`,
+    );
+  }
+  if (options.nasPort && options.nasPort !== "any-port") {
+    const portLit = literal(options.nasPort, 128);
+    predicates.push(
+      `(${portFields.map((f) => `${f}="${portLit}"`).join(" OR ")})`,
+    );
+  }
+  predicates.push(
+    ...buildDeviceAndIfacePredicates(options.filter, nasFields, portFields),
+    ...buildEndpointSrcPredicates(options.filter, srcFields),
+  );
 
-  const portClause =
-    options.nasPort && options.nasPort !== "any-port"
-      ? options.sourceKind === "ise_monitoring"
-        ? ` (nas_port_id="${literal(options.nasPort, 128)}" OR nasPortId="${literal(options.nasPort, 128)}")`
-        : ` (NAS_Port_Id="${literal(options.nasPort, 128)}" OR NAS_Port="${literal(options.nasPort, 128)}")`
-      : "";
-
-  const q = `search index=${index} ${stClause}${nasClause}${portClause}`;
+  const q = `search ${predicates.join(" ")}`;
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -916,8 +992,7 @@ export function normalizeNetworkAccessRow(
     failedFlag ||
     ISE_FAILED_CODES.has(messageCode) ||
     iseEvent === "Failed_Attempts" ||
-    iseEvent === "RADIUS-Failed-Attempt" ||
-    Boolean(rawFailure)
+    iseEvent === "RADIUS-Failed-Attempt"
   ) {
     status = "failure";
   } else if (
@@ -928,6 +1003,8 @@ export function normalizeNetworkAccessRow(
     iseEvent === "Passed_Authentications"
   ) {
     status = "success";
+  } else if (rawFailure) {
+    status = "failure";
   } else {
     status = "unknown";
   }
@@ -1153,7 +1230,13 @@ export function buildNetworkAccessAnalysis(options: {
   const groups = new Map<string, GroupBucket>();
   for (const entry of events) {
     const ev = entry.event;
-    const id = makeNetworkAccessRowId(ev.nasSwitch, ev.nasPort, ev.reasonKey);
+    const id = makeNetworkAccessRowId(
+      ev.nasSwitch,
+      ev.nasPort,
+      ev.reasonKey,
+      ev.sourceKind,
+      entry.indexName,
+    );
     const existing = groups.get(id);
     if (existing) {
       existing.events.push(ev);
@@ -1340,12 +1423,17 @@ export function buildNetworkAccessAnalysis(options: {
       : [];
 
   const flaggedRows = rows.filter((r) => r.attention);
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
 
   const kpis: ProtocolKpi[] = [
     {
       id: "failed-auths",
       label: "Failed Auths",
-      value: totalClassified > 0 ? formatCount(totalFailed) : "Not covered",
+      value:
+        totalClassified > 0
+          ? `${capPrefix}${formatCount(totalFailed)}`
+          : "Not covered",
       ...(totalClassified > 0
         ? { unit: totalFailed === 1 ? "failure" : "failures" }
         : {}),
@@ -1354,7 +1442,12 @@ export function buildNetworkAccessAnalysis(options: {
           ? "not_covered"
           : flaggedRows.length > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? { hint: `Failed authentication attempts${capHintSuffix}` }
+        : {}),
       ...(totalClassified > 0 && failSpark.length
         ? { sparkline: failSpark }
         : {}),
@@ -1362,7 +1455,10 @@ export function buildNetworkAccessAnalysis(options: {
     {
       id: "nas-failures",
       label: "NAS w/ Failures",
-      value: totalClassified > 0 ? formatCount(nasWithFailures) : "Not covered",
+      value:
+        totalClassified > 0
+          ? `${capPrefix}${formatCount(nasWithFailures)}`
+          : "Not covered",
       ...(totalClassified > 0
         ? { unit: nasWithFailures === 1 ? "switch" : "switches" }
         : {}),
@@ -1371,7 +1467,12 @@ export function buildNetworkAccessAnalysis(options: {
           ? "not_covered"
           : nasWithFailures > 0 && flaggedRows.length > 0
             ? "attention"
-            : "ok",
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(capped
+        ? { hint: `NAS switches reporting auth failures${capHintSuffix}` }
+        : {}),
       ...(totalClassified > 0 && failSpark.length
         ? { sparkline: failSpark }
         : {}),
@@ -1379,7 +1480,10 @@ export function buildNetworkAccessAnalysis(options: {
     {
       id: "top-reason",
       label: "Top Failure",
-      value: totalClassified > 0 ? formatCount(topReasonCount) : "Not covered",
+      value:
+        totalClassified > 0
+          ? `${capPrefix}${formatCount(topReasonCount)}`
+          : "Not covered",
       ...(totalClassified > 0
         ? { unit: topReasonCount === 1 ? "failure" : "failures" }
         : {}),
@@ -1388,8 +1492,16 @@ export function buildNetworkAccessAnalysis(options: {
           ? "not_covered"
           : topReasonCount >= thresholds.failWarnCount
             ? "attention"
-            : "ok",
-      ...(topReasonLabel ? { hint: topReasonLabel } : {}),
+            : capped
+              ? "unknown"
+              : "ok",
+      ...(topReasonLabel || capped
+        ? {
+            hint: topReasonLabel
+              ? `${topReasonLabel}${capHintSuffix}`
+              : `Top failure count${capHintSuffix}`,
+          }
+        : {}),
       ...(totalClassified > 0 && topReasonSpark.length
         ? { sparkline: topReasonSpark }
         : {}),
@@ -1399,7 +1511,12 @@ export function buildNetworkAccessAnalysis(options: {
       label: "802.1X Share",
       value: mixTotal > 0 ? `${dot1xPct}%` : "Not covered",
       ...(mixTotal > 0 ? { unit: `802.1X (${mabPct}% MAB)` } : {}),
-      status: mixTotal > 0 ? "ok" : "not_covered",
+      status: mixTotal > 0 ? (capped ? "unknown" : "ok") : "not_covered",
+      ...(capped
+        ? {
+            hint: "Sample capped at 256 rows; 802.1X/MAB share may not reflect all events.",
+          }
+        : {}),
       ...(dot1xSpark.length ? { sparkline: dot1xSpark } : {}),
     },
   ];
@@ -1480,11 +1597,13 @@ export function buildNetworkAccessAnalysis(options: {
   const timelineEvents: ProtocolTimelineEvent[] = events
     .filter(({ event }) => event.timestamp > 0)
     .slice(0, 64)
-    .map(({ event }, idx) => {
+    .map(({ event, indexName }, idx) => {
       const rowId = makeNetworkAccessRowId(
         event.nasSwitch,
         event.nasPort,
         event.reasonKey,
+        event.sourceKind,
+        indexName,
       );
       const kind: ProtocolTimelineEvent["kind"] =
         event.status === "failure"
@@ -1607,6 +1726,7 @@ export function buildSearchForKind(options: {
   index: string;
   filter?: ProtocolFilter;
   maxRows: number;
+  outcomeFilter?: NetworkAccessOutcomeFilter;
 }): string {
   switch (options.kind) {
     case "ise_syslog":
@@ -1668,14 +1788,20 @@ export async function investigateNetworkAccess(
       const thresholds = resolveNetworkAccessThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
 
+      const searchPlans = kinds.flatMap((kind) => [
+        { kind, outcomeFilter: "failure" as const },
+        { kind, outcomeFilter: "non_failure" as const },
+      ]);
+
       const perKindResults = await Promise.all(
-        kinds.map(async (kind) => {
+        searchPlans.map(async ({ kind, outcomeFilter }) => {
           signal.throwIfAborted();
           const spl = buildSearchForKind({
             kind,
             index: profile.index,
             filter: request.filter,
             maxRows: 256,
+            outcomeFilter,
           });
           const res = await runBoundedProtocolSearch(client, {
             lens: "network_access",
@@ -1684,18 +1810,25 @@ export async function investigateNetworkAccess(
             earliest: request.earliest,
             latest: request.latest,
             signal,
-            keySuffix: kind,
+            keySuffix: `${kind}_${outcomeFilter}`,
           });
-          return { kind, res };
+          return { kind, outcomeFilter, res };
         }),
       );
 
-      for (const { kind, res } of perKindResults) {
+      for (const { kind, outcomeFilter, res } of perKindResults) {
         outcomes.push(res.outcome);
         if (res.capped) capped = true;
         for (const row of res.rows) {
           const norm = normalizeNetworkAccessRow(row, kind);
-          if (norm) collected.push({ event: norm, indexName: profile.index });
+          if (!norm) continue;
+          if (outcomeFilter === "failure" && norm.status !== "failure") {
+            continue;
+          }
+          if (outcomeFilter === "non_failure" && norm.status === "failure") {
+            continue;
+          }
+          collected.push({ event: norm, indexName: profile.index });
         }
       }
     }

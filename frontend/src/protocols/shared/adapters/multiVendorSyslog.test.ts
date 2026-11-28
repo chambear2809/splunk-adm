@@ -212,4 +212,87 @@ describe("multiVendorSyslog SC4S operational adapter registry", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("derives PAN-OS/FortiGate/Junos severities, matches numbered tmm daemons, and uses whole-token domain matching", () => {
+    const panSpl = buildMultiVendorSyslogSearches({
+      index: "secops",
+      sourcetypes: [
+        "pan:system",
+        "fortigate_event",
+        "juniper:junos:structured",
+        "f5:bigip:syslog",
+      ],
+      maxRows: 100,
+    });
+    const byFamily = Object.fromEntries(panSpl.map((e) => [e.family, e.spl]));
+    expect(byFamily.pan_system).toContain('lower(severity)=="critical", "2"');
+    expect(byFamily.fortigate_event).toContain(
+      'in(lower(_fgt_sev), "emergency", "emerg"), "0"',
+    );
+    expect(byFamily.juniper_junos).toContain("junos_pri");
+    expect(byFamily.f5_syslog).toContain("(?<f5_daemon>mcpd|tmm\\d*|sod)");
+
+    const panCrit = normalizeMultiVendorSyslogRow(
+      {
+        _time: "1764247140",
+        host: "pa-fw-01",
+        sourcetype: "pan:system",
+        subtype: "ha",
+        severity: "critical",
+        eventid: "ha-state-change",
+        syslog_msg: "HA Group 1 state changed",
+      },
+      0,
+    );
+    expect(panCrit?.severity).toBe(2);
+    expect(panCrit?.severityKnown).toBe(true);
+
+    const fgtErr = normalizeMultiVendorSyslogRow(
+      {
+        _time: "1764247380",
+        host: "fgt-01",
+        sourcetype: "fortigate_event",
+        subtype: "ha",
+        level: "error",
+        logid: "0100037001",
+        logdesc: "HA cluster state change",
+        syslog_msg: "HA failover transition",
+      },
+      1,
+    );
+    expect(fgtErr?.severity).toBe(3);
+    expect(fgtErr?.severityKnown).toBe(true);
+
+    const junosUnknown = normalizeMultiVendorSyslogRow(
+      {
+        _time: "1764246960",
+        host: "junos-01",
+        sourcetype: "juniper:junos:structured",
+        category: "chassisd",
+        mnemonics: "CHASSISD_SNMP_TRAP10",
+        syslog_msg: "Power supply report during phase 2 changed",
+      },
+      2,
+    );
+    expect(junosUnknown?.severityKnown).toBe(false);
+    // Whole-token matching: CHANGED/PHASE/CHASSISD must not match HA, REPORT must not match PORT
+    expect(junosUnknown?.domain).toBe("other");
+
+    const f5Tmm1 = normalizeMultiVendorSyslogRow(
+      {
+        _time: "1764247560",
+        host: "bigip-01",
+        sourcetype: "f5:bigip:syslog",
+        category: "tmm1",
+        severity_id: "4",
+        code: "01010029",
+        mnemonics: "01010029",
+        syslog_msg: "SNAT port exhaustion",
+      },
+      3,
+    );
+    expect(f5Tmm1?.sourceKind).toBe("sc4s_f5_syslog");
+    expect(f5Tmm1?.severity).toBe(4);
+    expect(f5Tmm1?.severityKnown).toBe(true);
+  });
 });

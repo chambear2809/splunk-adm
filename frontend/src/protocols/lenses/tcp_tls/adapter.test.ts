@@ -1078,7 +1078,7 @@ describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separ
     expect(tlsSpl).toContain("avg(tls.check.duration) AS time_taken");
     expect(tlsSpl).toContain("latest(tls.check.result) AS check_status");
     expect(tlsSpl).toContain(
-      "min(tls.certificate.time_left) AS ssl_cert_days_remaining",
+      "min(tls.certificate.time_left) AS ssl_cert_seconds_remaining",
     );
     expect(tlsSpl).toContain("BY host dest_ip dest_port");
     expect(tlsSpl).toContain("| head 257");
@@ -1163,7 +1163,7 @@ describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separ
             dest_port: "443",
             time_taken: 18,
             check_status: 1,
-            ssl_cert_days_remaining: 432000, // 5 days in seconds
+            ssl_cert_seconds_remaining: 432000, // 5 days in seconds
           },
         ],
         warnings: [],
@@ -1407,5 +1407,97 @@ describe("IPv6 Happy Eyeballs detection (honest, fail-closed)", () => {
     expect(
       missingFieldsRes.kpis.find((k) => k.id === "happy-eyeballs")?.status,
     ).toBe("not_covered");
+  });
+
+  it("treats tlscheck time_left strictly as seconds (3000s -> 0d attention) and enforces bidirectional endpoint filters on probes", async () => {
+    const shortCert = normalizeTlsCheckRow({
+      host: "otel-probe-02",
+      dest_ip: "198.18.38.50",
+      dest_port: "443",
+      time_taken: 12,
+      check_status: 1,
+      ssl_cert_seconds_remaining: 3000,
+    })!;
+    expect(shortCert.certDaysRemaining).toBe(0);
+    expect(shortCert.hasTlsData).toBe(true);
+
+    const analysis = buildTcpTlsAnalysis({
+      events: [{ event: shortCert, indexName: "otel_tls" }],
+      thresholds: resolveTcpTlsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_tcp_tls", profile: "tls-probe", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows[0].tlsStatus).toBe("attention");
+    expect(analysis.rows[0].attention).toBe(true);
+
+    const tlsProfile = makeProfile({
+      id: "tls-probe",
+      index: "otel_tls",
+      extra: { sourceKind: "tls_check" },
+    });
+    const singleBidirSpl = buildBoundedMstatsSummarySpl(
+      buildTcpTlsMetricsSummaryOptions({
+        profile: tlsProfile,
+        sourceKind: "tls_check",
+        earliest: EARLIEST,
+        latest: NOW,
+        filter: { src: "10.1.1.1", bidirectional: true },
+      }),
+    );
+    expect(singleBidirSpl).toContain('(host="10.1.1.1" OR dest_ip="10.1.1.1")');
+
+    const pairBidirSpl = buildBoundedMstatsSummarySpl(
+      buildTcpTlsMetricsSummaryOptions({
+        profile: tlsProfile,
+        sourceKind: "tls_check",
+        earliest: EARLIEST,
+        latest: NOW,
+        filter: { src: "10.1.1.1", dst: "10.2.2.2", bidirectional: true },
+      }),
+    );
+    expect(pairBidirSpl).toContain(
+      '((host="10.1.1.1" AND dest_ip="10.2.2.2") OR (host="10.2.2.2" AND dest_ip="10.1.1.1"))',
+    );
+
+    // Client-side re-filter drops non-matching probe rows when mstats returns extras
+    const res = await investigateTcpTls(
+      {
+        search: vi.fn().mockResolvedValue({
+          rows: [
+            {
+              host: "10.2.2.2",
+              dest_ip: "10.1.1.1",
+              dest_port: "443",
+              time_taken: 15,
+              check_status: 1,
+              ssl_cert_seconds_remaining: 86400 * 90,
+            },
+            {
+              host: "10.9.9.9",
+              dest_ip: "10.1.1.1",
+              dest_port: "443",
+              time_taken: 15,
+              check_status: 1,
+              ssl_cert_seconds_remaining: 86400 * 90,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        }),
+      },
+      makeRequest({
+        filter: { src: "10.1.1.1", dst: "10.2.2.2", bidirectional: true },
+      }),
+      makeConfig([tlsProfile]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0].client).toBe("10.2.2.2");
+    expect(res.rows[0].server).toBe("10.1.1.1");
   });
 });

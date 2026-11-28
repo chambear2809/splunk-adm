@@ -15,10 +15,12 @@ export const FMC_POLICY_INTENT_LABEL =
 
 export type EndpointPlacement = "inside" | "outside" | "unknown";
 
+export type FmcAddressFamily = "ipv4" | "ipv6" | "all";
+
 export type FmcRuleAction = "allow" | "trust" | "deny" | "monitor" | "other";
 
 export type FmcNetworkSelector =
-  | { kind: "any"; label: string }
+  | { kind: "any"; label: string; family?: FmcAddressFamily }
   | { kind: "cidr"; cidr: string; label?: string }
   | {
       kind: "named_object";
@@ -47,15 +49,21 @@ export interface FmcPolicyRule {
   ruleName: string;
   /** Ordinal position within the policy (smaller index evaluates first). */
   ruleIndex: number;
+  /** True when `rule_index`/`ruleIndex` was missing on a flat/unordered rule row. */
+  unordered?: boolean;
   section?: string;
   enabled: boolean;
   action: FmcRuleAction;
   rawAction: string;
+  /** Fail-closed reason when `action` is missing or unrecognized (`other`). */
+  actionReason?: string;
   sourceZones: readonly string[];
   destinationZones: readonly string[];
   source: FmcNetworkSelector;
   destination: FmcNetworkSelector;
   ports: FmcPortSelector;
+  /** Match conditions present on the rule that Atlas does not evaluate (e.g. applications, urls, users_ise, sgt, vlan_tags, source_ports, time_ranges). */
+  unmodelledConditions?: readonly string[];
   logBegin?: boolean;
   logEnd?: boolean;
   basis: typeof FMC_POLICY_BASIS;

@@ -8,7 +8,9 @@ import {
   autoMetricsSpanSeconds,
   buildBoundedMstatsSummarySpl,
   buildBoundedMstatsTrendSpl,
+  buildMetricFlowEndpointFilters,
   clampNonNegativeRate,
+  resetMetricsIndexVisibilityCache,
   runBoundedMetricsSummary,
   runBoundedMetricsTrend,
 } from "./metricsRunner";
@@ -310,5 +312,158 @@ describe("metricsRunner bounded | mstats contract", () => {
     });
     expect(badTrend.rows).toEqual([]);
     expect(badTrend.outcome.state).toBe("unavailable");
+  });
+
+  it("compiles literal-quoted OR/AND endpoint conditions for bidirectional | mstats WHERE clauses", () => {
+    const pairSpl = buildBoundedMstatsSummarySpl({
+      lens: "tcp_tls",
+      profile: {
+        ...PROFILE,
+        source: "protocol_tcp_tls",
+        lens: "tcp_tls",
+      },
+      metrics: [
+        { metric: "tcp.check.duration", agg: "avg", alias: "client_rtt" },
+      ],
+      dimensions: ["host", "dest_ip", "dest_port"],
+      filters: buildMetricFlowEndpointFilters({
+        filter: {
+          src: "10.1.0.1",
+          dst: "10.1.0.2",
+          port: "443",
+          bidirectional: true,
+        },
+        srcField: "host",
+        dstField: "dest_ip",
+        portField: "dest_port",
+      }),
+      earliest: NOW - 3600,
+      latest: NOW,
+    });
+    expect(pairSpl).toContain(
+      'WHERE index=netmetrics AND ((host="10.1.0.1" AND dest_ip="10.1.0.2") OR (host="10.1.0.2" AND dest_ip="10.1.0.1")) AND dest_port="443"',
+    );
+
+    const singleSpl = buildBoundedMstatsSummarySpl({
+      lens: "qos_icmp",
+      profile: {
+        ...PROFILE,
+        source: "protocol_qos_icmp",
+        lens: "qos_icmp",
+      },
+      metrics: [
+        { metric: "icmp.check.rtt", agg: "avg", alias: "probe_rtt_ms" },
+      ],
+      dimensions: ["host", "dest_ip"],
+      filters: buildMetricFlowEndpointFilters({
+        filter: { src: "10.1.0.5", bidirectional: true },
+        srcField: "host",
+        dstField: "dest_ip",
+      }),
+      earliest: NOW - 3600,
+      latest: NOW,
+    });
+    expect(singleSpl).toContain(
+      'WHERE index=netmetrics AND (host="10.1.0.5" OR dest_ip="10.1.0.5")',
+    );
+  });
+
+  it("marks empty mstats results as blocked when the metrics index visibility probe returns 0 rows", async () => {
+    resetMetricsIndexVisibilityCache();
+    try {
+      const queries: string[] = [];
+      const invisibleClient: SearchClient = {
+        verifiesIndexVisibility: true,
+        search: vi.fn((req) => {
+          queries.push(req.search);
+          req.onLifecycle?.({ state: "creating" });
+          return Promise.resolve({ rows: [], warnings: [], errors: [] });
+        }),
+      };
+      const blocked = await runBoundedMetricsSummary(invisibleClient, {
+        lens: "interface_health",
+        profile: { ...PROFILE, index: "hidden_metrics" },
+        metrics: [
+          {
+            metric: "sc4snmp.IF-MIB.ifInErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+        ],
+        dimensions: ["host", "ifName"],
+        earliest: NOW - 3600,
+        latest: NOW,
+        signal: new AbortController().signal,
+      });
+      expect(blocked.outcome.state).toBe("blocked");
+      expect(blocked.outcome.detail).toContain("hidden_metrics");
+      expect(
+        queries.some((q) =>
+          q.includes("/services/data/indexes datatype=metric"),
+        ),
+      ).toBe(true);
+
+      resetMetricsIndexVisibilityCache();
+      const visibleClient: SearchClient = {
+        verifiesIndexVisibility: true,
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          if (req.search.includes("/services/data/indexes")) {
+            return Promise.resolve({
+              rows: [{ title: "visible_empty_metrics" }],
+              warnings: [],
+              errors: [],
+            });
+          }
+          return Promise.resolve({ rows: [], warnings: [], errors: [] });
+        }),
+      };
+      const complete = await runBoundedMetricsSummary(visibleClient, {
+        lens: "interface_health",
+        profile: { ...PROFILE, index: "visible_empty_metrics" },
+        metrics: [
+          {
+            metric: "sc4snmp.IF-MIB.ifInErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+        ],
+        dimensions: ["host", "ifName"],
+        earliest: NOW - 3600,
+        latest: NOW,
+        signal: new AbortController().signal,
+      });
+      expect(complete.outcome.state).toBe("complete");
+
+      resetMetricsIndexVisibilityCache();
+      const noRestCapClient: SearchClient = {
+        verifiesIndexVisibility: true,
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          if (req.search.includes("/services/data/indexes")) {
+            return Promise.reject(new SearchAccessDeniedError());
+          }
+          return Promise.resolve({ rows: [], warnings: [], errors: [] });
+        }),
+      };
+      const fallbackComplete = await runBoundedMetricsSummary(noRestCapClient, {
+        lens: "interface_health",
+        profile: { ...PROFILE, index: "rest_restricted_metrics" },
+        metrics: [
+          {
+            metric: "sc4snmp.IF-MIB.ifInErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+        ],
+        dimensions: ["host", "ifName"],
+        earliest: NOW - 3600,
+        latest: NOW,
+        signal: new AbortController().signal,
+      });
+      expect(fallbackComplete.outcome.state).toBe("complete");
+    } finally {
+      resetMetricsIndexVisibilityCache();
+    }
   });
 });

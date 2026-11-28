@@ -4,25 +4,28 @@ All Remote Access & SASE fields in `fixtures/protocols/remote_sase/` are grounde
 
 ## 1. Qualification Status & Pinned References
 
-| Source (`extra.sourceKind`) | Splunkbase / TA | Version | Qualification | Sourcetype(s) | Pinned References |
-| --- | --- | --- | --- | --- | --- |
-| `umbrella` | [Cisco Secure Access Add-on (`7569`)](https://splunkbase.splunk.com/app/7569) | `1.0.57` | **UNQUALIFIED** (pending archive) | `cisco:secure:access`, `cisco:secure:access:dns`, `cisco:secure:access:proxy`, `cisco:secure:access:firewall`, `cisco:umbrella`, `cisco:umbrella:dns`, `cisco:umbrella:proxy` | [Splunkbase 7569](https://splunkbase.splunk.com/app/7569) · [Cisco Secure Access Log Formats](https://docs.sse.cisco.com/sse-user-guide/docs/manage-logs) |
-| `zscaler` | [Zscaler TA (`3865`)](https://splunkbase.splunk.com/app/3865) / [App (`3866`)](https://splunkbase.splunk.com/app/3866) | `3.0.22` | **UNQUALIFIED** (pending archive) | `zscaler:zscalernss`, `zscaler:zia`, `zscaler:zpa`, `zscalernss-web`, `zscalernss-tunnel`, `zscalernss-fw`, `zscalernss-dns` | [Splunkbase 3865](https://splunkbase.splunk.com/app/3865) · [Splunkbase 3866](https://splunkbase.splunk.com/app/3866) · [Zscaler NSS Feed Output](https://help.zscaler.com/zia/about-nanolog-streaming-service) |
-| `asa_vpn` | [Splunk Add-on for Cisco ASA (`1620`)](https://splunkbase.splunk.com/app/1620) *(plus CiscoSecurityCloud `3.7.2` `[cisco:asa]` reference)* | `6.1.2` | **UNQUALIFIED** (TA `1620` pending archive) | `cisco:asa` (AnyConnect / IKEv2 / SVC VPN session & tunnel IDs only) | [Splunkbase 1620](https://splunkbase.splunk.com/app/1620) · `research/extracted/cisco-security-cloud_372/CiscoSecurityCloud/default/props.conf` (lines 1085–1160) & `default/eventtypes.conf` (lines 85–95) |
-| `globalprotect` | [Splunk Add-on for Palo Alto Networks (`7523`)](https://splunkbase.splunk.com/app/7523) | `4.0.0` | **UNQUALIFIED** (pending archive) | `pan:globalprotect`, `pan:system` (`subtype="vpn"`) | [Splunkbase 7523](https://splunkbase.splunk.com/app/7523) · [PAN-OS GlobalProtect Log Fields](https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/globalprotect-log-fields) |
-| `nvm` | [Cisco Security Cloud (`7404`)](https://splunkbase.splunk.com/app/7404) (`CiscoSecurityCloud 3.7.2`) | `3.7.2` | **TA-extracted** (synthetic fixture only; live feed unverified) | `cisco:nvm:flowdata:v2` | `research/extracted/cisco-security-cloud_372/CiscoSecurityCloud/default/props.conf` (lines 1–81) · `lookups/cisco_nvm_flowdata_fields_lookup.csv` |
+| Source (`extra.sourceKind`) | Splunkbase / TA                                                                                                                            | Version  | Qualification                                                   | Sourcetype(s)                                                                                                                                                                 | Pinned References                                                                                                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `umbrella`                  | [Cisco Secure Access Add-on (`7569`)](https://splunkbase.splunk.com/app/7569)                                                              | `1.0.57` | **UNQUALIFIED** (pending archive)                               | `cisco:secure:access`, `cisco:secure:access:dns`, `cisco:secure:access:proxy`, `cisco:secure:access:firewall`, `cisco:umbrella`, `cisco:umbrella:dns`, `cisco:umbrella:proxy` | [Splunkbase 7569](https://splunkbase.splunk.com/app/7569) · [Cisco Secure Access Log Formats](https://docs.sse.cisco.com/sse-user-guide/docs/manage-logs)                                                                                         |
+| `zscaler`                   | [Zscaler TA (`3865`)](https://splunkbase.splunk.com/app/3865) / [App (`3866`)](https://splunkbase.splunk.com/app/3866)                     | `3.0.22` | **UNQUALIFIED** (pending archive)                               | `zscaler:zscalernss`, `zscaler:zia`, `zscaler:zpa`, `zscalernss-web`, `zscalernss-tunnel`, `zscalernss-fw`, `zscalernss-dns`                                                  | [Splunkbase 3865](https://splunkbase.splunk.com/app/3865) · [Splunkbase 3866](https://splunkbase.splunk.com/app/3866) · [Zscaler NSS Feed Output](https://help.zscaler.com/zia/about-nanolog-streaming-service)                                   |
+| `asa_vpn`                   | [Splunk Add-on for Cisco ASA (`1620`)](https://splunkbase.splunk.com/app/1620) _(plus CiscoSecurityCloud `3.7.2` `[cisco:asa]` reference)_ | `6.1.2`  | **UNQUALIFIED** (TA `1620` pending archive)                     | `cisco:asa` (AnyConnect / IKEv2 / SVC VPN session & tunnel IDs only)                                                                                                          | [Splunkbase 1620](https://splunkbase.splunk.com/app/1620) · `research/extracted/cisco-security-cloud_372/CiscoSecurityCloud/default/props.conf` (lines 1085–1160) & `default/eventtypes.conf` (lines 85–95)                                       |
+| `globalprotect`             | [Splunk Add-on for Palo Alto Networks (`7523`)](https://splunkbase.splunk.com/app/7523)                                                    | `4.0.0`  | **UNQUALIFIED** (pending archive)                               | `pan:globalprotect`, `pan:system` (`subtype="vpn"`)                                                                                                                           | [Splunkbase 7523](https://splunkbase.splunk.com/app/7523) · [PAN-OS GlobalProtect Log Fields](https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/globalprotect-log-fields) |
+| `nvm`                       | [Cisco Security Cloud (`7404`)](https://splunkbase.splunk.com/app/7404) (`CiscoSecurityCloud 3.7.2`)                                       | `3.7.2`  | **TA-extracted** (synthetic fixture only; live feed unverified) | `cisco:nvm:flowdata:v2`                                                                                                                                                       | `research/extracted/cisco-security-cloud_372/CiscoSecurityCloud/default/props.conf` (lines 1–81) · `lookups/cisco_nvm_flowdata_fields_lookup.csv`                                                                                                 |
 
 ## 2. Field Mapping Onto `LENS_FIELD_ALLOWLISTS.remote_sase`
 
 ### Cisco Secure Access / Umbrella (`umbrella` — UNQUALIFIED)
+
 - Projected allowlisted fields: `_time`, `host`, `sourcetype`, `device`, `gateway`, `tunnel`, `vpn`, `action`, `status`, `reason`, `src_ip`, `dest_ip`, `src_port`, `dest_port`, `private_ip`, `public_ip`, `org`, `location`, `bytes`, `duration` (latency when present; otherwise `Not covered`).
 - Never projects `url`, `uri_query`, `cookie`, `Identities`, or user identifiers in Overview/Matrix.
 
 ### Zscaler (`zscaler` — UNQUALIFIED)
+
 - Projected allowlisted fields: `_time`, `host`, `sourcetype`, `device`, `gateway`, `tunnel`, `vpn`, `action`, `status`, `reason`, `src_ip`, `dest_ip`, `src_port`, `dest_port`, `private_ip`, `public_ip`, `org`, `location`, `bytes`, `duration` (tunnel/request latency when present; otherwise `Not covered`).
 - Never projects `url`, `uri_query`, `cookie`, or user identifiers in Overview/Matrix.
 
 ### Cisco ASA AnyConnect VPN (`asa_vpn` — UNQUALIFIED)
+
 - Uses explicit session/tunnel state message IDs documented in `CiscoSecurityCloud/default/eventtypes.conf` (`[cisco_vpn]`, `[cisco_vpn_start]`, `[cisco_vpn_end]`, `[cisco_asa_network_sessions]`, `[cisco_authentication]`):
   `113019`, `113039`, `602303`, `602304`, `713049`, `713050`, `713120`, `713228`, `716001`, `716002`, `716038`, `716039`, `722022`, `722023`, `722028`, `722029`, `722030`, `722031`, `722033`, `722034`, `722037`, `722051`, `751025`.
 - Never uses `IN ("LOGIN")`.
@@ -30,10 +33,12 @@ All Remote Access & SASE fields in `fixtures/protocols/remote_sase/` are grounde
 - Overview SPL never selects `user`, `Username`, `user_name`, `username`, `src_user_name`, `src_user`, or raw `syslog_msg` containing `Username = ...`.
 
 ### Palo Alto GlobalProtect (`globalprotect` — UNQUALIFIED)
+
 - Queries `sourcetype="pan:globalprotect"` or `sourcetype="pan:system"` with `subtype="vpn"` (never `subtype="general"`).
-- Projects `gateway`, `tunnel`, `vpn`, `action`, `status`, `reason`, `src_ip`, `dest_ip`, `private_ip`, `public_ip`, `location`, `device`, `bytes`, `duration` (latency when present; otherwise `Not covered`).
+- Projects `gateway`, `tunnel`, `vpn`, `action`, `status`, `reason`, `src_ip`, `dest_ip`, `private_ip`, `public_ip`, `location`, `device`, `bytes`, `duration` (session duration in seconds), `descr` (`latency_ms` when present; otherwise `Not covered`).
 
 ### Cisco NVM (`cisco:nvm:flowdata:v2` — TA-extracted)
+
 - Grounded in `CiscoSecurityCloud/default/props.conf` lines 1–81:
   - `sa` / `sa6` -> `src_ip`
   - `da` / `da6` -> `dest_ip`

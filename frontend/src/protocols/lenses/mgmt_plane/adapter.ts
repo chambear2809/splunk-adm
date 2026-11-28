@@ -414,7 +414,7 @@ export function buildMgmtSyslogSearch(options: {
   return (
     `search ${predicates.join(" ")} ` +
     `| eval category=coalesce(category, facility) ` +
-    `| where (isnull(category) OR NOT (category IN (${excludedCategories}))) AND (isnull(facility) OR NOT (facility IN (${excludedCategories}))) ` +
+    `| where (isnull(category) OR NOT (upper(category) IN (${excludedCategories}))) AND (isnull(facility) OR NOT (upper(facility) IN (${excludedCategories}))) ` +
     `| stats max(_time) AS last_seen count BY host sourcetype ` +
     `| head ${headLimit} ` +
     tableClause
@@ -3387,6 +3387,8 @@ export interface InvestigateMgmtPlaneOptions {
   skipEstimateCheck?: boolean;
   skipConfigRecheck?: boolean;
   profileValidators?: Partial<Record<ProtocolLensId, LensProfileValidator>>;
+  /** Test-only override for `CLOCK_SYNC_SCHEMA_QUALIFIED` to exercise clock-sync dispatch. */
+  clockSyncSchemaQualifiedOverride?: boolean;
 }
 
 /**
@@ -3589,9 +3591,11 @@ export async function investigateMgmtPlane(
       }
     }
 
+    const clockSyncQualified =
+      options.clockSyncSchemaQualifiedOverride ?? CLOCK_SYNC_SCHEMA_QUALIFIED;
     for (const profile of clockSyncProfiles) {
       signal.throwIfAborted();
-      if (!CLOCK_SYNC_SCHEMA_QUALIFIED) {
+      if (!clockSyncQualified) {
         const outcome: ProtocolSourceOutcome = {
           source: "protocol_mgmt_plane",
           profile: profile.id,
@@ -3602,50 +3606,28 @@ export async function investigateMgmtPlane(
         clockSyncOutcomes.push(outcome);
         continue;
       }
-      const [ptpRes, ntpRes, chronyRes] = await Promise.all([
-        runBoundedMetricsSummary(client, {
-          ...buildClockSyncSummaryOptions("ptp", {
-            profile,
-            earliest: request.earliest,
-            latest: request.latest,
-            filter: request.filter,
-            maxRows: MAX_INPUT_ROWS,
-          }),
-          signal,
-          keySuffix: "clock_sync_ptp",
-        }),
-        runBoundedMetricsSummary(client, {
-          ...buildClockSyncSummaryOptions("ntp", {
-            profile,
-            earliest: request.earliest,
-            latest: request.latest,
-            filter: request.filter,
-            maxRows: MAX_INPUT_ROWS,
-          }),
-          signal,
-          keySuffix: "clock_sync_ntp",
-        }),
-        runBoundedMetricsSummary(client, {
-          ...buildClockSyncSummaryOptions("chrony", {
-            profile,
-            earliest: request.earliest,
-            latest: request.latest,
-            filter: request.filter,
-            maxRows: MAX_INPUT_ROWS,
-          }),
-          signal,
-          keySuffix: "clock_sync_chrony",
-        }),
-      ]);
-
-      const subQueries: readonly {
-        res: typeof ptpRes;
+      // Serial on purpose: optionalJobs admits one search per source, and the
+      // queue deadline starts at enqueue, so Promise.all fan-out queues later
+      // mstats queries behind earlier ones and triggers false 60s queue timeouts.
+      const subQueries: Array<{
+        res: Awaited<ReturnType<typeof runBoundedMetricsSummary>>;
         protocol: ClockSyncProtocol;
-      }[] = [
-        { res: ptpRes, protocol: "ptp" },
-        { res: ntpRes, protocol: "ntp" },
-        { res: chronyRes, protocol: "chrony" },
-      ];
+      }> = [];
+      for (const protocol of ["ptp", "ntp", "chrony"] as const) {
+        signal.throwIfAborted();
+        const res = await runBoundedMetricsSummary(client, {
+          ...buildClockSyncSummaryOptions(protocol, {
+            profile,
+            earliest: request.earliest,
+            latest: request.latest,
+            filter: request.filter,
+            maxRows: MAX_INPUT_ROWS,
+          }),
+          signal,
+          keySuffix: `clock_sync_${protocol}`,
+        });
+        subQueries.push({ res, protocol });
+      }
 
       let pushedProfileOutcome = false;
       for (const { res, protocol } of subQueries) {
@@ -3667,8 +3649,8 @@ export async function investigateMgmtPlane(
         }
       }
       if (!pushedProfileOutcome) {
-        outcomes.push(ptpRes.outcome);
-        clockSyncOutcomes.push(ptpRes.outcome);
+        outcomes.push(subQueries[0].res.outcome);
+        clockSyncOutcomes.push(subQueries[0].res.outcome);
       }
     }
 

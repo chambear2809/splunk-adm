@@ -20,7 +20,6 @@ import {
 import {
   buildOpticsRawEventsUrl,
   investigateOpticsHardware,
-  type OpticsHardwareConcreteKind,
   type OpticsHardwareInvestigationResult,
   type OpticsHardwareRow,
 } from "./adapter";
@@ -48,15 +47,9 @@ function serializeFilter(filter: ProtocolLensComponentProps["filter"]): string {
   );
 }
 
-function safeRawEventsUrl(options: {
-  index: string;
-  sourceKind: OpticsHardwareConcreteKind;
-  sourcetypes: readonly string[];
-  device: string;
-  subsystem?: string;
-  earliest: number;
-  latest: number;
-}): string | undefined {
+function safeRawEventsUrl(
+  options: Parameters<typeof buildOpticsRawEventsUrl>[0],
+): string | undefined {
   try {
     return buildOpticsRawEventsUrl(options);
   } catch {
@@ -423,6 +416,12 @@ export function OpticsHardwareLensPage({
         sourcetypes: selectedRow.sourcetypes,
         device: selectedRow.device,
         subsystem: selectedRow.subsystem,
+        ...(selectedRow.interfaceName
+          ? { interfaceName: selectedRow.interfaceName }
+          : {}),
+        ...(selectedRow.entPhysicalName
+          ? { entPhysicalName: selectedRow.entPhysicalName }
+          : {}),
         earliest,
         latest,
       })

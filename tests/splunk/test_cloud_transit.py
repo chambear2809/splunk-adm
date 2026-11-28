@@ -179,7 +179,7 @@ class CloudTransitLabTest(unittest.TestCase):
             ("aws_natgw", "aws", 2),
             ("azure_expressroute", "azure", 2),
             ("azure_vwan", "azure", 2),
-            ("gcp_cloud_router", "gcp", 3),
+            ("gcp_cloud_router", "gcp", 4),
             ("gcp_interconnect", "gcp", 2),
         }
 

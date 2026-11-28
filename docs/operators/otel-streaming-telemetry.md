@@ -5,6 +5,8 @@ Application Atlas supports optional OpenConfig streaming telemetry from the **Sp
 1. **OpenConfig gNMI (`gnmi` receiver — dial-in and `gnmireverse` dial-out)** for multi-vendor interface health, optical transceiver DOM, BGP neighbor state, and QoS output queues.
 2. **Cisco Streaming MDT (`yang_grpc` receiver)** for Cisco IOS-XE / NX-OS / IOS-XR dial-out Model-Driven Telemetry (MDT).
 
+> **UI & Search Wiring Status:** `attachGnmiExtendedContext()`, `buildGnmiMstatsSearch()`, `buildGnmiMstatsSearchJob()`, and `buildGnmiEventSearch()` (`frontend/src/trace/gnmi/`) are **library/lab-verified only** with **no production UI caller yet**. In production Path Trace (`usePathTrace.ts` `assembleScopedTrace`), only `attachGnmiContext()` (interface context) runs over rows already returned by `adm_path_trace`, while `adm_path_trace_gnmi_context(3)` ships inert (`makeresults | where 1=0`) and `adm_index_otel_metrics` ships fail-closed (`index=unconfigured_optional`). `TraceView.tsx` does not yet render `gnmiTelemetry` BGP, DOM, or QoS queue panels.
+
 ## Maturity & Qualification Labels
 
 | Receiver / Path | Collector Version | Stability / Maturity | Live Qualification Status |
@@ -15,9 +17,9 @@ Application Atlas supports optional OpenConfig streaming telemetry from the **Sp
 
 ## Path Trace Boundary & Honest Evidence
 
-- **Never creates or orders Path Trace hops:** `attachGnmiContext()` and `attachGnmiExtendedContext()` (`frontend/src/trace/gnmi/`) attach interface, BGP, DOM, and QoS context strictly to already-observed switches (`hop.device === authority`). Unmatched gNMI rows never emit hops.
+- **Never creates or orders Path Trace hops:** In production Path Trace, `attachGnmiContext()` (`frontend/src/trace/gnmi/attach.ts`) attaches interface context strictly to already-observed switches (`hop.device === authority`). The un-wired library helper `attachGnmiExtendedContext()` extends this contract to BGP, DOM, and QoS telemetry on matched switches only; unmatched gNMI rows never emit hops.
 - **Fail-closed window & ambiguity:** Samples older than `maxSampleAge` (`30s` default) or outside `[earliest, latest)` expire; conflicting `interface` names on the same `(authority, ifIndex)` or conflicting `peer-as` on a BGP neighbor fail closed and are omitted.
-- **No sensitive projections:** `_raw`, `credentials`, `password`, `token`, `community`, `varbind_list`, `src_user`, `dest_user`, `http_url`, and `cookie` are never projected in SPL (`buildGnmiMstatsSearch`, `buildGnmiEventSearch`) and are stripped during normalization.
+- **No sensitive projections & bounded `| mstats` jobs:** `_raw`, `credentials`, `password`, `token`, `community`, `varbind_list`, `src_user`, `dest_user`, `http_url`, and `cookie` are never projected in the library/lab-verified SPL builders (`buildGnmiMstatsSearchJob`, `buildGnmiMstatsSearch`, `buildGnmiEventSearch`) and are stripped during normalization. Callers dispatching `| mstats` queries must use `buildGnmiMstatsSearchJob()` so `earliest` and `latest` are passed to the Splunk search job rather than omitted.
 - **Default inert macro:** `adm_path_trace_gnmi_context(3)` ships inert (`makeresults | where 1=0`) in `splunk_app/splunk_adm/default/macros.conf`. `adm_index_otel_metrics` ships fail-closed as `index=unconfigured_optional`.
 
 ## Supported OpenConfig Paths (`gnmi` / `gnmireverse`)

@@ -29,15 +29,16 @@ Grounded in `research/extracted/cisco-enterprise-networking-add-on-for-splunk_40
 
 Grounded in `research/extracted/cisco-meraki-add-on-for-splunk_350/Splunk_TA_cisco_meraki/default/props.conf` and `default/data/ui/views/appliance_data.xml`, `appliance_vpn_stats.xml`, `appliance_vpn_statuses.xml`:
 
-| Field                                                                 | Grounding                                                       | Meaning in `wan_tunnels`                                            |
-| --------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `_time`                                                               | Envelope `time` (`DATETIME_CONFIG = NONE` snapshot sourcetypes) | Poll timestamp                                                      |
-| `networkId`, `networkName`, `serial`, `deviceSerial`                  | `appliance_data.xml:422,450`, `props.conf`                      | Site / appliance identity                                           |
-| `uplink`, `uplinks{}.interface`                                       | `meraki_custom_endpoints.json:4201`, `appliance_data.xml:450`   | WAN uplink (`wan1`, `wan2`, `cellular`)                             |
-| `ip`                                                                  | `meraki_custom_endpoints.json:4202`                             | Uplink public IP                                                    |
-| `lossPercent`, `latencyMs`                                            | `getOrganizationDevicesUplinksLossAndLatency` `timeSeries[]`    | Uplink packet loss (`%`) and latency (`ms`)                         |
-| `merakiVpnPeers{}` (`avgLossPercentage`, `avgLatencyMs`, `avgJitter`) | `appliance_data.xml:408-429`                                    | AutoVPN peer SLA summaries                                          |
-| `deviceStatus`, `uplinks{}.status`                                    | `appliance_vpn_statuses.xml:34`                                 | Status-only fallback (no SLA numbers -> `not_covered` when healthy) |
+| Field                                                                 | Grounding                                                                          | Meaning in `wan_tunnels`                                            |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `_time`                                                               | Envelope `time` (`DATETIME_CONFIG = NONE` snapshot sourcetypes)                    | Poll timestamp                                                      |
+| `networkId`, `networkName`, `serial`, `deviceSerial`                  | `appliance_data.xml:422,450`, `props.conf`                                         | Site / appliance identity                                           |
+| `uplink`, `uplinks{}.interface`                                       | `meraki_custom_endpoints.json:4201`, `appliance_data.xml:450`                      | WAN uplink (`wan1`, `wan2`, `cellular`)                             |
+| `ip`                                                                  | `meraki/api/organizations.py:4560` (`getOrganizationDevicesUplinksLossAndLatency`) | Probe destination IP (`remoteSystemIp` / `dst`)                     |
+| `uplinks{}.publicIp`                                                  | `meraki_wan.ndjson` / `meraki:appliancesdwanstatuses`                              | Uplink local public IP (`localSystemIp` / `src`)                    |
+| `lossPercent`, `latencyMs`                                            | `getOrganizationDevicesUplinksLossAndLatency` `timeSeries[]`                       | Uplink packet loss (`%`) and latency (`ms`)                         |
+| `merakiVpnPeers{}` (`avgLossPercentage`, `avgLatencyMs`, `avgJitter`) | `appliance_data.xml:408-429`                                                       | AutoVPN peer SLA summaries                                          |
+| `deviceStatus`, `uplinks{}.status`                                    | `appliance_vpn_statuses.xml:34`                                                    | Status-only fallback (no SLA numbers -> `not_covered` when healthy) |
 
 **Unverified live fields:** `meraki:devicesuplinkslossandlatency`, `meraki:appliancesdwanstatistics`, and `meraki:appliancesdwanstatuses` have not been verified against a live Meraki dashboard feed in the Splunk lab.
 
@@ -54,7 +55,7 @@ Grounded in `frontend/src/protocols/shared/adapters/multiVendorSyslog.ts`:
 - Per `research/package-manifest.json`, Splunkbase `6302` (`HPE Aruba Networking EdgeConnect SD-WAN Security App for Splunk`, target `1.1.2`) is `pending_authenticated_download` and has **not** been extracted under `research/extracted/`.
 - **Pinned vendor documentation**:
   - Splunkbase App 6302: https://splunkbase.splunk.com/app/6302
-- **Fail-closed behavior**: `sourceKind: "aruba_edgeconnect"` uses one conservative sourcetype (`aruba:sdwan:tunnel`), strictly isolated from `cisco:sdwan:*`, `meraki:*`, `pan:*`, `fortigate_*`, and `aruba:syslog`. It maps SLA/state telemetry via `eval` strictly onto pre-allowlisted `wan_tunnels` fields (`site`, `site_id`, `device`, `serial`, `local_system_ip`, `remote_system_ip`, `transport`, `tunnel_name`, `state`, `loss_pct`, `latency_ms`, `jitter_ms`, `flaps`, `bytes`, `packets`, `descr`). Status-only events without SLA metrics remain **Not covered** (`not_covered`) rather than synthetic `0%` or `"ok"`.
+- **Fail-closed behavior**: `sourceKind: "aruba_edgeconnect"` is **opt-in only** (excluded from `sourceKind: "auto"`) and uses one conservative sourcetype (`aruba:sdwan:tunnel`), strictly isolated from `cisco:sdwan:*`, `meraki:*`, `pan:*`, `fortigate_*`, and `aruba:syslog`. It maps SLA/state telemetry via `eval` strictly onto pre-allowlisted `wan_tunnels` fields (`site`, `site_id`, `device`, `serial`, `local_system_ip`, `remote_system_ip`, `transport`, `tunnel_name`, `state`, `loss_pct`, `latency_ms`, `jitter_ms`, `flaps`, `bytes`, `packets`, `descr`). Status-only events without SLA metrics remain **Not covered** (`not_covered`) rather than synthetic `0%` or `"ok"`.
 
 ## HPE Aruba Networks Add-on (`4668`) WAN Stub — UNQUALIFIED (`aruba_wan_unverified.ndjson`)
 

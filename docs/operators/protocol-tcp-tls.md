@@ -32,7 +32,7 @@ When SPAN/TAP capture via Splunk Stream is unavailable across enclaves, configur
 - **Strictly opt-in:** Profiles using `"auto"` (or omitting `sourceKind`) never dispatch `tcp_check` or `tls_check` queries.
 - **Bounded `| mstats` contract (`metricsRunner.ts`):** Queries use explicit metric names (no wildcards) grouped `BY host dest_ip dest_port` and bounded with `| head 257`:
   - `tcp_check`: `avg(tcp.check.duration) AS client_rtt`, `latest(tcp.check.result) AS probe_status`
-  - `tls_check`: `avg(tls.check.duration) AS time_taken`, `latest(tls.check.result) AS check_status`, `min(tls.certificate.time_left) AS ssl_cert_days_remaining`
+  - `tls_check`: `avg(tls.check.duration) AS time_taken`, `latest(tls.check.result) AS check_status`, `min(tls.certificate.time_left) AS ssl_cert_seconds_remaining` (explicitly converted from seconds to days)
 - **Synthetic Probe vs. Passive Stream Separation:**
   - Every `tcp_check` and `tls_check` row carries an explicit **Synthetic Probe** badge in Overview, Matrix, and the Detail drawer, and never renders as observed wire traffic.
   - Synthetic Probe latency, probe failures, and proactive `tls_check` cert expiry **never** mix into passive `Server RTT p95`, `Max Retransmit`, `TCP Resets`, `TLS Issues`, `Server RTT p50 / p95` distribution bars, or passive wire pair counts.
@@ -98,7 +98,7 @@ Unknown keys or out-of-range values fail closed at profile validation time.
 1. Verify telemetry is landing in the configured index:
    - `stream:tcp`: `index=<index> sourcetype="stream:tcp" | head 5 | table _time src_ip dest_ip server_rtt duplicate_packets_in tcp_status ssl_version ssl_validity_end`
    - `tcp_check`: `| mstats avg("tcp.check.duration") AS client_rtt latest("tcp.check.result") AS probe_status WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
-   - `tls_check`: `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_days_remaining WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
+   - `tls_check`: `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_seconds_remaining WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
 2. Open **Application Atlas → Protocols → TCP Health & TLS**, select the configured scope and UTC window, and click **Investigate**.
 3. Confirm:
    - Flagged pairs sort to the top of Overview and highlight in Matrix.

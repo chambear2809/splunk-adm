@@ -200,10 +200,11 @@ function extractGnmiAuthority(
   endpoint: string | undefined,
 ): string | undefined {
   if (!endpoint) return undefined;
-  return (
+  const hostPort =
     /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(endpoint)?.[1] ??
-    /^\[([0-9a-fA-F:]+)\]:\d+$/.exec(endpoint)?.[1]
-  );
+    /^\[([0-9a-fA-F:]+)\]:\d+$/.exec(endpoint)?.[1] ??
+    endpoint;
+  return safeNormIp(hostPort);
 }
 
 /**
@@ -235,7 +236,7 @@ export function extractMtuReadings(
 
     // 1. OTel gNMI MTU (requires verified scope + bounded window, matching gnmiContext.ts)
     if (
-      st === "otel:gnmi" &&
+      (st === "otel:gnmi" || st === "otel:gnmireverse") &&
       (metric === "openconfig.interfaces.interface.state.mtu" ||
         metric === "openconfig.interfaces.interface.config.mtu")
     ) {
@@ -248,14 +249,17 @@ export function extractMtuReadings(
       ) {
         continue;
       }
-      const authority = extractGnmiAuthority(text(raw, "server.address"));
+      const authority = extractGnmiAuthority(
+        nonDash(text(raw, "server.address")) ??
+          nonDash(text(raw, "gnmi.target")),
+      );
       const iface = nonDash(text(raw, "atlas.interface"));
       const ifIndex = nonDash(text(raw, "atlas.ifindex"));
       const mtu = parseMtu(raw.value ?? raw.mtu);
       if (!authority || mtu === undefined) continue;
       readings.push({
         sourceKind: "otel_gnmi",
-        sourcetype: "otel:gnmi",
+        sourcetype: st,
         mtu,
         device: authority,
         ...(iface ? { interfaceName: iface } : {}),
@@ -416,7 +420,9 @@ export function extractIcmpPtbObservations(
   } = {},
 ): IcmpPtbObservation[] {
   const reqSrc = safeNormIp(request.src);
-  const reqDst = safeNormIp(request.dst);
+  if (request.src !== undefined && !reqSrc) {
+    return [];
+  }
   const out: IcmpPtbObservation[] = [];
 
   for (const raw of rows) {
@@ -429,13 +435,9 @@ export function extractIcmpPtbObservations(
     const destIp = safeNormIp(text(raw, "dest_ip"));
     if (!srcIp || !destIp) continue;
 
-    if (reqSrc && reqDst) {
-      const touchesPair =
-        srcIp === reqSrc ||
-        destIp === reqSrc ||
-        srcIp === reqDst ||
-        destIp === reqDst;
-      if (!touchesPair) continue;
+    // ICMP PTB is sent back toward the packet originator (the trace source).
+    if (reqSrc && (destIp !== reqSrc || srcIp === reqSrc)) {
+      continue;
     }
 
     const icmpType = finiteNumber(raw, "icmp_type", "type");
@@ -511,17 +513,14 @@ export function extractTcpStallObservations(
     const duplicatePackets = Math.max(0, dupIn) + Math.max(0, dupOut);
     const missingPackets = Math.max(0, missIn) + Math.max(0, missOut);
     const resets = tcpStatus === 1 ? 1 : 0;
+    const retransmissionSignal = duplicatePackets >= 2;
     const zeroProgressStall =
-      (bytesOut ?? 0) > 0 && (bytesIn ?? 0) === 0 && timeTakenUs >= 1_000_000;
+      ((bytesOut ?? 0) > 0 &&
+        (bytesIn ?? 0) === 0 &&
+        timeTakenUs >= 1_000_000) ||
+      ((bytesIn ?? 0) > 0 && (bytesOut ?? 0) === 0 && timeTakenUs >= 1_000_000);
 
-    if (
-      duplicatePackets === 0 &&
-      missingPackets === 0 &&
-      resets === 0 &&
-      !canceled &&
-      !refused &&
-      !zeroProgressStall
-    ) {
+    if (!retransmissionSignal && !zeroProgressStall) {
       continue;
     }
 
@@ -712,9 +711,12 @@ export function auditPathMtu(
   const perHopReadings = hops.map((hop) =>
     readings.filter((r) => readingMatchesHop(r, hop)),
   );
-  const coveredMtus = perHopReadings
-    .filter((list) => list.length > 0)
-    .map((list) => Math.min(...list.map((r) => r.mtu)));
+  const perHopMinMtu = perHopReadings.map((list) =>
+    list.length > 0 ? Math.min(...list.map((r) => r.mtu)) : undefined,
+  );
+  const coveredMtus = perHopMinMtu.filter(
+    (mtu): mtu is number => mtu !== undefined,
+  );
 
   const minPathMtu =
     coveredMtus.length > 0 ? Math.min(...coveredMtus) : undefined;
@@ -723,6 +725,13 @@ export function auditPathMtu(
 
   const icmpPtbObserved = icmpPtb.length > 0;
   const tcpStallObserved = tcpStalls.length > 0;
+  const ptbHasExplicitNextHop =
+    icmpPtb.length > 0 && icmpPtb.every((p) => p.nextHopMtu !== undefined);
+  const upstreamJumboEdge = hops.some(
+    (h, j) =>
+      (h.kind === "virtual_switch" || h.kind === "endpoint") &&
+      (perHopMinMtu[j] ?? 0) >= JUMBO_FAMILY_MIN_MTU,
+  );
 
   let mismatchedHopCount = 0;
 
@@ -745,23 +754,47 @@ export function auditPathMtu(
       return { ...hop, mtuAudit: annotation };
     }
 
-    const hopMinMtu = Math.min(...matched.map((r) => r.mtu));
+    const hopMinMtu = perHopMinMtu[idx]!;
     const hopMaxMtu = Math.max(...matched.map((r) => r.mtu));
     const intraHopMismatch = intraHopMtuMismatch(matched);
-    const wireCorroborated = icmpPtbObserved || tcpStallObserved;
-    const pathMismatch =
-      maxPathMtu !== undefined && hopMinMtu < maxPathMtu && wireCorroborated;
+
+    const upstreamMtus: number[] = [];
+    for (let j = 0; j < idx; j++) {
+      const uMtu = perHopMinMtu[j];
+      if (uMtu !== undefined) upstreamMtus.push(uMtu);
+    }
+    const effectiveRequirement =
+      upstreamMtus.length > 0 ? Math.min(...upstreamMtus) : undefined;
+    const belowEffectiveRequirement =
+      effectiveRequirement !== undefined && hopMinMtu < effectiveRequirement;
+
+    const matchingPtbs = icmpPtb.filter(
+      (p) => p.nextHopMtu === undefined || p.nextHopMtu === hopMinMtu,
+    );
+    const hasMatchingPtb = matchingPtbs.length > 0;
+    const normalEdgeVsFabric =
+      hopMinMtu >= 1500 &&
+      (hop.kind === "firewall" || hop.kind === "endpoint") &&
+      !upstreamJumboEdge;
+    const wireCorroborated =
+      hasMatchingPtb ||
+      (!ptbHasExplicitNextHop && tcpStallObserved && !normalEdgeVsFabric);
+
+    const pathMismatch = belowEffectiveRequirement && wireCorroborated;
     const isMismatch = intraHopMismatch || pathMismatch;
     const heterogeneousPath =
-      maxPathMtu !== undefined && hopMinMtu < maxPathMtu && !wireCorroborated;
+      !isMismatch &&
+      ((belowEffectiveRequirement && !wireCorroborated) ||
+        (maxPathMtu !== undefined && hopMinMtu < maxPathMtu));
 
     if (isMismatch) mismatchedHopCount += 1;
 
+    const expectedRequirement = effectiveRequirement ?? maxPathMtu;
     const signalParts: string[] = [];
-    if (icmpPtbObserved) {
+    if (hasMatchingPtb) {
       const ptbTypes = [
         ...new Set(
-          icmpPtb.map((p) =>
+          matchingPtbs.map((p) =>
             p.isIpv6
               ? "ICMPv6 Type 2 (Packet Too Big)"
               : "ICMP Type 3 Code 4 (Fragmentation Needed)",
@@ -769,7 +802,7 @@ export function auditPathMtu(
         ),
       ];
       signalParts.push(
-        `corroborated by ${icmpPtb.length} ${ptbTypes.join(" / ")} observation${icmpPtb.length === 1 ? "" : "s"}`,
+        `corroborated by ${matchingPtbs.length} ${ptbTypes.join(" / ")} observation${matchingPtbs.length === 1 ? "" : "s"}`,
       );
     }
     if (tcpStallObserved) {
@@ -789,14 +822,14 @@ export function auditPathMtu(
     );
     if (heterogeneousPath) {
       limitations.push(
-        "Path hop MTUs differ without ICMP Packet Too Big or TCP stall corroboration; heterogeneous configured MTU is not treated as a mismatch.",
+        "Path hop MTUs differ without a corroborated constriction below the effective path requirement; heterogeneous configured MTU is not treated as a mismatch.",
       );
     }
 
     const reason = isMismatch
-      ? `Configured MTU ${hopMinMtu} B is below ${intraHopMismatch ? `intra-hop maximum ${hopMaxMtu} B` : `path maximum ${maxPathMtu} B`}${signalParts.length ? `; ${signalParts.join(" and ")}` : ""}.`
+      ? `Configured MTU ${hopMinMtu} B is below ${intraHopMismatch ? `intra-hop maximum ${hopMaxMtu} B` : `effective path requirement ${expectedRequirement} B`}${signalParts.length ? `; ${signalParts.join(" and ")}` : ""}.`
       : heterogeneousPath
-        ? `Configured MTU ${hopMinMtu} B is below path maximum ${maxPathMtu} B without ICMP Packet Too Big or TCP stall corroboration.`
+        ? `Configured MTU ${hopMinMtu} B differs from path maximum ${maxPathMtu} B without a corroborated constriction below the effective path requirement.`
         : `Configured MTU ${hopMinMtu} B matches observed path MTU${signalParts.length ? ` (${signalParts.join(" and ")})` : ""}.`;
 
     const annotation: HopMtuAnnotation = {
@@ -804,11 +837,14 @@ export function auditPathMtu(
       status: isMismatch ? "mismatch" : "ok",
       ...(isMismatch ? { badge: "Hop MTU Mismatch" as const } : {}),
       configuredMtu: hopMinMtu,
-      ...(maxPathMtu !== undefined ? { expectedPathMtu: maxPathMtu } : {}),
+      ...(expectedRequirement !== undefined
+        ? { expectedPathMtu: expectedRequirement }
+        : {}),
       ...(minPathMtu !== undefined ? { minPathMtu } : {}),
       ...(maxPathMtu !== undefined ? { maxPathMtu } : {}),
       readings: matched,
-      icmpPtbObserved,
+      icmpPtbObserved:
+        hasMatchingPtb || (!ptbHasExplicitNextHop && icmpPtbObserved),
       tcpStallObserved,
       basis: "configured_mtu_and_wire_signals",
       reason,
@@ -840,18 +876,24 @@ export function auditPathMtu(
 
   const allHopsCovered = coveredMtus.length === hops.length;
   const status: PathMtuAuditResult["status"] =
-    mismatchedHopCount > 0 ? "mismatch" : allHopsCovered ? "ok" : "partial";
+    mismatchedHopCount > 0
+      ? "mismatch"
+      : !allHopsCovered || icmpPtbObserved
+        ? "partial"
+        : "ok";
 
   const summary =
     status === "mismatch"
       ? `Hop MTU mismatch detected across ${coveredMtus.length} of ${hops.length} hop${hops.length === 1 ? "" : "s"} (min ${minPathMtu} B vs max ${maxPathMtu} B)${icmpPtb.length ? ` with ${icmpPtb.length} ICMP Packet Too Big signal${icmpPtb.length === 1 ? "" : "s"}` : ""}${tcpStalls.length ? ` and ${tcpStalls.length} TCP stall indicator${tcpStalls.length === 1 ? "" : "s"}` : ""}.`
       : status === "partial"
-        ? minPathMtu === maxPathMtu
-          ? `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with matching configured MTU (${minPathMtu} B).`
-          : `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without ICMP Packet Too Big or TCP stall corroboration; this is not a mismatch.`
+        ? icmpPtbObserved
+          ? `Attention — ICMP Packet Too Big observed (${icmpPtb.length} event${icmpPtb.length === 1 ? "" : "s"}) while ${coveredMtus.length} of ${hops.length} covered hops show non-mismatched configured MTU (min ${minPathMtu} B, max ${maxPathMtu} B); check uncovered or downstream segments.`
+          : minPathMtu === maxPathMtu
+            ? `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with matching configured MTU (${minPathMtu} B).`
+            : `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`
         : minPathMtu === maxPathMtu
           ? `All ${coveredMtus.length} covered hop${coveredMtus.length === 1 ? "" : "s"} report matching configured MTU (${minPathMtu} B).`
-          : `All ${coveredMtus.length} covered hops report heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without ICMP Packet Too Big or TCP stall corroboration; this is not a mismatch.`;
+          : `All ${coveredMtus.length} covered hops report heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`;
 
   return {
     status,

@@ -212,6 +212,7 @@ describe("ciscoOsAdapter", () => {
         "cisco.os.type": "nxos",
         metric_name: "system.cpu.utilization",
         value: 0.35,
+        unit: "1",
         password: "should-be-stripped",
         _raw: "should-be-stripped",
       },
@@ -222,6 +223,7 @@ describe("ciscoOsAdapter", () => {
         "cisco.os.type": "nxos",
         metric_name: "system.memory.utilization",
         value: 0.62,
+        unit: "1",
       },
     );
 
@@ -250,6 +252,52 @@ describe("ciscoOsAdapter", () => {
     expect(spine?.memoryUtilizationPct).toBeCloseTo(62);
     expect(spine?.utilizationUnitBasis).toBe("ratio_scaled");
     expect(JSON.stringify(normalized)).not.toContain("should-be-stripped");
+  });
+
+  it("withholds unitless utilization as unreported rather than guessing 0.8 -> 80%, and respects explicit %", () => {
+    const normalized = normalizeCiscoOsDeviceRows(
+      [
+        {
+          _time: 1764246900,
+          host: "iosxe-unitless-01",
+          "device.name": "iosxe-unitless-01",
+          "cisco.os.type": "iosxe",
+          metric_name: "cisco.device.up",
+          value: 1,
+        },
+        {
+          _time: 1764246900,
+          host: "iosxe-unitless-01",
+          "device.name": "iosxe-unitless-01",
+          "cisco.os.type": "iosxe",
+          metric_name: "system.cpu.utilization",
+          value: 0.8,
+        },
+        {
+          _time: 1764246900,
+          host: "iosxe-pct-01",
+          "device.name": "iosxe-pct-01",
+          "cisco.os.type": "iosxe",
+          metric_name: "system.cpu.utilization",
+          value: 0.8,
+          unit: "%",
+        },
+      ],
+      { maxRows: 20 },
+    );
+
+    const unitless = normalized.rows.find(
+      (r) => r.host === "iosxe-unitless-01",
+    );
+    expect(unitless?.utilizationUnitBasis).toBe("unreported");
+    expect(unitless?.cpuUtilizationPct).toBeUndefined();
+    expect(unitless?.limitations.join(" ")).toMatch(
+      /omitted an explicit unit/i,
+    );
+
+    const explicitPct = normalized.rows.find((r) => r.host === "iosxe-pct-01");
+    expect(explicitPct?.utilizationUnitBasis).toBe("percent");
+    expect(explicitPct?.cpuUtilizationPct).toBeCloseTo(0.8);
   });
 
   it("normalizes fixture interface rows, tracks missing directions as not_covered, and clamps counter resets", () => {

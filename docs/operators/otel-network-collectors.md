@@ -101,7 +101,7 @@ clusterReceiver:
           exporters: [splunk_hec/metrics]
 ```
 
-> **Note:** On Cisco NX-OS / IOS-XE / IOS-XR switches, bind the `otel-ro` SSH public key to a read-only `network-operator` (or equivalent `show`-only) privilege level. When `cisco.device.up == 0`, treat the signal as **SSH scrape unreachable**, not proof of switch data-plane failure.
+> **Note:** On Cisco NX-OS / IOS-XE / IOS-XR switches, bind the `otel-ro` SSH public key to a read-only `network-operator` (or equivalent `show`-only) privilege level. When `cisco.device.up == 0`, treat the signal as **SSH scrape unreachable**, not proof of switch data-plane failure. `ciscoOsAdapter.ts` requires an explicit `unit` (`%`/`percent` or `1`/`ratio`) or `utilizationScale` option for `system.cpu.utilization` / `system.memory.utilization` and withholds unitless values as `unreported`. `obiFlowAdapter.ts` scales OTel SemConv `*.duration` metrics from seconds to `latencyMs` (`x1000`).
 
 ---
 

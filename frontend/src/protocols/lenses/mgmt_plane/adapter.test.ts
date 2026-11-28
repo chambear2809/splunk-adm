@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
 import {
   SearchAccessDeniedError,
+  type RunResult,
   type SearchClient,
 } from "../../../data/searchClient";
+import { SEARCH_QUEUE_TIMEOUT_DETAIL } from "../../shared/searchDeadline";
 import { parseProtocolProfiles } from "../../inputs";
 import type {
   BaseProtocolProfile,
@@ -1361,5 +1363,119 @@ describe("OTel PTP/NTP/chrony clock-sync hygiene", () => {
     expect(JSON.stringify(row)).not.toContain("public");
     expect(JSON.stringify(row)).not.toContain("secret");
     expect(JSON.stringify(row)).not.toContain("raw-secret");
+  });
+
+  it("uses upper() for syslog privacy exclusions and dispatches clock_sync mstats queries serially without queue timeouts", async () => {
+    const sysSpl = buildMgmtSyslogSearch({ index: "cisco_dc", maxRows: 256 });
+    expect(sysSpl).toContain("upper(category) IN");
+    expect(sysSpl).toContain("upper(facility) IN");
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveCurrent: (() => void) | undefined;
+    const dispatchedOrder: string[] = [];
+    const clockProfile = makeProfile({
+      id: "clock-sync-1",
+      index: "otel_metrics",
+      extra: { sourceKind: "clock_sync", clockSkewWarnMs: 500 },
+    });
+
+    const serialClient: SearchClient = {
+      search: vi.fn((req) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        dispatchedOrder.push(
+          req.search.includes("ptp.")
+            ? "ptp"
+            : req.search.includes("chrony.")
+              ? "chrony"
+              : "ntp",
+        );
+        return new Promise<RunResult>((resolve, reject) => {
+          const onAbort = () => {
+            inFlight -= 1;
+            reject(new Error("aborted"));
+          };
+          req.signal.addEventListener("abort", onAbort, { once: true });
+          resolveCurrent = () => {
+            req.signal.removeEventListener("abort", onAbort);
+            inFlight -= 1;
+            resolve({ rows: [], warnings: [], errors: [] });
+          };
+        });
+      }),
+    };
+    const inv = investigateMgmtPlane(
+      serialClient,
+      makeRequest(),
+      makeConfig([clockProfile]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, clockSyncSchemaQualifiedOverride: true },
+    );
+    for (let i = 0; i < 3; i += 1) {
+      await vi.waitFor(() => expect(resolveCurrent).toBeDefined());
+      expect(inFlight).toBe(1);
+      const r = resolveCurrent!;
+      resolveCurrent = undefined;
+      r();
+    }
+    await inv;
+    expect(maxInFlight).toBe(1);
+    expect(dispatchedOrder).toEqual(["ptp", "ntp", "chrony"]);
+
+    vi.useFakeTimers();
+    try {
+      const slowClient: SearchClient = {
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<RunResult>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new Error("aborted"));
+            };
+            const timer = setTimeout(() => {
+              req.signal.removeEventListener("abort", onAbort);
+              resolve({ rows: [], warnings: [], errors: [] });
+            }, 50_000);
+            req.signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }),
+      };
+      let settled = false;
+      const pending = investigateMgmtPlane(
+        slowClient,
+        makeRequest(),
+        makeConfig([clockProfile]),
+        new AbortController().signal,
+        { skipConfigRecheck: true, clockSyncSchemaQualifiedOverride: true },
+      ).finally(() => {
+        settled = true;
+      });
+      for (let step = 0; step < 30 && !settled; step += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      const slowRes = await pending;
+      expect(
+        slowRes.outcomes.some((o) => o.detail === SEARCH_QUEUE_TIMEOUT_DETAIL),
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const abortCtrl = new AbortController();
+    const abortSearch = vi.fn(() => {
+      abortCtrl.abort();
+      return Promise.reject(new Error("aborted"));
+    });
+    await expect(
+      investigateMgmtPlane(
+        { search: abortSearch },
+        makeRequest(),
+        makeConfig([clockProfile]),
+        abortCtrl.signal,
+        { skipConfigRecheck: true, clockSyncSchemaQualifiedOverride: true },
+      ),
+    ).rejects.toThrow();
+    expect(abortSearch).toHaveBeenCalledTimes(1);
   });
 });

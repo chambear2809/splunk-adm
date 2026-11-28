@@ -9,6 +9,7 @@ import {
   attachGnmiExtendedContext,
   buildGnmiEventSearch,
   buildGnmiMstatsSearch,
+  buildGnmiMstatsSearchJob,
   normalizeGnmiRows,
   validateGnmiCollectorSecurityConfig,
 } from "./index";
@@ -324,15 +325,29 @@ describe("graduated multi-vendor OpenConfig gNMI adapter", () => {
   });
 
   it("builds safe bounded | mstats and event SPL queries and enforces production TLS", () => {
-    const mstatsSpl = buildGnmiMstatsSearch({
+    const mstatsJob = buildGnmiMstatsSearchJob({
       index: "netmetrics",
       scope: "prod-fabric",
       family: "transceiver_dom",
-      earliest: 1000,
-      latest: 1300,
+      earliest: 1000.4,
+      latest: 1300.2,
       maxRows: 100,
       transport: "gnmireverse",
     });
+    expect(mstatsJob.earliest).toBe(1000);
+    expect(mstatsJob.latest).toBe(1301);
+    const mstatsSpl = mstatsJob.search;
+    expect(
+      buildGnmiMstatsSearch({
+        index: "netmetrics",
+        scope: "prod-fabric",
+        family: "transceiver_dom",
+        earliest: 1000.4,
+        latest: 1300.2,
+        maxRows: 100,
+        transport: "gnmireverse",
+      }),
+    ).toBe(mstatsSpl);
     expect(mstatsSpl).toContain("| mstats ");
     expect(mstatsSpl).toContain(
       "openconfig.components.component.transceiver.physical-channels.channel.state.input-power.instant",

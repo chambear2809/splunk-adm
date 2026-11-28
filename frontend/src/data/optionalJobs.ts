@@ -1,11 +1,21 @@
 import type { RunResult, SearchClient, SearchRequest } from "./searchClient";
 import type { OptionalSource } from "./evidence";
 
+type SearchLifecycleEvent = Parameters<
+  NonNullable<SearchRequest["onLifecycle"]>
+>[0];
+
+interface PendingConsumer {
+  signal: AbortSignal;
+  onLifecycle?: SearchRequest["onLifecycle"];
+}
+
 interface Pending {
   key: string;
   source: OptionalSource;
   controller: AbortController;
-  consumers: Set<AbortSignal>;
+  consumers: Set<PendingConsumer>;
+  hasReachedCreating: boolean;
   promise: Promise<RunResult>;
   start(): void;
 }
@@ -71,6 +81,7 @@ export class OptionalJobBudget {
         source,
         controller,
         consumers: new Set(),
+        hasReachedCreating: false,
         promise,
         start: () => {},
       };
@@ -97,8 +108,11 @@ export class OptionalJobBudget {
               optionalSource: source,
               signal: controller.signal,
               budget: { serverSeconds: 30, clientMilliseconds: 35000 },
-              onLifecycle: (event) => {
-                if (event.state === "creating") creating = true;
+              onLifecycle: (event: SearchLifecycleEvent) => {
+                if (event.state === "creating") {
+                  creating = true;
+                  current.hasReachedCreating = true;
+                }
                 if (event.state === "released") release();
                 if (
                   event.state === "cleanup_unverified" &&
@@ -107,7 +121,9 @@ export class OptionalJobBudget {
                   this.unverified.add(current);
                   this.notify();
                 }
-                request.onLifecycle?.(event);
+                for (const consumer of [...current.consumers]) {
+                  consumer.onLifecycle?.(event);
+                }
               },
             }),
           )
@@ -133,10 +149,17 @@ export class OptionalJobBudget {
         .catch(() => {});
     }
     const current = task;
-    current.consumers.add(request.signal);
+    const consumer: PendingConsumer = {
+      signal: request.signal,
+      onLifecycle: request.onLifecycle,
+    };
+    current.consumers.add(consumer);
+    if (current.hasReachedCreating) {
+      request.onLifecycle?.({ state: "creating" });
+    }
     return new Promise((resolve, reject) => {
       const abort = () => {
-        current.consumers.delete(request.signal);
+        current.consumers.delete(consumer);
         if (!current.consumers.size) {
           current.controller.abort();
           const index = this.queue.indexOf(current);
@@ -156,7 +179,7 @@ export class OptionalJobBudget {
         .then(resolve, reject)
         .finally(() => {
           request.signal.removeEventListener("abort", abort);
-          current.consumers.delete(request.signal);
+          current.consumers.delete(consumer);
         })
         .catch(() => {});
       this.drain();

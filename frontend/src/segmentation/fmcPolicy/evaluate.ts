@@ -80,6 +80,28 @@ function canonicalIpv4List(addresses: readonly string[] | undefined): {
   return { ips, hasIpv6 };
 }
 
+function inferAnyFamily(label: string): "ipv4" | "ipv6" | "all" {
+  const lower = label.trim().toLowerCase();
+  if (lower === "any-ipv4" || lower === "0.0.0.0/0") return "ipv4";
+  if (lower === "any-ipv6" || lower === "::/0") return "ipv6";
+  return "all";
+}
+
+function anySelectorFamily(
+  selector: FmcNetworkSelector,
+): "ipv4" | "ipv6" | "all" | undefined {
+  if (selector.kind === "any") {
+    return selector.family ?? inferAnyFamily(selector.label);
+  }
+  if (selector.kind === "cidr") {
+    const parsed = parseCidr(selector.cidr);
+    if (typeof parsed !== "string" && parsed.prefix === 0) {
+      return "ipv4";
+    }
+  }
+  return undefined;
+}
+
 /**
  * Three-valued endpoint placement (`inside` / `outside` / `unknown`) against an
  * FMC network selector. An endpoint that cannot be placed from collected
@@ -114,10 +136,31 @@ export function matchNetworkSelector(
 
   switch (selector.kind) {
     case "any": {
-      if (parsed.ips.length === 0 && !parsed.hasIpv6) {
+      const hasV4 = parsed.ips.length > 0;
+      const hasV6 = parsed.hasIpv6;
+      if (!hasV4 && !hasV6) {
         return {
           placement: "unknown",
           reason: "No valid address is recorded for this endpoint.",
+        };
+      }
+      const family = selector.family ?? inferAnyFamily(selector.label);
+      if (family === "ipv4") {
+        if (hasV4 && !hasV6) return { placement: "inside" };
+        if (!hasV4 && hasV6) return { placement: "outside" };
+        return {
+          placement: "unknown",
+          reason:
+            "Endpoint has both IPv4 and IPv6 addresses against an IPv4-only Any selector.",
+        };
+      }
+      if (family === "ipv6") {
+        if (hasV6 && !hasV4) return { placement: "inside" };
+        if (!hasV6 && hasV4) return { placement: "outside" };
+        return {
+          placement: "unknown",
+          reason:
+            "Endpoint has both IPv4 and IPv6 addresses against an IPv6-only Any selector.",
         };
       }
       return { placement: "inside" };
@@ -128,6 +171,9 @@ export function matchNetworkSelector(
         return { placement: "unknown", reason: cidr };
       }
       if (parsed.hasIpv6) {
+        if (cidr.prefix === 0 && parsed.ips.length === 0) {
+          return { placement: "outside" };
+        }
         return {
           placement: "unknown",
           reason:
@@ -342,6 +388,11 @@ function conversationEndpoints(c: FmcConversationInput): {
   };
 }
 
+function unmodelledConditionsReason(rule: FmcPolicyRule): string {
+  const conds = rule.unmodelledConditions ?? [];
+  return `Rule "${rule.ruleName}" has unmodelled match condition(s) (${conds.join(", ")}) that cannot be evaluated from 5-tuple/zone evidence.`;
+}
+
 /**
  * Three-valued match of one FMC Access Control Policy rule against one
  * observed conversation. Disabled rules never match.
@@ -379,8 +430,28 @@ export function matchPolicyRuleToConversation(
   );
   const portMatch = matchPortSelector(rule.ports, protocol, port);
   const forward = combinePlacement(srcMatch, dstMatch, portMatch);
+  const hasUnmodelled = (rule.unmodelledConditions?.length ?? 0) > 0;
 
   if (!undirected) {
+    if (forward.placement === "outside") {
+      return {
+        placement: "outside",
+        sourcePlacement: srcMatch.placement,
+        destinationPlacement: dstMatch.placement,
+      };
+    }
+    if (hasUnmodelled) {
+      const unmodelledMsg = unmodelledConditionsReason(rule);
+      return {
+        placement: "unknown",
+        sourcePlacement: srcMatch.placement,
+        destinationPlacement: dstMatch.placement,
+        reason:
+          forward.placement === "inside"
+            ? unmodelledMsg
+            : `${forward.reason ?? "Rule placement is unknown."} ${unmodelledMsg}`,
+      };
+    }
     return {
       placement: forward.placement,
       sourcePlacement: srcMatch.placement,
@@ -405,18 +476,32 @@ export function matchPolicyRuleToConversation(
   );
   const reverse = combinePlacement(revSrcMatch, revDstMatch, portMatch);
 
-  if (forward.placement === "inside" && reverse.placement === "inside") {
-    return {
-      placement: "inside",
-      sourcePlacement: srcMatch.placement,
-      destinationPlacement: dstMatch.placement,
-    };
-  }
   if (forward.placement === "outside" && reverse.placement === "outside") {
     return {
       placement: "outside",
       sourcePlacement: "outside",
       destinationPlacement: "outside",
+    };
+  }
+  if (hasUnmodelled) {
+    return {
+      placement: "unknown",
+      sourcePlacement:
+        srcMatch.placement === "outside" && revDstMatch.placement === "outside"
+          ? "outside"
+          : srcMatch.placement,
+      destinationPlacement:
+        dstMatch.placement === "outside" && revSrcMatch.placement === "outside"
+          ? "outside"
+          : dstMatch.placement,
+      reason: unmodelledConditionsReason(rule),
+    };
+  }
+  if (forward.placement === "inside" && reverse.placement === "inside") {
+    return {
+      placement: "inside",
+      sourcePlacement: srcMatch.placement,
+      destinationPlacement: dstMatch.placement,
     };
   }
   return {
@@ -435,11 +520,7 @@ export function matchPolicyRuleToConversation(
 }
 
 function isNetworkAny(selector: FmcNetworkSelector): boolean {
-  if (selector.kind === "any") return true;
-  if (selector.kind === "cidr") {
-    const parsed = parseCidr(selector.cidr);
-    return typeof parsed !== "string" && parsed.prefix === 0;
-  }
+  if (anySelectorFamily(selector) !== undefined) return true;
   if (selector.kind === "list") {
     return selector.items.some(isNetworkAny);
   }
@@ -466,15 +547,58 @@ function networkSelectorCovers(
   outer: FmcNetworkSelector,
   inner: FmcNetworkSelector,
 ): boolean {
-  if (isNetworkAny(outer)) return true;
-  if (isNetworkAny(inner)) return false;
+  const outerFamily = anySelectorFamily(outer);
+  if (outerFamily === "all") return true;
 
   if (inner.kind === "list") {
     return inner.items.every((item) => networkSelectorCovers(outer, item));
   }
+
+  const innerFamily = anySelectorFamily(inner);
+  if (innerFamily === "all") {
+    if (outer.kind === "list") {
+      return (
+        networkSelectorCovers(outer, {
+          kind: "any",
+          label: "any-ipv4",
+          family: "ipv4",
+        }) &&
+        networkSelectorCovers(outer, {
+          kind: "any",
+          label: "any-ipv6",
+          family: "ipv6",
+        })
+      );
+    }
+    return false;
+  }
+
   if (outer.kind === "list") {
     return outer.items.some((item) => networkSelectorCovers(item, inner));
   }
+
+  if (outerFamily === "ipv4") {
+    if (innerFamily === "ipv4") return true;
+    if (inner.kind === "cidr") {
+      const parsed = parseCidr(inner.cidr);
+      return typeof parsed !== "string";
+    }
+    if (inner.kind === "named_object" && inner.resolvedCidrs?.length) {
+      return inner.resolvedCidrs.every(
+        (cidr) => typeof parseCidr(cidr) !== "string",
+      );
+    }
+    return false;
+  }
+
+  if (outerFamily === "ipv6") {
+    return innerFamily === "ipv6";
+  }
+
+  if (innerFamily !== undefined) {
+    return false;
+  }
+
   if (outer.kind === "cidr" && inner.kind === "cidr") {
     const o = parseCidr(outer.cidr);
     const i = parseCidr(inner.cidr);
@@ -559,18 +683,28 @@ export function evaluateFmcRuleCoverage(
       a.ruleId.localeCompare(b.ruleId),
   );
 
-  // 1. Shadowed rules (top-down within the same policyId; MONITOR does not shadow).
+  const unorderedPolicies = new Set<string>(
+    orderedRules.filter((r) => r.unordered === true).map((r) => r.policyId),
+  );
+  const hasUnmodelledRules = orderedRules.some(
+    (r) => (r.unmodelledConditions?.length ?? 0) > 0,
+  );
+
+  // 1. Shadowed rules (top-down within the same policyId; MONITOR/other and
+  // rules with unmodelled conditions or unordered policies never shadow).
   const shadowedRules: ShadowedRuleFinding[] = [];
   const shadowedByMap = new Map<string, ShadowedRuleFinding>();
 
   for (let i = 0; i < orderedRules.length; i++) {
     const target = orderedRules[i];
     if (!target.enabled) continue;
+    if (unorderedPolicies.has(target.policyId)) continue;
     for (let j = 0; j < i; j++) {
       const earlier = orderedRules[j];
       if (!earlier.enabled) continue;
       if (earlier.policyId !== target.policyId) continue;
       if (!isTerminatingAction(earlier.action)) continue;
+      if ((earlier.unmodelledConditions?.length ?? 0) > 0) continue;
       if (
         zonesCover(earlier.sourceZones, target.sourceZones) &&
         zonesCover(earlier.destinationZones, target.destinationZones) &&
@@ -738,6 +872,42 @@ export function evaluateFmcRuleCoverage(
       policyAccum?.waveBlockers.push(blocker);
     };
 
+    if (policyAccum && unorderedPolicies.has(policyAccum.policyId)) {
+      const reason = `Policy "${policyAccum.policyName}" contains rule(s) missing rule_index (unordered); top-down first-match intent cannot be determined.`;
+      counts.unknownPlacement++;
+      if (targetCounts) targetCounts.unknownPlacement++;
+      recordMatch({
+        conversationId: convId,
+        ...policyTag,
+        outcome: "unknown_placement",
+        sourcePlacement: "unknown",
+        destinationPlacement: "unknown",
+        basis: FMC_POLICY_BASIS,
+        isObservedEnforcement: false,
+        reason,
+      });
+      if (isCrossGroup) {
+        recordBlocker({
+          conversationId: convId,
+          ...policyTag,
+          ...(conv.clientGroup ? { clientGroup: conv.clientGroup } : {}),
+          ...(conv.serverGroup ? { serverGroup: conv.serverGroup } : {}),
+          sourceAddresses: endpoints.srcAddrs,
+          destinationAddresses: endpoints.dstAddrs,
+          ...(endpoints.protocol ? { protocol: endpoints.protocol } : {}),
+          ...(endpoints.port !== undefined ? { port: endpoints.port } : {}),
+          connections: endpoints.connections,
+          blockerReason: "unknown_placement",
+          severity: "warning",
+          basis: FMC_POLICY_BASIS,
+          isObservedEnforcement: false,
+          runtimeEnforcementSource: FMC_ESTREAMER_SOURCETYPE,
+          explanation: `Pre-migration cross-group dependency cannot be evaluated against unordered policy "${policyAccum.policyName}": ${reason}`,
+        });
+      }
+      return;
+    }
+
     let matchedRule: FmcPolicyRule | undefined;
     let firstUnknown:
       | {
@@ -763,25 +933,39 @@ export function evaluateFmcRuleCoverage(
           matchedRule = rule;
           break;
         }
+        if (rule.action === "other") {
+          if (!firstUnknown) {
+            firstUnknown = {
+              rule,
+              sourcePlacement: result.sourcePlacement,
+              destinationPlacement: result.destinationPlacement,
+              reason:
+                rule.actionReason ??
+                `Rule "${rule.ruleName}" has unsupported or missing action "${rule.rawAction}"; configured intent cannot be evaluated.`,
+            };
+          }
+          break;
+        }
       } else if (result.placement === "unknown") {
         possibleConvs.set(key, (possibleConvs.get(key) ?? 0) + 1);
-        if (!firstUnknown && isTerminatingAction(rule.action)) {
+        if (
+          !firstUnknown &&
+          (isTerminatingAction(rule.action) || rule.action === "other")
+        ) {
           firstUnknown = {
             rule,
             sourcePlacement: result.sourcePlacement,
             destinationPlacement: result.destinationPlacement,
             reason:
               result.reason ??
+              rule.actionReason ??
               `Rule "${rule.ruleName}" placement is unknown for this conversation.`,
           };
         }
       }
     }
 
-    if (
-      firstUnknown &&
-      (!matchedRule || firstUnknown.rule.ruleIndex < matchedRule.ruleIndex)
-    ) {
+    if (firstUnknown) {
       counts.unknownPlacement++;
       if (targetCounts) targetCounts.unknownPlacement++;
       recordMatch({
@@ -1103,6 +1287,16 @@ export function evaluateFmcRuleCoverage(
       "FMC policy snapshots (cisco:sfw:policy) represent configured intent, never observed packet enforcement.",
       "Runtime packet enforcement requires separate FTD connection/eStreamer telemetry (cisco:sfw:estreamer).",
       "Zero observed hits in a bounded window do not prove a rule is unused outside the captured scope or window.",
+      ...(hasUnmodelledRules
+        ? [
+            "Rules with unmodelled match conditions (applications, URLs, users/ISE, SGT, VLAN tags, source ports, or time ranges) fail closed to unknown_placement and never shadow later rules.",
+          ]
+        : []),
+      ...(unorderedPolicies.size > 0
+        ? [
+            "One or more policies contain rule(s) missing rule_index (unordered); evaluations for those policies fail closed to unknown_placement.",
+          ]
+        : []),
     ],
     totalRules: orderedRules.length,
     enabledRules: orderedRules.filter((r) => r.enabled).length,

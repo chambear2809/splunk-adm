@@ -546,6 +546,7 @@ export function buildOpticsSc4snmpSensorSummaryOptions(options: {
   filter?: ProtocolFilter;
   maxRows?: number;
   ciscoEntityMib?: boolean;
+  rankOrder?: "asc" | "desc";
 }): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
   const filters = buildMetricsFilterClauses(options.filter, true);
   return {
@@ -554,9 +555,16 @@ export function buildOpticsSc4snmpSensorSummaryOptions(options: {
     metrics: options.ciscoEntityMib
       ? SC4SNMP_CISCO_SENSOR_METRICS
       : SC4SNMP_OPTICS_SENSOR_METRICS,
-    dimensions: ["host", "entPhysicalName", "ifName", "ifIndex"],
+    dimensions: [
+      "host",
+      "entPhysicalName",
+      "entPhysicalDescr",
+      "ifName",
+      "ifIndex",
+    ],
     ...(filters.length ? { filters } : {}),
     rankBy: "entPhySensorValue",
+    rankOrder: options.rankOrder ?? "asc",
     earliest: options.earliest,
     latest: options.latest,
     maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
@@ -571,6 +579,7 @@ export function buildOpticsSc4snmpSummarySpl(options: {
   filter?: ProtocolFilter;
   maxRows?: number;
   ciscoEntityMib?: boolean;
+  rankOrder?: "asc" | "desc";
 }): string {
   const profile: BaseProtocolProfile = options.profile ?? {
     id: "sc4snmp-optics",
@@ -590,6 +599,7 @@ export function buildOpticsSc4snmpSummarySpl(options: {
       filter: options.filter,
       maxRows: options.maxRows,
       ciscoEntityMib: options.ciscoEntityMib,
+      rankOrder: options.rankOrder,
     }),
   );
 }
@@ -766,15 +776,19 @@ export function buildOpticsMerakiSearch(options: {
   return (
     `search ${predicates.join(" ")} ` +
     `| head ${headLimit} ` +
+    `| eval _rxIdx=mvfind('readings{}.metric', "^(rxPower|rx_power)$"), ` +
+    `_txIdx=mvfind('readings{}.metric', "^(txPower|tx_power|xmitPower)$"), ` +
+    `_tempIdx=mvfind('readings{}.metric', "^(temperature|temp)$"), ` +
+    `_voltIdx=mvfind('readings{}.metric', "^voltage$") ` +
     `| eval device=coalesce(host, name, serial, device), ` +
     `host=coalesce(host, name, serial, device), ` +
     `serial=coalesce(serial, device), ` +
     `ifName=coalesce(ifName, 'port.portId', portId, interface), ` +
     `transceiver=coalesce(transceiver, 'transceiver.partNumber', 'transceiver.vendor', 'transceiver.serial'), ` +
-    `dom_rx_power=coalesce(dom_rx_power, rxPower, 'readings.rxPower'), ` +
-    `dom_tx_power=coalesce(dom_tx_power, txPower, 'readings.txPower'), ` +
-    `dom_temp=coalesce(dom_temp, temperature, 'readings.temperature'), ` +
-    `dom_voltage=coalesce(dom_voltage, voltage, 'readings.voltage'), ` +
+    `dom_rx_power=coalesce(dom_rx_power, rxPower, if(isnum(_rxIdx), mvindex('readings{}.value', _rxIdx), null())), ` +
+    `dom_tx_power=coalesce(dom_tx_power, txPower, if(isnum(_txIdx), mvindex('readings{}.value', _txIdx), null())), ` +
+    `dom_temp=coalesce(dom_temp, temperature, if(isnum(_tempIdx), mvindex('readings{}.value', _tempIdx), null())), ` +
+    `dom_voltage=coalesce(dom_voltage, voltage, if(isnum(_voltIdx), mvindex('readings{}.value', _voltIdx), null())), ` +
     `psu_status=coalesce(psu_status, mvjoin('slots{}.status', ","), status), ` +
     `entPhysicalName=coalesce(entPhysicalName, mvjoin('slots{}.slot', ","), ifName, transceiver), ` +
     `descr=coalesce(descr, mvjoin('slots{}.model', ","), model), ` +
@@ -807,8 +821,11 @@ export function buildOpticsCatalystSearch(options: {
     "optics_hardware",
     OPTICS_HARDWARE_PROJECTED_FIELDS,
   );
+  const issueTextExpr =
+    'lower(coalesce(IssueSpecificName, IssueName, IssueSpecificDescription, IssueSpecificSummary, ""))';
   return (
     `search ${predicates.join(" ")} ` +
+    `| where sourcetype!="cisco:dnac:issue" OR (upper(coalesce(IssueStatus, status, ""))!="RESOLVED" AND upper(coalesce(IssueStatus, status, ""))!="IGNORED") ` +
     `| head ${headLimit} ` +
     `| eval device=coalesce(DeviceName, IpAddress, DeviceIpAddress, host), ` +
     `host=coalesce(host, DeviceName, IpAddress, DeviceIpAddress), ` +
@@ -819,31 +836,60 @@ export function buildOpticsCatalystSearch(options: {
     `severity_id=coalesce(severity_id, IssueSpecificSeverity, IssuePriority, if(Reachability=="Unreachable" OR (isnotnull(OverallHealth) AND OverallHealth>0 AND OverallHealth<4), "2", null())), ` +
     `mnemonics=coalesce(mnemonics, IssueSpecificName, IssueName), ` +
     `descr=coalesce(descr, IssueSpecificDescription, IssueSpecificSummary, if(isnotnull(OverallHealth), "OverallHealth=".tostring(OverallHealth).if(isnotnull(Reachability), " Reachability=".Reachability, ""), Reachability)), ` +
-    `psu_status=coalesce(psu_status, if(match(lower(coalesce(IssueSpecificName, IssueName, IssueSpecificDescription, IssueSpecificSummary, "")), "power|psu|supply"), "fault", null())), ` +
-    `fan_status=coalesce(fan_status, if(match(lower(coalesce(IssueSpecificName, IssueName, IssueSpecificDescription, IssueSpecificSummary, "")), "fan|thermal|overtemp|temperature"), "fault", null())), ` +
-    `transceiver=coalesce(transceiver, if(match(lower(coalesce(IssueSpecificName, IssueName, IssueSpecificDescription, IssueSpecificSummary, "")), "sfp|qsfp|transceiver|optic|dom|rx power|tx power"), coalesce(IssueSpecificEntityValue, "optical"), null())) ` +
+    `psu_status=coalesce(psu_status, if(match(${issueTextExpr}, "\\b(psu|power\\s*supply|power\\s*module|power\\s*shelf|power\\s*rail|redundant\\s*power)\\b") AND NOT match(${issueTextExpr}, "\\bpoe\\b|power\\s+over\\s+ethernet|inline\\s+power|power\\s+budget"), "fault", null())), ` +
+    `fan_status=coalesce(fan_status, if(match(${issueTextExpr}, "fan|thermal|overtemp|temperature"), "fault", null())), ` +
+    `transceiver=coalesce(transceiver, if(match(${issueTextExpr}, "sfp|qsfp|transceiver|optic|dom|rx power|tx power"), coalesce(IssueSpecificEntityValue, "optical"), null())) ` +
     tableClause
   );
 }
 
 /**
  * Builds a `literal()`-quoted `/app/splunk_adm/search?...` link for raw events
- * (or `| mstats` inspection for SC4SNMP metrics).
+ * (or `| mstats` inspection for SC4SNMP metrics) using the same predicates as
+ * the summary search.
  */
+function tryLiteral(
+  value: string | undefined,
+  max: number,
+): string | undefined {
+  if (!value || value === "-") return undefined;
+  try {
+    return literal(value, max);
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildOpticsRawEventsUrl(options: {
   index: string;
   sourceKind: OpticsHardwareConcreteKind;
   sourcetypes: readonly string[];
   device: string;
   subsystem?: string;
+  interfaceName?: string;
+  entPhysicalName?: string;
   earliest: number;
   latest: number;
 }): string {
   const index = literal(options.index, 80);
   const dev = literal(options.device, 128);
+  const iface = tryLiteral(options.interfaceName, 128);
+  const entPhys = tryLiteral(options.entPhysicalName, 128);
   let q: string;
   if (options.sourceKind === "sc4snmp_metrics") {
-    q = `| mstats latest("sc4snmp.ENTITY-SENSOR-MIB.entPhySensorValue") AS entPhySensorValue latest("sc4snmp.CISCO-ENVMON-MIB.ciscoEnvMonSupplyState") AS psu_status avg("sc4snmp.HOST-RESOURCES-MIB.hrProcessorLoad") AS cpu_pct WHERE index=${index} AND host="${dev}" BY host entPhysicalName ifName | head 256`;
+    const metricFilters: string[] = [`index=${index}`, `host="${dev}"`];
+    if (iface) metricFilters.push(`ifName="${iface}"`);
+    if (entPhys && entPhys !== iface) {
+      metricFilters.push(`entPhysicalName="${entPhys}"`);
+    }
+    q =
+      `| mstats latest("sc4snmp.ENTITY-SENSOR-MIB.entPhySensorValue") AS entPhySensorValue ` +
+      `latest("sc4snmp.CISCO-ENTITY-SENSOR-MIB.entSensorValue") AS ciscoEntSensorValue ` +
+      `latest("sc4snmp.CISCO-ENVMON-MIB.ciscoEnvMonSupplyState") AS psu_status ` +
+      `avg("sc4snmp.HOST-RESOURCES-MIB.hrProcessorLoad") AS cpu_pct ` +
+      `latest("sc4snmp.HOST-RESOURCES-MIB.hrStorageUsed") AS hr_storage_used ` +
+      `latest("sc4snmp.HOST-RESOURCES-MIB.hrStorageSize") AS hr_storage_size ` +
+      `WHERE ${metricFilters.join(" AND ")} BY host entPhysicalName entPhysicalDescr ifName ifIndex | head 256`;
   } else {
     const sts = options.sourcetypes.filter(Boolean);
     const stClause = sts.length
@@ -857,7 +903,12 @@ export function buildOpticsRawEventsUrl(options: {
       options.sourceKind === "catalyst_health"
         ? `(DeviceName="${dev}" OR IpAddress="${dev}" OR DeviceIpAddress="${dev}" OR host="${dev}")`
         : `(host="${dev}" OR device="${dev}" OR name="${dev}" OR serial="${dev}")`;
-    q = `search index=${index} ${stClause} ${devClause}`;
+    const ifaceClause = iface
+      ? options.sourceKind === "catalyst_health"
+        ? ` AND (IssueSpecificEntityValue="${iface}" OR ifName="${iface}" OR interface="${iface}")`
+        : ` AND (ifName="${iface}" OR interface="${iface}" OR port.portId="${iface}" OR entPhysicalName="${iface}")`
+      : "";
+    q = `search index=${index} ${stClause} ${devClause}${ifaceClause}`;
   }
   const params = new URLSearchParams({
     q,
@@ -876,6 +927,7 @@ export interface NormalizedOpticsHardwareEvent {
   device: string;
   serial?: string;
   subsystem: string;
+  entPhysicalName?: string;
   interfaceName?: string;
   transceiver?: string;
   /** True when the event represents an optical DOM sensor/transceiver. */
@@ -917,6 +969,7 @@ export interface OpticsHardwareRow {
   device: string;
   serial?: string;
   subsystem: string;
+  entPhysicalName?: string;
   interfaceName?: string;
   transceiver?: string;
   isOpticalSensor: boolean;
@@ -966,6 +1019,7 @@ export interface OpticsHardwareInvestigationResult {
   timelineEvents: ProtocolTimelineEvent[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  trendCapped?: boolean;
   bannerState?:
     "empty" | "partial" | "blocked" | "unavailable" | "stale_config";
   bannerReason?: string;
@@ -1092,7 +1146,7 @@ export function normalizeSc4snmpOpticsRow(
   const storageHint =
     `${asString(row.hrStorageDescr)} ${asString(row.hrStorageType)}`.trim();
   const isRamStorage =
-    !storageHint ||
+    Boolean(storageHint) &&
     /\b(?:ram|memory|hrstorageram)\b|1\.3\.6\.1\.2\.1\.25\.2\.1\.2/i.test(
       storageHint,
     );
@@ -1286,6 +1340,7 @@ export function normalizeSc4snmpOpticsRow(
     timestamp: ts,
     device,
     subsystem,
+    ...(entPhysicalName ? { entPhysicalName } : {}),
     ...(ifName ? { interfaceName: ifName } : {}),
     ...(transceiver ? { transceiver } : {}),
     isOpticalSensor,
@@ -1701,6 +1756,13 @@ export function normalizeCatalystHealthRow(
   thresholds: ResolvedOpticsHardwareThresholds = DEFAULT_OPTICS_HARDWARE_THRESHOLDS,
 ): NormalizedOpticsHardwareEvent | undefined {
   const sourcetype = asString(row.sourcetype) || "cisco:dnac:devicehealth";
+  const issueStatus = asString(row.IssueStatus ?? row.status).toUpperCase();
+  if (
+    sourcetype === "cisco:dnac:issue" &&
+    (issueStatus === "RESOLVED" || issueStatus === "IGNORED")
+  ) {
+    return undefined;
+  }
   const device =
     asString(row.device) ||
     asString(row.DeviceName) ||
@@ -1746,9 +1808,16 @@ export function normalizeCatalystHealthRow(
   const textBlob = `${mnemonics} ${descr}`.toLowerCase();
 
   const psuText = asString(row.psu_status);
+  const isPoeIssue =
+    /\bpoe\b|power\s+over\s+ethernet|inline\s+power|power\s+budget/i.test(
+      textBlob,
+    );
   const psuFault =
     Boolean(psuText && /fault|fail|down|crit/i.test(psuText)) ||
-    /power|psu|supply/.test(textBlob);
+    (!isPoeIssue &&
+      /\b(psu|power\s*supply|power\s*module|power\s*shelf|power\s*rail|redundant\s*power)\b/i.test(
+        textBlob,
+      ));
   const fanText = asString(row.fan_status);
   const fanFault =
     Boolean(fanText && /fault|fail|down|crit/i.test(fanText)) ||
@@ -1961,6 +2030,7 @@ export function buildOpticsHardwareAnalysis(options: {
   latest: number;
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  trendCapped?: boolean;
   unqualifiedOnly?: boolean;
 }): OpticsHardwareInvestigationResult {
   const {
@@ -1971,6 +2041,7 @@ export function buildOpticsHardwareAnalysis(options: {
     latest,
     outcomes,
     capped,
+    trendCapped = false,
     unqualifiedOnly = false,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -2277,6 +2348,9 @@ export function buildOpticsHardwareAnalysis(options: {
       device: bucket.device,
       ...(leadEv.serial ? { serial: leadEv.serial } : {}),
       subsystem: bucket.subsystem,
+      ...(leadEv.entPhysicalName
+        ? { entPhysicalName: leadEv.entPhysicalName }
+        : {}),
       ...(leadEv.interfaceName ? { interfaceName: leadEv.interfaceName } : {}),
       ...(leadEv.transceiver ? { transceiver: leadEv.transceiver } : {}),
       isOpticalSensor,
@@ -2409,12 +2483,18 @@ export function buildOpticsHardwareAnalysis(options: {
     (e) => e.cpuPct,
   );
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+  const trendHintSuffix = trendCapped
+    ? " (sparkline trend truncated at 256 rows)"
+    : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "degraded-optics",
       label: "Degraded optics",
       value: anyOpticalValues
-        ? formatCount(degradedOpticsCount)
+        ? `${capPrefix}${formatCount(degradedOpticsCount)}`
         : "Not covered",
       ...(anyOpticalValues
         ? { unit: degradedOpticsCount === 1 ? "optic" : "optics" }
@@ -2426,13 +2506,15 @@ export function buildOpticsHardwareAnalysis(options: {
           : opticalRows.some((r) => r.hasThresholdCoverage)
             ? "ok"
             : "not_covered",
-      hint: `Optics with Rx ≤ ${thresholds.rxWarnDbm} dBm, Tx ≤ ${thresholds.txWarnDbm} dBm, or Temp ≥ ${thresholds.tempWarnC}°C`,
+      hint: `Optics with Rx ≤ ${thresholds.rxWarnDbm} dBm, Tx ≤ ${thresholds.txWarnDbm} dBm, or Temp ≥ ${thresholds.tempWarnC}°C${capHintSuffix}${opticsSpark.length ? trendHintSuffix : ""}`,
       ...(opticsSpark.length ? { sparkline: opticsSpark } : {}),
     },
     {
       id: "psu-faults",
       label: "PSU faults",
-      value: psuRows.length ? formatCount(psuFaultsCount) : "Not covered",
+      value: psuRows.length
+        ? `${capPrefix}${formatCount(psuFaultsCount)}`
+        : "Not covered",
       ...(psuRows.length
         ? { unit: psuFaultsCount === 1 ? "fault" : "faults" }
         : {}),
@@ -2441,29 +2523,31 @@ export function buildOpticsHardwareAnalysis(options: {
         : psuFaultsCount > 0
           ? "attention"
           : "ok",
-      hint: "Power modules reporting non-normal or disconnected state",
+      hint: `Power modules reporting non-normal or disconnected state${capHintSuffix}${psuSpark.length ? trendHintSuffix : ""}`,
       ...(psuSpark.length ? { sparkline: psuSpark } : {}),
     },
     {
       id: "cpu-hot",
       label: "CPU hot",
-      value: cpuRows.length ? formatCount(cpuHotCount) : "Not covered",
+      value: cpuRows.length
+        ? `${capPrefix}${formatCount(cpuHotCount)}`
+        : "Not covered",
       ...(cpuRows.length ? { unit: cpuHotCount === 1 ? "host" : "hosts" } : {}),
       status: !cpuRows.length
         ? "not_covered"
         : cpuHotCount > 0
           ? "attention"
           : "ok",
-      hint: `Hosts with CPU ≥ ${thresholds.cpuWarnPct}%`,
+      hint: `Hosts with CPU ≥ ${thresholds.cpuWarnPct}%${capHintSuffix}${cpuSpark.length ? trendHintSuffix : ""}`,
       ...(cpuSpark.length ? { sparkline: cpuSpark } : {}),
     },
     {
       id: "not-covered-sensors",
       label: "Not covered sensors",
-      value: formatCount(notCoveredSensorsCount),
+      value: `${capPrefix}${formatCount(notCoveredSensorsCount)}`,
       unit: notCoveredSensorsCount === 1 ? "sensor" : "sensors",
       status: notCoveredSensorsCount > 0 ? "not_covered" : "ok",
-      hint: "Sensors missing scale, precision, or vendor DOM threshold MIBs",
+      hint: `Sensors missing scale, precision, or vendor DOM threshold MIBs${capHintSuffix}`,
     },
   ];
 
@@ -2617,6 +2701,7 @@ export function buildOpticsHardwareAnalysis(options: {
     timelineEvents,
     outcomes,
     capped,
+    ...(trendCapped ? { trendCapped: true } : {}),
     ...(anyPartial
       ? {
           bannerState: "partial" as const,
@@ -2701,6 +2786,7 @@ export async function investigateOpticsHardware(
     }[] = [];
     const trendCollected: NormalizedOpticsHardwareEvent[] = [];
     let capped = false;
+    let trendCapped = false;
     const primaryThresholds = resolveOpticsHardwareThresholds(scoped[0]);
     const allKinds = new Set<OpticsHardwareConcreteKind>();
 
@@ -2776,12 +2862,71 @@ export async function investigateOpticsHardware(
               capped = true;
             }
 
-            const profileEvents: NormalizedOpticsHardwareEvent[] = [];
+            // When sensor summary hit 256-row cap with asc sort (prioritizing
+            // negative Rx dBm / LOS), fetch a bounded desc pass so high-temp
+            // or high-power sensors are also represented.
+            const highFollowUps: Promise<ProtocolRow[]>[] = [];
+            if (sensorRes.capped) {
+              highFollowUps.push(
+                runBoundedMetricsSummary(client, {
+                  ...buildOpticsSc4snmpSensorSummaryOptions({
+                    profile,
+                    earliest: request.earliest,
+                    latest: request.latest,
+                    filter: request.filter,
+                    maxRows: 256,
+                    rankOrder: "desc",
+                  }),
+                  signal,
+                  keySuffix: "sc4snmp_sensor_high",
+                })
+                  .then((r) => r.rows)
+                  .catch(() => []),
+              );
+            }
+            if (ciscoSensorRes.capped) {
+              highFollowUps.push(
+                runBoundedMetricsSummary(client, {
+                  ...buildOpticsSc4snmpSensorSummaryOptions({
+                    profile,
+                    earliest: request.earliest,
+                    latest: request.latest,
+                    filter: request.filter,
+                    maxRows: 256,
+                    ciscoEntityMib: true,
+                    rankOrder: "desc",
+                  }),
+                  signal,
+                  keySuffix: "sc4snmp_cisco_sensor_high",
+                })
+                  .then((r) => r.rows)
+                  .catch(() => []),
+              );
+            }
+            const highRows = (await Promise.all(highFollowUps)).flat();
+
+            const seenSensorKeys = new Set<string>();
+            const dedupedSensorRows: ProtocolRow[] = [];
             for (const row of [
               ...sensorRes.rows,
               ...ciscoSensorRes.rows,
-              ...chassisRes.rows,
+              ...highRows,
             ]) {
+              const sKey = [
+                asString(row.host),
+                asString(row.entPhysicalName),
+                asString(row.entPhysicalDescr),
+                asString(row.ifName),
+                asString(row.ifIndex),
+                asString(row.metric_name),
+              ].join("\0");
+              if (seenSensorKeys.has(sKey)) continue;
+              seenSensorKeys.add(sKey);
+              dedupedSensorRows.push(row);
+            }
+
+            const profileEvents: NormalizedOpticsHardwareEvent[] = [];
+            for (const row of [...dedupedSensorRows, ...chassisRes.rows]) {
               const norm = normalizeSc4snmpOpticsRow(row, thresholds);
               if (norm) {
                 profileEvents.push(norm);
@@ -2812,7 +2957,7 @@ export async function investigateOpticsHardware(
                 ) {
                   outcomes.push(trendRes.outcome);
                 }
-                if (trendRes.capped) capped = true;
+                if (trendRes.capped) trendCapped = true;
                 for (const row of trendRes.rows) {
                   const norm = normalizeSc4snmpOpticsRow(row, thresholds);
                   if (norm) trendCollected.push(norm);
@@ -2935,6 +3080,7 @@ export async function investigateOpticsHardware(
       latest: request.latest,
       outcomes,
       capped,
+      trendCapped,
       unqualifiedOnly,
     });
   };

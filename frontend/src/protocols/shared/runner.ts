@@ -127,6 +127,7 @@ async function isIndexVisible(
 ): Promise<boolean> {
   const cached = indexVisibility.get(index);
   if (cached) return cached;
+  const probeQueued = queuedSearchSignal(signal);
   const probe = optionalJobs
     .run(sourceForLens(lens), `index-visibility:${index}`, client, {
       search: `| eventcount summarize=false index=${literal(index)} | head 1`,
@@ -135,9 +136,13 @@ async function isIndexVisible(
       maxRows: 1,
       allowEmpty: true,
       overflow: "truncate",
-      signal,
+      signal: probeQueued.signal,
+      onLifecycle: probeQueued.onLifecycle,
     })
-    .then((result) => result.rows.length > 0);
+    .then((result) => result.rows.length > 0)
+    .finally(() => {
+      probeQueued.dispose();
+    });
   indexVisibility.set(index, probe);
   try {
     return await probe;
@@ -364,7 +369,7 @@ export async function runBoundedProtocolSearch(
     if (
       rows.length === 0 &&
       client.verifiesIndexVisibility &&
-      !(await isIndexVisible(client, lens, profile.index, queued.signal))
+      !(await isIndexVisible(client, lens, profile.index, signal))
     ) {
       return {
         rows: [],

@@ -12,8 +12,9 @@ Grounded in `research/extracted/cisco-meraki-add-on-for-splunk_350/Splunk_TA_cis
   - RSSI, SNR, retry percentage, and airtime are **not collected** (`Not covered`).
 - **`meraki:airmarshal`**:
   - Grounded keys: `ssid`, `channels{}` (`channels`), `lastSeen`, `type`.
-  - Unverified nested JSON keys (grounded in Meraki Dashboard API v1 `getNetworkWirelessAirMarshal` shape, not yet verified in a live feed): `bssids[].bssid`, `bssids[].contained`, `bssids[].detectedBy[].device`, `bssids[].detectedBy[].rssi`.
-  - Projected onto allowlisted `ssid`, `channel`, `mac` (BSSID operational key, never user identity), `serial`, `rssi`, `rogue`, `status`, `ap`, `ap_name`, `device`.
+  - Unverified nested JSON keys (grounded in Meraki Dashboard API v1 `getNetworkWirelessAirMarshal` shape, not yet verified in a live feed): `bssids[].bssid`, `bssids[].contained`, `bssids[].wiredMacs[]`, `bssids[].detectedBy[].device`, `bssids[].detectedBy[].rssi`.
+  - Projected onto allowlisted `ssid`, `channel`, `mac` (BSSID operational key, never user identity), `serial`, `rogue`, `status`, `ap`, `ap_name`, `device`, `descr` (detector RSSI stays in `descr` / native details only and is never mapped into `rssi` / AP signal health).
+  - Air Marshal lists every foreign SSID observed in RF range; entries are treated as active rogues only when `wiredMacs` is non-empty (wired-LAN sighting) and `contained` is false. Unverified entries without `wiredMacs` surface as advisory (`not_covered`) rather than `attention`.
 - **`meraki:wirelesscontroller*`**:
   - `meraki:wirelesscontrolleravailabilitieschangehistory`: `props.conf` aliases `changes{}.status AS status`; `serial`, `name`, `changes{}.ts`.
   - `meraki:wirelesscontrollerdevicesinterfacesusagehistorybyinterval`: `props.conf` aliases `serial AS dvc` and `intervals{}.overall.usage.{total,recv,send}`; `name`.

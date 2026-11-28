@@ -580,4 +580,94 @@ describe("certBlastRadius", () => {
     expect(searchSpy).not.toHaveBeenCalled();
     expect(res.coverage).toBe("not_covered");
   });
+
+  it("F9 & F10: uses nowEpoch (not request.latest) for daysRemaining, deduplicates before head, and marks capped results partial", async () => {
+    const graph = buildSampleGraph();
+    const tenDaysAgo = REFERENCE_EPOCH - 10 * 86400;
+    const windowLatest = tenDaysAgo + 3600;
+
+    // Search SPL deduplicates repeated handshakes via stats latest(...) before | head
+    const streamSpl = buildCertExpirySearch({
+      source: "stream_tcp",
+      index: "stream_net",
+      earliest: tenDaysAgo,
+      latest: windowLatest,
+      maxRows: 2,
+      schemaQualified: true,
+    });
+    expect(streamSpl).toContain("| stats latest(");
+    expect(streamSpl.indexOf("| stats ")).toBeLessThan(
+      streamSpl.indexOf("| head 3"),
+    );
+
+    const iseSpl = buildCertExpirySearch({
+      source: "cisco_ise",
+      index: "ise_prod",
+      earliest: tenDaysAgo,
+      latest: windowLatest,
+      maxRows: 2,
+      schemaQualified: true,
+    });
+    expect(iseSpl).toContain("| stats latest(");
+    expect(iseSpl.indexOf("| stats ")).toBeLessThan(iseSpl.indexOf("| head 3"));
+
+    // 3 rows returned for maxRows=2 triggers cap -> coverage must be "partial" (never "covered")
+    const client: SearchClient = {
+      search: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            _time: tenDaysAgo,
+            sourcetype: "stream:tcp",
+            dest_ip: "198.51.100.44",
+            dest_port: 443,
+            sni: "checkout.prod.example.com",
+            ssl_cert_days_remaining: 15,
+          },
+          {
+            _time: tenDaysAgo,
+            sourcetype: "stream:tcp",
+            dest_ip: "198.51.100.80",
+            dest_port: 443,
+            sni: "portal.prod.example.com",
+            ssl_cert_days_remaining: 45,
+          },
+          {
+            _time: tenDaysAgo,
+            sourcetype: "stream:tcp",
+            dest_ip: "198.51.100.81",
+            dest_port: 443,
+            sni: "extra.prod.example.com",
+            ssl_cert_days_remaining: 90,
+          },
+        ],
+        warnings: [],
+        errors: [],
+        truncated: false,
+      }),
+    };
+
+    const res = await investigateCertBlastRadius(
+      client,
+      {
+        earliest: tenDaysAgo,
+        latest: windowLatest,
+        nowEpoch: REFERENCE_EPOCH,
+        maxRows: 2,
+        requestedSources: ["stream_tcp"],
+        indexes: { stream_tcp: "stream_net" },
+        schemaQualified: { stream_tcp: true },
+        impactGraph: graph,
+      },
+      new AbortController().signal,
+    );
+
+    expect(res.coverage).toBe("partial");
+    expect(res.items).toHaveLength(2);
+    // 15 days remaining at tenDaysAgo -> aged to 5 days at nowEpoch (NOT 15 against windowLatest)
+    expect(res.items[0].daysRemaining).toBe(5);
+    expect(res.items[0].severity).toBe("critical");
+    // 45 days remaining at tenDaysAgo -> aged to 35 days at nowEpoch
+    expect(res.items[1].daysRemaining).toBe(35);
+    expect(res.caveats.join(" ")).toMatch(/bounded cap/i);
+  });
 });

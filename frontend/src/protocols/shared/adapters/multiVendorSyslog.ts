@@ -6,6 +6,7 @@ import {
   buildSyslogStateSearch,
   classifySyslogDomain,
   normalizeSyslogRow,
+  parseSyslogSeverity,
   type AllowedSyslogSourcetype,
   type NormalizedStateEvent,
   type SyslogOperationalDomain,
@@ -217,11 +218,13 @@ export function buildJuniperJunosSyslogSearch(options: {
     ", ",
   );
   // Matches both RFC5424 structured (`rpd 1234 BGP_... [junos@2636 ...] msg`)
-  // and legacy BSD (`rpd[1234]: RPD_BGP_...: msg`) formats.
+  // and legacy BSD (`rpd[1234]: RPD_BGP_...: msg`) formats, and extracts
+  // numeric syslog severity only when an RFC PRI header (<0..191>) is present.
   return (
     `search index=${idx} sourcetype="juniper:junos:structured"${hostClauseFor(options.device)} ` +
+    `| rex "^<(?<junos_pri>\\d{1,3})>" ` +
     `| rex "(?:^|\\s)(?<junos_daemon>rpd|chassisd|l2ald|mib2d|bfdd)(?:(?:\\[\\d+\\])?:\\s*(?<junos_bsd_tag>[A-Z0-9_]+):\\s*(?<junos_bsd_msg>.+)|\\s+(?:\\d+|-)\\s+(?<junos_5424_tag>[A-Z0-9_]+)\\s+(?:\\[[^\\]]*\\]\\s*)?(?<junos_5424_msg>.+))" ` +
-    `| eval category=lower(coalesce(category, junos_daemon)), mnemonics=coalesce(mnemonics, junos_5424_tag, junos_bsd_tag), syslog_msg=coalesce(syslog_msg, junos_5424_msg, junos_bsd_msg) ` +
+    `| eval category=lower(coalesce(category, junos_daemon)), severity_id=coalesce(if(match(tostring(severity_id), "^[0-7]$"), severity_id, null()), if(isnotnull(junos_pri) AND tonumber(junos_pri)>=0 AND tonumber(junos_pri)<=191, tostring(tonumber(junos_pri) % 8), null())), mnemonics=coalesce(mnemonics, junos_5424_tag, junos_bsd_tag), syslog_msg=coalesce(syslog_msg, junos_5424_msg, junos_bsd_msg) ` +
     `| where isnotnull(mnemonics) AND category IN (${daemonList}) ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id mnemonics syslog_msg interface neighbor_ip vrf`
@@ -241,7 +244,7 @@ export function buildPanSystemSearch(options: {
   return (
     `search index=${idx} sourcetype="pan:system"${hostClauseFor(options.device)} (${subtypeBase}) ` +
     `| where lower(subtype) IN (${subtypes}) ` +
-    `| eval category=upper(subtype), mnemonics=coalesce(eventid, mnemonics), syslog_msg=coalesce(opaque, description, syslog_msg) ` +
+    `| eval category=upper(subtype), severity_id=coalesce(if(match(tostring(severity_id), "^[0-7]$"), severity_id, null()), case(lower(severity)=="critical", "2", lower(severity)=="high", "3", lower(severity)=="medium", "4", lower(severity)=="low", "5", in(lower(severity), "informational", "info"), "6", match(tostring(severity), "^[0-7]$"), tostring(severity), true(), null())), mnemonics=coalesce(eventid, mnemonics), syslog_msg=coalesce(opaque, description, syslog_msg) ` +
     `| where isnotnull(mnemonics) AND NOT match(coalesce(syslog_msg, ""), "(?i)(?:username\\s*[:=]|globalprotect\\s+gateway|auth(?:entication)?\\s+(?:succeeded|failed)\\s+for)") ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id mnemonics syslog_msg interface neighbor_ip vrf`
@@ -268,7 +271,7 @@ export function buildFortigateEventSearch(options: {
   return (
     `search index=${idx} ${stClause}${hostClauseFor(options.device)} ` +
     `| where isnotnull(logid) AND (${logidPred}) ` +
-    `| eval category=upper(coalesce(subtype, "EVENT")), code=logid, mnemonics=coalesce(logdesc, logid), syslog_msg=coalesce(logdesc, msg) ` +
+    `| eval category=upper(coalesce(subtype, "EVENT")), _fgt_sev=coalesce(level, severity), severity_id=coalesce(if(match(tostring(severity_id), "^[0-7]$"), severity_id, null()), case(in(lower(_fgt_sev), "emergency", "emerg"), "0", lower(_fgt_sev)=="alert", "1", in(lower(_fgt_sev), "critical", "crit"), "2", in(lower(_fgt_sev), "error", "err"), "3", in(lower(_fgt_sev), "warning", "warn"), "4", lower(_fgt_sev)=="notice", "5", in(lower(_fgt_sev), "information", "informational", "info"), "6", lower(_fgt_sev)=="debug", "7", match(tostring(_fgt_sev), "^[0-7]$"), tostring(_fgt_sev), true(), null())), code=logid, mnemonics=coalesce(logdesc, logid), syslog_msg=coalesce(logdesc, msg) ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id code mnemonics syslog_msg interface neighbor_ip vrf`
   );
@@ -283,7 +286,7 @@ export function buildF5SyslogSearch(options: {
   const codeList = F5_OPERATIONAL_CODES.map((c) => `"${c}"`).join(", ");
   return (
     `search index=${idx} sourcetype="f5:bigip:syslog"${hostClauseFor(options.device)} ` +
-    `| rex "(?<f5_daemon>mcpd|tmm|sod)(?:\\[\\d+\\])?:\\s*(?<f5_code>[0-9a-fA-F]{8}):(?<f5_sev>[0-7]):\\s*(?<f5_msg>.+)" ` +
+    `| rex "(?<f5_daemon>mcpd|tmm\\d*|sod)(?:\\[\\d+\\])?:\\s*(?<f5_code>[0-9a-fA-F]{8}):(?<f5_sev>[0-7]):\\s*(?<f5_msg>.+)" ` +
     `| eval category=lower(coalesce(category, f5_daemon)), severity_id=coalesce(severity_id, f5_sev), code=lower(coalesce(code, f5_code)), mnemonics=coalesce(mnemonics, f5_code), syslog_msg=coalesce(syslog_msg, f5_msg) ` +
     `| where isnotnull(code) AND code IN (${codeList}) AND NOT match(syslog_msg, "(?i)\\bAUDIT\\b") ` +
     `| head ${options.maxRows + 1} ` +
@@ -387,6 +390,22 @@ export function buildMultiVendorSyslogSearches(options: {
   return out;
 }
 
+const PAN_SEVERITY_MAP: Record<string, number> = {
+  critical: 2,
+  high: 3,
+  medium: 4,
+  low: 5,
+  informational: 6,
+  info: 6,
+};
+
+function parsePanSeverity(value: unknown): number {
+  const parsed = parseSyslogSeverity(value);
+  if (Number.isFinite(parsed)) return parsed;
+  if (typeof value !== "string" || !value.trim()) return NaN;
+  return PAN_SEVERITY_MAP[value.trim().toLowerCase()] ?? NaN;
+}
+
 function classifyVendorDomain(
   category: string,
   mnemonic: string,
@@ -395,23 +414,24 @@ function classifyVendorDomain(
   const base = classifySyslogDomain(category, mnemonic);
   if (base !== "other") return base;
   const hay = `${category} ${mnemonic} ${summary}`.toUpperCase();
-  if (hay.includes("MLAG") || hay.includes("LACP")) return "port_channel";
-  if (hay.includes("BGP")) return "bgp";
-  if (hay.includes("OSPF")) return "ospf";
-  if (hay.includes("BFD")) return "bfd";
-  if (hay.includes("STP") || hay.includes("SPANNING")) return "stp";
+  const tokens = new Set(hay.split(/[^A-Z0-9]+/).filter(Boolean));
+  if (tokens.has("MLAG") || tokens.has("LACP")) return "port_channel";
+  if (tokens.has("BGP")) return "bgp";
+  if (tokens.has("OSPF") || tokens.has("OSPFV3")) return "ospf";
+  if (tokens.has("BFD")) return "bfd";
+  if (tokens.has("STP") || tokens.has("SPANNING")) return "stp";
   if (
-    hay.includes("HA") ||
-    hay.includes("FAILOVER") ||
-    hay.includes("HSRP") ||
-    hay.includes("VRRP")
+    tokens.has("HA") ||
+    tokens.has("FAILOVER") ||
+    tokens.has("HSRP") ||
+    tokens.has("VRRP")
   )
     return "hsrp_vrrp";
   if (
-    hay.includes("LINK") ||
-    hay.includes("TRANSCEIVER") ||
-    hay.includes("PORT") ||
-    hay.includes("POOL")
+    tokens.has("LINK") ||
+    tokens.has("TRANSCEIVER") ||
+    tokens.has("PORT") ||
+    tokens.has("POOL")
   )
     return "link";
   return "other";
@@ -442,9 +462,11 @@ export function normalizeMultiVendorSyslogRow(
     return undefined;
 
   let sourceKind: NormalizedStateEvent["sourceKind"];
+  let parsedSeverity: number;
   if (sourcetype === "arista:eos") {
     if (!ARISTA_CAT_SET.has(category)) return undefined;
     sourceKind = "sc4s_arista_eos";
+    parsedSeverity = parseSyslogSeverity(row.severity_id ?? row.severity);
   } else if (
     sourcetype === "cisco:asa" ||
     sourcetype === "cisco:ftd" ||
@@ -454,9 +476,11 @@ export function normalizeMultiVendorSyslogRow(
       return undefined;
     }
     sourceKind = "sc4s_cisco_asa_ftd";
+    parsedSeverity = parseSyslogSeverity(row.severity_id ?? row.severity);
   } else if (sourcetype === "juniper:junos:structured") {
     if (!JUNIPER_DAEMON_SET.has(category.toLowerCase())) return undefined;
     sourceKind = "sc4s_juniper_junos";
+    parsedSeverity = parseSyslogSeverity(row.severity_id ?? row.severity);
   } else if (sourcetype === "pan:system") {
     if (
       !PAN_SUBTYPE_SET.has(category.toLowerCase()) ||
@@ -465,8 +489,10 @@ export function normalizeMultiVendorSyslogRow(
       return undefined;
     }
     sourceKind = "sc4s_pan_system";
+    parsedSeverity = parsePanSeverity(row.severity_id ?? row.severity);
   } else if (sourcetype === "fortigate_event" || sourcetype === "fgt_event") {
-    const fgtCode = code || (/^\d+$/.test(mnemonic) ? mnemonic : "");
+    const fgtCode =
+      code || asString(row.logid) || (/^\d+$/.test(mnemonic) ? mnemonic : "");
     if (
       !fgtCode ||
       !FORTIGATE_OPERATIONAL_LOGID_PREFIXES.some((p) => fgtCode.startsWith(p))
@@ -474,18 +500,25 @@ export function normalizeMultiVendorSyslogRow(
       return undefined;
     }
     sourceKind = "sc4s_fortigate_event";
+    parsedSeverity = parseSyslogSeverity(
+      row.severity_id ?? row.level ?? row.severity,
+    );
   } else if (sourcetype === "f5:bigip:syslog") {
     const f5Code = (code || mnemonic).toLowerCase();
     if (!F5_CODE_SET.has(f5Code) || /\bAUDIT\b/i.test(summary)) {
       return undefined;
     }
     sourceKind = "sc4s_f5_syslog";
+    parsedSeverity = parseSyslogSeverity(row.severity_id ?? row.severity);
   } else {
     return undefined;
   }
 
-  let severity = Number(row.severity_id ?? row.severity ?? NaN);
-  if (!Number.isFinite(severity) || severity < 0 || severity > 7) severity = 5;
+  const severityKnown =
+    Number.isFinite(parsedSeverity) &&
+    parsedSeverity >= 0 &&
+    parsedSeverity <= 7;
+  const severity = severityKnown ? parsedSeverity : 5;
   const iface = asString(row.interface) || undefined;
   const neighborIp = asString(row.neighbor_ip) || undefined;
   const vrf = asString(row.vrf) || undefined;
@@ -498,9 +531,14 @@ export function normalizeMultiVendorSyslogRow(
     domain: classifyVendorDomain(category, mnemonic, summary),
     category: category || sourcetype.toUpperCase(),
     severity,
+    severityKnown,
     mnemonic,
     mnemonicQualified: false,
-    summary: summary.slice(0, 240) || `${category}-${severity}-${mnemonic}`,
+    summary:
+      summary.slice(0, 240) ||
+      (severityKnown
+        ? `${category}-${severity}-${mnemonic}`
+        : `${category}-${mnemonic}`),
     ...(iface ? { interface: iface } : {}),
     ...(neighborIp ? { neighborIp } : {}),
     ...(vrf ? { vrf } : {}),

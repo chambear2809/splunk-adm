@@ -45,7 +45,7 @@ If SC4S is not deployed in a lab, configure a syslog input on a dedicated Heavy 
 
 1. **Nexus Dashboard Endpoints (`cisco:dc:nd:endpoints`):** Enable the DC Networking TA `endpoints` modular input pointing at Nexus Dashboard; verify `endpointId`, `mac`, `ip`, `nodeName`, `displayInterface`, `modType`, and `anomalyScore` are extracted.
 2. **ACI Endpoint History (`cisco:dc:aci:stats`, `cisco:dc:aci:class`):** Enable `fvCEp` collection; Atlas filters `component="fvCEp"` before `| head` so inventory classes (`topSystem`, `compVm`) do not crowd out endpoint rows.
-3. **Nexus 9K DME (`cisco:dc:nexus9k:dme`):** Enable `epmMacEp` / `l2MacAddressEntry` DME polling; Atlas filters `(component="epmMacEp" OR component="l2MacAddressEntry" OR dn="sys/eps/*" OR dn="sys/bd/*")` before `| head`.
+3. **Nexus 9K DME (`cisco:dc:nexus9k:dme`):** Enable `epmMacEp` / `l2MacAddressEntry` DME polling; Atlas uses bounded DME snapshot windowing (`earliest`/`latest` or `_index_earliest`/`_index_latest` with `dmeLookbackDays` dispatch bounds so stable endpoints with older `modTs` remain visible), filters `(component="epmMacEp" OR component="l2MacAddressEntry" OR dn="sys/eps/*" OR dn="sys/bd/*")` and `Row_info.*` endpoints, and dedups per host/component/DN before `| head`.
 
 ## 5. Profile Configuration (`adm_protocol_profiles`)
 

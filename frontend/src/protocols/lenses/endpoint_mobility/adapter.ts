@@ -35,6 +35,9 @@ import {
 } from "../../shared/metricsRunner";
 import {
   ProtocolConfigurationChangedError,
+  buildDmeDispatchBounds,
+  buildDmeSnapshotWindowPredicate,
+  dmePreDedupLimit,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
@@ -478,17 +481,38 @@ export function buildMobilityAciSearch(options: {
 export function buildMobilityDmeSearch(options: {
   index: string;
   filter?: ProtocolFilter;
+  earliest?: number;
+  latest?: number;
   maxRows: number;
 }): string {
   const index = literal(options.index, 80);
+  const windowPred = buildDmeSnapshotWindowPredicate(
+    options.earliest,
+    options.latest,
+  );
   const predicates: string[] = [
     `index=${index}`,
     'sourcetype="cisco:dc:nexus9k:dme"',
+    ...(windowPred ? [windowPred] : []),
     '(component="epmMacEp" OR component="l2MacAddressEntry" OR dn="sys/eps/*" OR dn="sys/bd/*")',
     ...buildFlowEndpointPredicates({
       filter: options.filter,
-      srcFields: ["mac", "ip", "addr"],
-      dstFields: ["mac", "ip", "addr"],
+      srcFields: [
+        "mac",
+        "ip",
+        "addr",
+        "Row_info.mac",
+        "Row_info.ip",
+        "Row_info.addr",
+      ],
+      dstFields: [
+        "mac",
+        "ip",
+        "addr",
+        "Row_info.mac",
+        "Row_info.ip",
+        "Row_info.addr",
+      ],
       endpointVariants: expandEndpointMacVariants,
     }),
   ];
@@ -503,6 +527,7 @@ export function buildMobilityDmeSearch(options: {
     predicates.push(`(vni="${vni}" OR encap="vxlan-${vni}" OR encap="${vni}")`);
   }
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const preDedupLimit = dmePreDedupLimit(options.maxRows);
   const evalClause =
     `| eval dn=coalesce(dn, 'Row_info.dn'), ` +
     `mac=coalesce(mac, 'Row_info.addr', 'Row_info.mac'), ` +
@@ -513,11 +538,17 @@ export function buildMobilityDmeSearch(options: {
     `vni=coalesce(vni, 'Row_info.vni'), ` +
     `move_count=coalesce(move_count, 'Row_info.moveCount'), ` +
     `descr=coalesce(descr, 'Row_info.descr', component) `;
-  const tableClause = buildAllowedFieldsClause(
-    "endpoint_mobility",
-    DME_MOBILITY_PROJECTED_FIELDS,
-  );
-  return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
+  const dedupClause =
+    `| head ${preDedupLimit} | eventstats count AS _pre_dedup_count ` +
+    `| eval _dk_host=coalesce(switch, leaf, device, host, "none"), ` +
+    `_dk_comp=coalesce(component, sourcetype, "none"), ` +
+    `_dk_dn=coalesce(dn, 'Row_info.dn', 'Row_info.addr', mac, addr, ip, "none") ` +
+    `| dedup _dk_host _dk_comp _dk_dn`;
+  const tableClause = buildAllowedFieldsClause("endpoint_mobility", [
+    ...DME_MOBILITY_PROJECTED_FIELDS,
+    "_pre_dedup_count",
+  ]);
+  return `search ${predicates.join(" ")} ${dedupClause} | head ${headLimit} ${evalClause}${tableClause}`;
 }
 
 const MAC_COLON_RE = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
@@ -3371,9 +3402,17 @@ export async function investigateEndpointMobility(
 
       if (runDme) {
         signal.throwIfAborted();
+        const dispatchBounds = buildDmeDispatchBounds(
+          profile,
+          request.earliest,
+          request.latest,
+        );
+        const preDedupLimit = dmePreDedupLimit(256);
         const spl = buildMobilityDmeSearch({
           index: profile.index,
           filter: request.filter,
+          earliest: request.earliest,
+          latest: request.latest,
           maxRows: 256,
         });
         const res = await runBoundedProtocolSearch(client, {
@@ -3382,6 +3421,8 @@ export async function investigateEndpointMobility(
           spl,
           earliest: request.earliest,
           latest: request.latest,
+          preDedupLimit,
+          ...dispatchBounds,
           signal,
           keySuffix: "dme",
         });

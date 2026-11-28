@@ -42,10 +42,11 @@ Intersight `adapterHostEthInterface`, `etherPhysicalPort`, `etherPortChannel`, a
 
 ## Interpreting Inventory Pinning and Single-Fabric Flags
 
-When ESXi `vmnic` MACs match unambiguous Intersight `adapterHostEthInterface` records and active `etherPhysicalPort` / `etherPortChannel` objects:
+`attachIntersightFiHops()` evaluates **all** `vmnic`s present for the ESXi host in `vmware:inv:hostsystem` inventory (not only the single uplink observed on the virtual switch hop):
 
 - **Dual-fabric (`A` + `B`):** The FI hop keeps its existing `evidence` class (e.g., `evidence: "inferred"`) — inventory pinning never upgrades a hop to packet-`observed` — and attaches `intersight` with `coverage: "covered"`, `redundancy: "dual_fabric"`, and no single-fabric flag.
-- **Single-fabric (`A` only or `B` only, or peer fabric port/port-channel `down`):** The hop keeps its existing `evidence` class (`inferred`) and attaches `intersight` with `redundancy: "single_fabric"` and a `singleFabricFlag` (`blastRadiusSeverity: "outage"`, `risk: "outage_risk"`, `degraded: true`) indicating that an FI failure on the active fabric removes all verified server uplinks for that host.
+- **Single-fabric (`A` only or `B` only, with all host `vmnic`s resolved):** Emitted **only** when every host `vmnic` resolves to its Intersight `adapterHostEthInterface` and active/explicitly-`down` fabric port/port-channel and all active uplinks pin to one fabric side. The hop keeps its existing `evidence` class (`inferred`) and attaches `intersight` with `redundancy: "single_fabric"` and a `singleFabricFlag` (`blastRadiusSeverity: "outage"`, `risk: "outage_risk"`, `degraded: true`) indicating that an FI failure on the active fabric removes all verified server uplinks for that host.
+- **Partial (`coverage: "partial"` / `redundancy: "partial"`):** When any host `vmnic` lacks a matching Intersight `adapterHostEthInterface` or `etherPhysicalPort`/`etherPortChannel` record, Atlas does **not** infer a single-fabric outage risk from missing evidence; it marks the hop `partial` and omits `singleFabricFlag`.
 
 ### Honest Evidence Boundaries
 

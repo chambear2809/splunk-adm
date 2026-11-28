@@ -1,6 +1,17 @@
-import { EVIDENCE_LIMITS, literal, normalizeIp } from "../../data/evidence";
+import {
+  EVIDENCE_LIMITS,
+  literal,
+  normalizeIp,
+  scopedAddressPredicate,
+} from "../../data/evidence";
 import { FORBIDDEN_SENSITIVE_FIELDS } from "../../protocols/shared/fields";
 import type { ObserverSourceFamily } from "./types";
+
+export interface DiagnosticBoundedSearch {
+  search: string;
+  earliest: number;
+  latest: number;
+}
 
 const MAX_BOUNDED_ROWS = EVIDENCE_LIMITS.input;
 const DEFAULT_MAX_ROWS = 256;
@@ -211,7 +222,10 @@ function clampHeadLimit(maxRows?: number): number {
   return requested + 1;
 }
 
-function timeBounds(earliest: number, latest: number): string {
+function timeWindowRange(
+  earliest: number,
+  latest: number,
+): { earliest: number; latest: number } {
   if (
     !Number.isFinite(earliest) ||
     !Number.isFinite(latest) ||
@@ -221,7 +235,31 @@ function timeBounds(earliest: number, latest: number): string {
   ) {
     throw new Error("Search time bounds require 0 <= earliest < latest.");
   }
-  return `earliest=${Math.floor(earliest)} latest=${Math.ceil(latest)}`;
+  return {
+    earliest: Math.floor(earliest),
+    latest: Math.ceil(latest),
+  };
+}
+
+function timeBounds(earliest: number, latest: number): string {
+  const window = timeWindowRange(earliest, latest);
+  return `earliest=${window.earliest} latest=${window.latest}`;
+}
+
+type DiagnosticAddressField =
+  "src_ip" | "dest_ip" | "InitiatorIP" | "ResponderIP" | "srcip" | "dstip";
+
+function diagnosticAddressPredicate(
+  field: DiagnosticAddressField,
+  ip: string,
+): string {
+  if (field === "src_ip") {
+    return scopedAddressPredicate("src_ip", [ip]);
+  }
+  const normalized = normalizeIp(ip);
+  return normalized.includes(":")
+    ? `cidrmatch("${normalized}/128",${field})`
+    : `(cidrmatch("${normalized}/32",${field}) OR cidrmatch("::ffff:${normalized}/128",${field}))`;
 }
 
 function isDisallowedFieldToken(token: string): boolean {
@@ -337,26 +375,39 @@ export function buildVmwareVdsMtuSearch(options: {
   return spl;
 }
 
-export function buildSc4snmpMtuSearch(options: {
+export function buildSc4snmpMtuSearchJob(options: {
   index: string;
   mode?: "event" | "mstats";
+  scope?: string;
   exporterIp?: string;
   ifIndex?: string;
   earliest: number;
   latest: number;
   maxRows?: number;
-}): string {
+}): DiagnosticBoundedSearch {
   const index = validateCheckedIndex(options.index);
   const mode = options.mode ?? "mstats";
   const headLimit = clampHeadLimit(options.maxRows);
-  const bounds = timeBounds(options.earliest, options.latest);
+  const window = timeWindowRange(options.earliest, options.latest);
+  const bounds = `earliest=${window.earliest} latest=${window.latest}`;
 
   if (options.ifIndex !== undefined && !IF_INDEX_RE.test(options.ifIndex)) {
     throw new Error("ifIndex must be a positive integer string.");
   }
 
+  const scope =
+    options.scope !== undefined ? literal(options.scope, 253) : undefined;
+  if (scope !== undefined && /^(unmapped|unknown|reserved)(:|$)/i.test(scope)) {
+    throw new Error(`Invalid SC4SNMP MTU scope "${scope}".`);
+  }
+
   if (mode === "mstats") {
+    // Dispatch search job with earliest/latest; Splunk mstats rejects WHERE time modifiers
+    // and bare earliest=/latest= args before WHERE in strict metric pipelines.
     const whereTerms = [`index="${index}"`];
+    if (scope !== undefined) {
+      whereTerms.push(`"atlas.scope"="${scope}"`);
+    }
     if (options.exporterIp) {
       whereTerms.push(`host="${normalizeIp(options.exporterIp)}:161"`);
     }
@@ -364,11 +415,17 @@ export function buildSc4snmpMtuSearch(options: {
       whereTerms.push(`ifIndex="${options.ifIndex}"`);
     }
     const spl =
-      `| mstats fillnull_value="-" ${bounds} latest("sc4snmp.IF-MIB.ifMtu") AS ifMtu ` +
-      `WHERE ${whereTerms.join(" AND ")} BY host ifName ifIndex ` +
+      `| mstats fillnull_value="-" latest("sc4snmp.IF-MIB.ifMtu") AS ifMtu latest_time("sc4snmp.IF-MIB.ifMtu") AS _time ` +
+      `WHERE ${whereTerms.join(" AND ")} BY "atlas.scope" sourcetype host ifName ifIndex ` +
+      `| eval metric_name="sc4snmp.IF-MIB.ifMtu" ` +
+      `| sort 0 - _time ` +
       `| head ${headLimit}`;
     assertDiagnosticSplSafety(spl, { allowMstats: true });
-    return spl;
+    return {
+      search: spl,
+      earliest: window.earliest,
+      latest: window.latest,
+    };
   }
 
   const predicates: string[] = [
@@ -377,6 +434,9 @@ export function buildSc4snmpMtuSearch(options: {
     `sourcetype="sc4snmp:event"`,
     `"IF-MIB.ifMtu"`,
   ];
+  if (scope !== undefined) {
+    predicates.push(`"atlas.scope"="${scope}"`);
+  }
   if (options.exporterIp) {
     predicates.push(`host="${normalizeIp(options.exporterIp)}:161"`);
   }
@@ -391,7 +451,55 @@ export function buildSc4snmpMtuSearch(options: {
     `| eval ifMtu=coalesce(ifMtu, _snmp_ifmtu) ` +
     `| table ${SC4SNMP_EVENT_MTU_FIELDS.join(" ")}`;
   assertDiagnosticSplSafety(spl);
-  return spl;
+  return {
+    search: spl,
+    earliest: window.earliest,
+    latest: window.latest,
+  };
+}
+
+export function buildSc4snmpMtuSearch(options: {
+  index: string;
+  mode?: "event" | "mstats";
+  scope?: string;
+  exporterIp?: string;
+  ifIndex?: string;
+  earliest: number;
+  latest: number;
+  maxRows?: number;
+}): string {
+  return buildSc4snmpMtuSearchJob(options).search;
+}
+
+export function buildGnmiMtuSearchJob(options: {
+  index: string;
+  scope: string;
+  earliest: number;
+  latest: number;
+  maxRows?: number;
+}): DiagnosticBoundedSearch {
+  const index = validateCheckedIndex(options.index);
+  const scope = literal(options.scope, 253);
+  if (/^(unmapped|unknown|reserved)(:|$)/i.test(scope)) {
+    throw new Error(`Invalid gNMI MTU scope "${scope}".`);
+  }
+  const headLimit = clampHeadLimit(options.maxRows);
+  const window = timeWindowRange(options.earliest, options.latest);
+  // Bounds are returned for search job dispatch (matching gnmi/search.ts) rather than
+  // embedded inside | mstats, where WHERE time modifiers fail in Splunk.
+  const spl =
+    `| mstats fillnull_value="-" latest("openconfig.interfaces.interface.state.mtu") AS mtu latest_time("openconfig.interfaces.interface.state.mtu") AS _time ` +
+    `WHERE index="${index}" AND sourcetype IN ("otel:gnmi","otel:gnmireverse") AND "atlas.scope"="${scope}" ` +
+    `BY "atlas.scope" sourcetype "gnmi.target" "server.address" "atlas.interface" "atlas.ifindex" ` +
+    `| eval metric_name="openconfig.interfaces.interface.state.mtu" ` +
+    `| sort 0 - _time ` +
+    `| head ${headLimit}`;
+  assertDiagnosticSplSafety(spl, { allowMstats: true });
+  return {
+    search: spl,
+    earliest: window.earliest,
+    latest: window.latest,
+  };
 }
 
 export function buildGnmiMtuSearch(options: {
@@ -401,20 +509,7 @@ export function buildGnmiMtuSearch(options: {
   latest: number;
   maxRows?: number;
 }): string {
-  const index = validateCheckedIndex(options.index);
-  const scope = literal(options.scope, 253);
-  if (/^(unmapped|unknown|reserved)(:|$)/i.test(scope)) {
-    throw new Error(`Invalid gNMI MTU scope "${scope}".`);
-  }
-  const headLimit = clampHeadLimit(options.maxRows);
-  const bounds = timeBounds(options.earliest, options.latest);
-  const spl =
-    `| mstats fillnull_value="-" ${bounds} latest("openconfig.interfaces.interface.state.mtu") AS mtu ` +
-    `WHERE index="${index}" AND sourcetype IN ("otel:gnmi","otel:gnmireverse") AND "atlas.scope"="${scope}" ` +
-    `BY "gnmi.target" "server.address" "atlas.interface" "atlas.ifindex" ` +
-    `| head ${headLimit}`;
-  assertDiagnosticSplSafety(spl, { allowMstats: true });
-  return spl;
+  return buildGnmiMtuSearchJob(options).search;
 }
 
 export function buildIcmpPtbSearch(options: {
@@ -434,21 +529,21 @@ export function buildIcmpPtbSearch(options: {
     `sourcetype="stream:icmp"`,
     `((type=3 code=4) OR type=2 OR (icmp_type=3 icmp_code=4) OR icmp_type=2)`,
   ];
-  if (options.srcIp && options.dstIp) {
-    const src = normalizeIp(options.srcIp);
-    const dst = normalizeIp(options.dstIp);
-    predicates.push(
-      `(dest_ip="${src}" OR dest_ip="${dst}" OR src_ip="${src}" OR src_ip="${dst}")`,
+  const whereClauses: string[] = [];
+  if (options.srcIp) {
+    whereClauses.push(
+      `(${diagnosticAddressPredicate("dest_ip", options.srcIp)} AND NOT ${diagnosticAddressPredicate("src_ip", options.srcIp)})`,
     );
-  } else if (options.srcIp) {
-    const src = normalizeIp(options.srcIp);
-    predicates.push(`(dest_ip="${src}" OR src_ip="${src}")`);
   } else if (options.dstIp) {
-    const dst = normalizeIp(options.dstIp);
-    predicates.push(`(dest_ip="${dst}" OR src_ip="${dst}")`);
+    whereClauses.push(
+      `(${diagnosticAddressPredicate("dest_ip", options.dstIp)} OR ${diagnosticAddressPredicate("src_ip", options.dstIp)})`,
+    );
   }
+  const wherePipe =
+    whereClauses.length > 0 ? `| where ${whereClauses.join(" AND ")} ` : "";
   const spl =
     `search ${predicates.join(" ")} ` +
+    wherePipe +
     `| head ${headLimit} ` +
     `| table ${ICMP_PTB_FIELDS.join(" ")}`;
   assertDiagnosticSplSafety(spl);
@@ -464,18 +559,18 @@ export function buildTcpStallSearch(options: {
   maxRows?: number;
 }): string {
   const index = validateCheckedIndex(options.index);
-  const src = normalizeIp(options.srcIp);
-  const dst = normalizeIp(options.dstIp);
   const headLimit = clampHeadLimit(options.maxRows);
   const bounds = timeBounds(options.earliest, options.latest);
   const predicates: string[] = [
     `index="${index}"`,
     bounds,
     `sourcetype="stream:tcp"`,
-    `((src_ip="${src}" dest_ip="${dst}") OR (src_ip="${dst}" dest_ip="${src}"))`,
   ];
+  const forwardMatch = `(${diagnosticAddressPredicate("src_ip", options.srcIp)} AND ${diagnosticAddressPredicate("dest_ip", options.dstIp)})`;
+  const reverseMatch = `(${diagnosticAddressPredicate("src_ip", options.dstIp)} AND ${diagnosticAddressPredicate("dest_ip", options.srcIp)})`;
   const spl =
     `search ${predicates.join(" ")} ` +
+    `| where (${forwardMatch} OR ${reverseMatch}) ` +
     `| head ${headLimit} ` +
     `| table ${TCP_STALL_FIELDS.join(" ")}`;
   assertDiagnosticSplSafety(spl);
@@ -492,40 +587,49 @@ export function buildObserverDirectionSearch(options: {
   maxRows?: number;
 }): string {
   const index = validateCheckedIndex(options.index);
-  const src = normalizeIp(options.srcIp);
-  const dst = normalizeIp(options.dstIp);
   const headLimit = clampHeadLimit(options.maxRows);
   const bounds = timeBounds(options.earliest, options.latest);
 
   let stClause: string;
-  let pairClause: string;
+  let pairWhereClause: string;
   switch (options.sourceFamily) {
     case "stream_netflow":
-      stClause = `sourcetype="stream:netflow"`;
-      pairClause = `((src_ip="${src}" dest_ip="${dst}") OR (src_ip="${dst}" dest_ip="${src}"))`;
-      break;
     case "stream_sflow":
-      stClause = `sourcetype="stream:sflow"`;
-      pairClause = `((src_ip="${src}" dest_ip="${dst}") OR (src_ip="${dst}" dest_ip="${src}"))`;
+    case "pan_traffic": {
+      stClause =
+        options.sourceFamily === "stream_netflow"
+          ? `sourcetype="stream:netflow"`
+          : options.sourceFamily === "stream_sflow"
+            ? `sourcetype="stream:sflow"`
+            : `sourcetype="pan:traffic"`;
+      const fwd = `(${diagnosticAddressPredicate("src_ip", options.srcIp)} AND ${diagnosticAddressPredicate("dest_ip", options.dstIp)})`;
+      const rev = `(${diagnosticAddressPredicate("src_ip", options.dstIp)} AND ${diagnosticAddressPredicate("dest_ip", options.srcIp)})`;
+      pairWhereClause = `(${fwd} OR ${rev})`;
       break;
-    case "cisco_estreamer":
+    }
+    case "cisco_estreamer": {
       stClause = `sourcetype="cisco:sfw:estreamer"`;
-      pairClause = `((InitiatorIP="${src}" ResponderIP="${dst}") OR (InitiatorIP="${dst}" ResponderIP="${src}"))`;
+      const fwd = `(${diagnosticAddressPredicate("InitiatorIP", options.srcIp)} AND ${diagnosticAddressPredicate("ResponderIP", options.dstIp)})`;
+      const rev = `(${diagnosticAddressPredicate("InitiatorIP", options.dstIp)} AND ${diagnosticAddressPredicate("ResponderIP", options.srcIp)})`;
+      pairWhereClause = `(${fwd} OR ${rev})`;
       break;
-    case "pan_traffic":
-      stClause = `sourcetype="pan:traffic"`;
-      pairClause = `((src_ip="${src}" dest_ip="${dst}") OR (src_ip="${dst}" dest_ip="${src}"))`;
-      break;
-    case "fortigate_traffic":
+    }
+    case "fortigate_traffic": {
       stClause = `sourcetype IN ("fgt_traffic","fortigate_traffic")`;
-      pairClause = `(((srcip="${src}" OR src_ip="${src}") (dstip="${dst}" OR dest_ip="${dst}")) OR ((srcip="${dst}" OR src_ip="${dst}") (dstip="${src}" OR dest_ip="${src}")))`;
+      const srcA = `(${diagnosticAddressPredicate("srcip", options.srcIp)} OR ${diagnosticAddressPredicate("src_ip", options.srcIp)})`;
+      const dstB = `(${diagnosticAddressPredicate("dstip", options.dstIp)} OR ${diagnosticAddressPredicate("dest_ip", options.dstIp)})`;
+      const srcB = `(${diagnosticAddressPredicate("srcip", options.dstIp)} OR ${diagnosticAddressPredicate("src_ip", options.dstIp)})`;
+      const dstA = `(${diagnosticAddressPredicate("dstip", options.srcIp)} OR ${diagnosticAddressPredicate("dest_ip", options.srcIp)})`;
+      pairWhereClause = `((${srcA} AND ${dstB}) OR (${srcB} AND ${dstA}))`;
       break;
+    }
   }
 
-  const predicates = [`index="${index}"`, bounds, stClause, pairClause];
+  const predicates = [`index="${index}"`, bounds, stClause];
   const fields = OBSERVER_FAMILY_FIELDS[options.sourceFamily];
   const spl =
     `search ${predicates.join(" ")} ` +
+    `| where ${pairWhereClause} ` +
     `| head ${headLimit} ` +
     `| table ${fields.join(" ")}`;
   assertDiagnosticSplSafety(spl);

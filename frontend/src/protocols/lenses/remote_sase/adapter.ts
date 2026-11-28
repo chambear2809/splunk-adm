@@ -248,12 +248,6 @@ export function resolveRemoteSaseThresholds(
       1,
       60_000,
     ),
-    lossWarnPct: parseIntThreshold(
-      extra?.lossWarnPct,
-      DEFAULT_REMOTE_SASE_THRESHOLDS.lossWarnPct,
-      1,
-      100,
-    ),
   };
 }
 
@@ -280,15 +274,65 @@ export function makeRemoteSaseRowId(
   return `${base.slice(0, 128 - suffix.length)}${suffix}`;
 }
 
+interface RemoteSaseFilterSpec {
+  gatewayFields: readonly string[];
+  tunnelFields: readonly string[];
+  srcFields: readonly string[];
+  dstFields: readonly string[];
+  portFields?: readonly string[];
+}
+
+const FILTER_SPEC_BY_KIND: Record<
+  RemoteSaseConcreteKind,
+  RemoteSaseFilterSpec
+> = {
+  umbrella: {
+    gatewayFields: ["gateway", "datacenter", "colo", "device", "host"],
+    tunnelFields: ["tunnel", "tunnel_id", "vpn"],
+    srcFields: ["src_ip", "private_ip", "public_ip"],
+    dstFields: ["dest_ip", "gateway"],
+    portFields: ["src_port", "dest_port"],
+  },
+  zscaler: {
+    gatewayFields: [
+      "gateway",
+      "datacenter",
+      "tunnel_gateway",
+      "connector",
+      "device",
+      "host",
+    ],
+    tunnelFields: ["tunnel", "tunneltype", "vpn"],
+    srcFields: ["src_ip", "private_ip", "public_ip", "ClientIP"],
+    dstFields: ["dest_ip", "serverip", "gateway"],
+    portFields: ["src_port", "dest_port"],
+  },
+  asa_vpn: {
+    gatewayFields: ["gateway", "dvc", "device", "host"],
+    tunnelFields: ["tunnel", "tunnel_group", "Group", "vpn"],
+    srcFields: ["src_ip", "private_ip", "public_ip", "assigned_ipv4"],
+    dstFields: ["dest_ip", "gateway"],
+    portFields: ["src_port", "dest_port"],
+  },
+  globalprotect: {
+    gatewayFields: ["gateway", "portal", "dvc", "device", "host"],
+    tunnelFields: ["tunnel", "tunnel_type", "vpn"],
+    srcFields: ["src_ip", "private_ip", "public_ip", "virtual_ip"],
+    dstFields: ["dest_ip", "gateway"],
+    portFields: ["src_port", "dest_port"],
+  },
+  nvm: {
+    gatewayFields: ["gateway", "dh", "dest_hostname", "device", "host"],
+    tunnelFields: ["tunnel", "iid", "src_interface", "ds", "flow_dns_suffix"],
+    srcFields: ["src_ip", "sa", "sa6"],
+    dstFields: ["dest_ip", "da", "da6", "dh"],
+    portFields: ["src_port", "dest_port", "sp", "dp"],
+  },
+};
+
 function buildFilterPredicates(
   filter: ProtocolFilter | undefined,
-  options: {
-    gatewayFields: readonly string[];
-    tunnelFields: readonly string[];
-    srcFields: readonly string[];
-    dstFields: readonly string[];
-    portFields?: readonly string[];
-  },
+  options: RemoteSaseFilterSpec,
 ): string[] {
   const out: string[] = [];
   if (filter?.device && options.gatewayFields.length) {
@@ -335,13 +379,7 @@ export function buildRemoteSaseUmbrellaSearch(options: {
   const predicates = [
     `index=${index}`,
     sourcetypeOrClause(UMBRELLA_SOURCETYPES),
-    ...buildFilterPredicates(options.filter, {
-      gatewayFields: ["gateway", "datacenter", "colo", "device", "host"],
-      tunnelFields: ["tunnel", "tunnel_id", "vpn"],
-      srcFields: ["src_ip", "private_ip", "public_ip"],
-      dstFields: ["dest_ip", "gateway"],
-      portFields: ["src_port", "dest_port"],
-    }),
+    ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.umbrella),
   ];
   const tableClause = buildAllowedFieldsClause(
     "remote_sase",
@@ -376,20 +414,7 @@ export function buildRemoteSaseZscalerSearch(options: {
   const predicates = [
     `index=${index}`,
     sourcetypeOrClause(ZSCALER_SOURCETYPES),
-    ...buildFilterPredicates(options.filter, {
-      gatewayFields: [
-        "gateway",
-        "datacenter",
-        "tunnel_gateway",
-        "connector",
-        "device",
-        "host",
-      ],
-      tunnelFields: ["tunnel", "tunneltype", "vpn"],
-      srcFields: ["src_ip", "private_ip", "public_ip", "ClientIP"],
-      dstFields: ["dest_ip", "serverip", "gateway"],
-      portFields: ["src_port", "dest_port"],
-    }),
+    ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.zscaler),
   ];
   const tableClause = buildAllowedFieldsClause(
     "remote_sase",
@@ -418,6 +443,12 @@ export function buildRemoteSaseZscalerSearch(options: {
  * Uses documented session/tunnel state message IDs only (never `IN ("LOGIN")`) and
  * never copies usernames or raw `syslog_msg` into Overview results.
  */
+const ASA_VPN_ID_LIST = ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(", ");
+/** Shared by the summary, drawer expansion and raw link so identity fields never come from non-VPN ASA events. */
+const ASA_VPN_SOURCE_PREDICATE =
+  `sourcetype="cisco:asa" (mnemonics IN (${ASA_VPN_ID_LIST}) OR message_id IN (${ASA_VPN_ID_LIST}) OR ` +
+  `(${ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(" OR ")}))`;
+
 export function buildRemoteSaseAsaVpnSearch(options: {
   index: string;
   filter?: ProtocolFilter;
@@ -425,19 +456,10 @@ export function buildRemoteSaseAsaVpnSearch(options: {
 }): string {
   const index = literal(options.index, 80);
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
-  const idList = ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(", ");
-  const idSearchTerms = ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(" OR ");
   const predicates = [
     `index=${index}`,
-    `sourcetype="cisco:asa"`,
-    `(mnemonics IN (${idList}) OR message_id IN (${idList}) OR (${idSearchTerms}))`,
-    ...buildFilterPredicates(options.filter, {
-      gatewayFields: ["gateway", "dvc", "device", "host"],
-      tunnelFields: ["tunnel", "tunnel_group", "Group", "vpn"],
-      srcFields: ["src_ip", "private_ip", "public_ip", "assigned_ipv4"],
-      dstFields: ["dest_ip", "gateway"],
-      portFields: ["src_port", "dest_port"],
-    }),
+    ASA_VPN_SOURCE_PREDICATE,
+    ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.asa_vpn),
   ];
   const tableClause = buildAllowedFieldsClause(
     "remote_sase",
@@ -447,7 +469,7 @@ export function buildRemoteSaseAsaVpnSearch(options: {
     `search ${predicates.join(" ")} ` +
     `| rex "%(?:ASA|FTD)-(?<asa_sev>[0-7])-(?<asa_id>\\d{6}):" ` +
     `| eval mnemonics=coalesce(mnemonics, message_id, asa_id) ` +
-    `| where isnotnull(mnemonics) AND mnemonics IN (${idList}) ` +
+    `| where isnotnull(mnemonics) AND mnemonics IN (${ASA_VPN_ID_LIST}) ` +
     `| head ${headLimit} ` +
     `| eval category=coalesce(category, "ASA_VPN"), ` +
     `severity_id=coalesce(severity_id, asa_sev), ` +
@@ -477,13 +499,7 @@ export function buildRemoteSaseGlobalProtectSearch(options: {
   const predicates = [
     `index=${index}`,
     `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`,
-    ...buildFilterPredicates(options.filter, {
-      gatewayFields: ["gateway", "portal", "dvc", "device", "host"],
-      tunnelFields: ["tunnel", "tunnel_type", "vpn"],
-      srcFields: ["src_ip", "private_ip", "public_ip", "virtual_ip"],
-      dstFields: ["dest_ip", "gateway"],
-      portFields: ["src_port", "dest_port"],
-    }),
+    ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.globalprotect),
   ];
   const tableClause = buildAllowedFieldsClause(
     "remote_sase",
@@ -502,7 +518,7 @@ export function buildRemoteSaseGlobalProtectSearch(options: {
     `private_ip=coalesce(private_ip, virtual_ip, assigned_ip), ` +
     `public_ip=coalesce(public_ip, src_ip), ` +
     `location=coalesce(location, src_region, region), ` +
-    `duration=coalesce(duration, latency_ms, tunnel_latency_ms) ` +
+    `descr=coalesce(descr, if(isnotnull(latency_ms) OR isnotnull(tunnel_latency_ms), "latency_ms=".coalesce(latency_ms, tunnel_latency_ms), null())) ` +
     tableClause
   );
 }
@@ -522,13 +538,7 @@ export function buildRemoteSaseNvmSearch(options: {
   const predicates = [
     `index=${index}`,
     `sourcetype="cisco:nvm:flowdata:v2"`,
-    ...buildFilterPredicates(options.filter, {
-      gatewayFields: ["gateway", "dh", "dest_hostname", "device", "host"],
-      tunnelFields: ["tunnel", "iid", "src_interface", "ds", "flow_dns_suffix"],
-      srcFields: ["src_ip", "sa", "sa6"],
-      dstFields: ["dest_ip", "da", "da6", "dh"],
-      portFields: ["src_port", "dest_port", "sp", "dp"],
-    }),
+    ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.nvm),
   ];
   const tableClause = buildAllowedFieldsClause(
     "remote_sase",
@@ -615,7 +625,7 @@ export function buildRemoteSaseRowExpansionSearch(options: {
       : options.sourceKind === "zscaler"
         ? sourcetypeOrClause(ZSCALER_SOURCETYPES)
         : options.sourceKind === "asa_vpn"
-          ? `sourcetype="cisco:asa"`
+          ? ASA_VPN_SOURCE_PREDICATE
           : options.sourceKind === "globalprotect"
             ? `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`
             : `sourcetype="cisco:nvm:flowdata:v2"`;
@@ -645,8 +655,15 @@ export function buildRemoteSaseRowExpansionSearch(options: {
       ? `| eval gateway=coalesce(gateway, dh, dest_hostname, host), tunnel=coalesce(tunnel, iid, ds, "nvm-flow"), src_ip=coalesce(src_ip, sa, sa6), dest_ip=coalesce(dest_ip, da, da6), user=coalesce(user, pa) `
       : `| eval gateway=coalesce(gateway, datacenter, portal, dvc, host), tunnel=coalesce(tunnel, tunnel_group, Group, tunneltype, tunnel_type, vpn) `;
 
+  const asaMessageGate =
+    options.sourceKind === "asa_vpn"
+      ? `| rex "%(?:ASA|FTD)-(?<asa_sev>[0-7])-(?<asa_id>\\d{6}):" ` +
+        `| eval mnemonics=coalesce(mnemonics, message_id, asa_id) ` +
+        `| where isnotnull(mnemonics) AND mnemonics IN (${ASA_VPN_ID_LIST}) `
+      : "";
   return (
     `search ${predicates.join(" ")} ` +
+    asaMessageGate +
     `| head ${headLimit} ` +
     userEval +
     tableClause
@@ -654,7 +671,8 @@ export function buildRemoteSaseRowExpansionSearch(options: {
 }
 
 /**
- * Builds a `literal()`-quoted `/app/splunk_adm/search?...` deep link for raw events.
+ * Builds a `literal()`-quoted `/app/splunk_adm/search?...` deep link for raw events,
+ * carrying the same sourcetype, gateway, tunnel, and endpoint/port filters as the summary search.
  */
 export function buildRemoteSaseRawEventsUrl(options: {
   index: string;
@@ -662,38 +680,49 @@ export function buildRemoteSaseRawEventsUrl(options: {
   sourcetypes: readonly string[];
   gateway: string;
   tunnel?: string;
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
 }): string {
   const index = literal(options.index, 80);
   const sts = options.sourcetypes.filter(Boolean);
-  const stClause = sts.length
-    ? sourcetypeOrClause(sts)
-    : options.sourceKind === "umbrella"
-      ? sourcetypeOrClause(UMBRELLA_SOURCETYPES)
-      : options.sourceKind === "zscaler"
-        ? sourcetypeOrClause(ZSCALER_SOURCETYPES)
-        : options.sourceKind === "asa_vpn"
-          ? `sourcetype="cisco:asa"`
-          : options.sourceKind === "globalprotect"
-            ? `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`
-            : `sourcetype="cisco:nvm:flowdata:v2"`;
+  const stClause =
+    options.sourceKind === "asa_vpn"
+      ? ASA_VPN_SOURCE_PREDICATE
+      : sts.length
+        ? sourcetypeOrClause(sts)
+        : options.sourceKind === "umbrella"
+          ? sourcetypeOrClause(UMBRELLA_SOURCETYPES)
+          : options.sourceKind === "zscaler"
+            ? sourcetypeOrClause(ZSCALER_SOURCETYPES)
+            : options.sourceKind === "globalprotect"
+              ? `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`
+              : `sourcetype="cisco:nvm:flowdata:v2"`;
 
-  const gwClause =
-    options.gateway && options.gateway !== "unknown-gateway"
-      ? ` (${GW_FIELDS_BY_KIND[options.sourceKind]
-          .map((f) => `${f}="${literal(options.gateway, 128)}"`)
-          .join(" OR ")})`
-      : "";
+  const predicates: string[] = [`index=${index}`, stClause];
+  if (options.gateway && options.gateway !== "unknown-gateway") {
+    predicates.push(
+      `(${GW_FIELDS_BY_KIND[options.sourceKind]
+        .map((f) => `${f}="${literal(options.gateway, 128)}"`)
+        .join(" OR ")})`,
+    );
+  }
   const tunnel = options.tunnel;
-  const tunClause =
-    tunnel && !DEFAULT_SASE_TUNNELS.has(tunnel)
-      ? ` (${TUN_FIELDS_BY_KIND[options.sourceKind]
-          .map((f) => `${f}="${literal(tunnel, 128)}"`)
-          .join(" OR ")})`
-      : "";
+  if (tunnel && !DEFAULT_SASE_TUNNELS.has(tunnel)) {
+    predicates.push(
+      `(${TUN_FIELDS_BY_KIND[options.sourceKind]
+        .map((f) => `${f}="${literal(tunnel, 128)}"`)
+        .join(" OR ")})`,
+    );
+  }
+  predicates.push(
+    ...buildFilterPredicates(
+      options.filter,
+      FILTER_SPEC_BY_KIND[options.sourceKind],
+    ),
+  );
 
-  const q = `search index=${index} ${stClause}${gwClause}${tunClause}`;
+  const q = `search ${predicates.join(" ")}`;
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -730,6 +759,8 @@ export interface NormalizedRemoteSaseEvent {
   location?: string;
   processName?: string;
   mnemonics?: string;
+  /** Opaque per-session correlation key (e.g. adm_session_key / session_id), never a username. */
+  sessionKey?: string;
   nativeDetails: string[];
 }
 
@@ -1071,18 +1102,19 @@ export function normalizeRemoteSaseRow(
         : "NVM flow"
       : "");
 
+  const fullScrubbedReason = scrubInlineIdentity(effectiveRawReason);
   const reason = shortenReason(effectiveRawReason, action, mnemonics);
   const outcomeCategory = classifyOutcome({
     sourceKind: kind,
     action,
     status,
-    reason,
+    reason: fullScrubbedReason || reason,
     mnemonics,
   });
 
   // Latency is only populated when the source provides request/tunnel latency (ms).
-  // ASA session duration and NVM flow duration (fst..fet) are session durations (sec),
-  // so missing latency remains undefined -> "Not covered", never 0.
+  // ASA session duration, GlobalProtect duration, and NVM flow duration (fst..fet)
+  // are session durations (sec), so missing latency remains undefined -> "Not covered".
   const rawDuration = asFiniteNumber(row.duration);
   const fst = asFiniteNumber(row.fst);
   const fet = asFiniteNumber(row.fet);
@@ -1093,6 +1125,19 @@ export function normalizeRemoteSaseRow(
     if (rawDuration !== undefined && rawDuration >= 0) {
       sessionDurationSec = Math.round(rawDuration);
     }
+  } else if (kind === "globalprotect") {
+    if (rawDuration !== undefined && rawDuration >= 0) {
+      sessionDurationSec = Math.round(rawDuration);
+    }
+    const explicitGpLatency =
+      asFiniteNumber(row.latency_ms ?? row.tunnel_latency_ms) ??
+      (() => {
+        const m = /\blatency_ms=(\d+(?:\.\d+)?)/.exec(asString(row.descr));
+        return m ? Number(m[1]) : undefined;
+      })();
+    if (explicitGpLatency !== undefined && explicitGpLatency >= 0) {
+      latencyMs = Math.round(explicitGpLatency);
+    }
   } else if (kind === "nvm") {
     if (rawDuration !== undefined && rawDuration >= 0) {
       sessionDurationSec = Math.round(rawDuration);
@@ -1102,6 +1147,9 @@ export function normalizeRemoteSaseRow(
   } else if (rawDuration !== undefined && rawDuration >= 0) {
     latencyMs = Math.round(rawDuration);
   }
+
+  const sessionKey =
+    asString(row.adm_session_key ?? row.session_id) || undefined;
 
   const obc = asFiniteNumber(row.obc);
   const ibc = asFiniteNumber(row.ibc);
@@ -1163,6 +1211,7 @@ export function normalizeRemoteSaseRow(
     ...(location ? { location } : {}),
     ...(processName ? { processName } : {}),
     ...(mnemonics ? { mnemonics } : {}),
+    ...(sessionKey ? { sessionKey } : {}),
     nativeDetails,
   };
 }
@@ -1352,16 +1401,18 @@ export function buildRemoteSaseAnalysis(options: {
     };
   }
 
-  // Detect rapid ASA VPN reconnects on the same (gateway, tunnel) within ASA_RECONNECT_FLAP_WINDOW_SEC.
+  // Detect rapid ASA VPN reconnects ONLY when a per-session key (adm_session_key /
+  // session_id) is present, so different users sharing (gateway, tunnel) do not false-flap.
   const asaConnectTimes = new Map<string, number[]>();
   for (const { event } of events) {
     if (
       event.sourceKind === "asa_vpn" &&
+      event.sessionKey &&
       event.timestamp > 0 &&
       (ASA_VPN_CONNECTED_IDS.has(event.mnemonics ?? "") ||
         event.action.toLowerCase() === "connected")
     ) {
-      const key = `${event.gateway}\0${event.tunnel}`;
+      const key = `${event.gateway}\0${event.tunnel}\0${event.sessionKey}`;
       const list = asaConnectTimes.get(key) ?? [];
       list.push(event.timestamp);
       asaConnectTimes.set(key, list);
@@ -1375,12 +1426,15 @@ export function buildRemoteSaseAnalysis(options: {
     const ev = entry.event;
     if (
       ev.sourceKind === "asa_vpn" &&
+      ev.sessionKey &&
       ev.outcomeCategory === "ok" &&
       ev.timestamp > 0 &&
       (ASA_VPN_DISCONNECT_IDS.has(ev.mnemonics ?? "") ||
         /\b(?:disconnect|disconnected|terminated)\b/i.test(ev.action))
     ) {
-      const connects = asaConnectTimes.get(`${ev.gateway}\0${ev.tunnel}`);
+      const connects = asaConnectTimes.get(
+        `${ev.gateway}\0${ev.tunnel}\0${ev.sessionKey}`,
+      );
       const rapidReconnect = Boolean(
         connects?.some(
           (tConn) =>
@@ -1630,11 +1684,16 @@ export function buildRemoteSaseAnalysis(options: {
         )
       : [];
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "blocked-sessions",
       label: "Blocked Sessions",
-      value: policySourcesPresent ? formatCount(totalBlocked) : "Not covered",
+      value: policySourcesPresent
+        ? `${capPrefix}${formatCount(totalBlocked)}`
+        : "Not covered",
       ...(policySourcesPresent
         ? { unit: totalBlocked === 1 ? "block" : "blocks" }
         : {}),
@@ -1642,7 +1701,12 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : totalBlocked >= thresholds.blockWarnCount
           ? "attention"
-          : "ok",
+          : capped
+            ? "unknown"
+            : "ok",
+      ...(capped
+        ? { hint: `Blocked or denied SASE/VPN sessions${capHintSuffix}` }
+        : {}),
       ...(blockSpark.length && policySourcesPresent
         ? { sparkline: blockSpark }
         : {}),
@@ -1650,7 +1714,9 @@ export function buildRemoteSaseAnalysis(options: {
     {
       id: "vpn-flaps",
       label: "VPN Flaps",
-      value: vpnSourcesPresent ? formatCount(totalFlaps) : "Not covered",
+      value: vpnSourcesPresent
+        ? `${capPrefix}${formatCount(totalFlaps)}`
+        : "Not covered",
       ...(vpnSourcesPresent
         ? { unit: totalFlaps === 1 ? "flap" : "flaps" }
         : {}),
@@ -1658,7 +1724,12 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : totalFlaps >= thresholds.flapWarnCount
           ? "attention"
-          : "ok",
+          : capped
+            ? "unknown"
+            : "ok",
+      ...(capped
+        ? { hint: `Abnormal VPN disconnects and flaps${capHintSuffix}` }
+        : {}),
       ...(flapSpark.length && vpnSourcesPresent
         ? { sparkline: flapSpark }
         : {}),
@@ -1666,7 +1737,9 @@ export function buildRemoteSaseAnalysis(options: {
     {
       id: "gateways-loss",
       label: "Gateways w/ Loss",
-      value: vpnSourcesPresent ? formatCount(gatewaysWithLoss) : "Not covered",
+      value: vpnSourcesPresent
+        ? `${capPrefix}${formatCount(gatewaysWithLoss)}`
+        : "Not covered",
       ...(vpnSourcesPresent
         ? { unit: gatewaysWithLoss === 1 ? "gateway" : "gateways" }
         : {}),
@@ -1674,7 +1747,12 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : gatewaysWithLoss > 0
           ? "attention"
-          : "ok",
+          : capped
+            ? "unknown"
+            : "ok",
+      ...(capped
+        ? { hint: `Gateways reporting packet loss${capHintSuffix}` }
+        : {}),
       ...(lossSpark.length && vpnSourcesPresent
         ? { sparkline: lossSpark }
         : {}),
@@ -1682,9 +1760,11 @@ export function buildRemoteSaseAnalysis(options: {
     {
       id: "nvm-flows",
       label: "NVM Flows",
-      value: nvmCount > 0 ? formatCount(nvmCount) : "Not covered",
+      value:
+        nvmCount > 0 ? `${capPrefix}${formatCount(nvmCount)}` : "Not covered",
       ...(nvmCount > 0 ? { unit: nvmCount === 1 ? "flow" : "flows" } : {}),
-      status: nvmCount > 0 ? "ok" : "not_covered",
+      status: nvmCount > 0 ? (capped ? "unknown" : "ok") : "not_covered",
+      ...(capped ? { hint: `Cisco NVM flow records${capHintSuffix}` } : {}),
       ...(nvmSpark.length ? { sparkline: nvmSpark } : {}),
     },
   ];
@@ -1799,6 +1879,10 @@ export function buildRemoteSaseAnalysis(options: {
   const anyUnqualified =
     !REMOTE_SASE_SCHEMA_QUALIFIED &&
     rows.some((r) => UNQUALIFIED_SASE_KINDS.has(r.sourceKind));
+  const unqualifiedHealthOnly =
+    !REMOTE_SASE_SCHEMA_QUALIFIED &&
+    healthCoveredRows.length > 0 &&
+    healthCoveredRows.every((r) => UNQUALIFIED_SASE_KINDS.has(r.sourceKind));
 
   let verdict: string;
   let verdictStatus: ProtocolStatus;
@@ -1847,6 +1931,10 @@ export function buildRemoteSaseAnalysis(options: {
     anyPartial,
     outcomes,
   ));
+
+  if (unqualifiedHealthOnly && verdictStatus === "ok") {
+    verdictStatus = "unknown";
+  }
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"

@@ -459,6 +459,32 @@ function validatePort(port: number | undefined): number | undefined {
   return port;
 }
 
+function ipCidrWherePredicate(
+  column: "exporter_ip" | "src_ip" | "dest_ip",
+  rawIp: string,
+): string {
+  const normalized = normalizeIp(rawIp);
+  const candidates = normalized.includes(":")
+    ? [normalized]
+    : [normalized, "::ffff:" + normalized];
+  return (
+    "(" +
+    candidates
+      .map(
+        (candidate) =>
+          'cidrmatch("' +
+          candidate +
+          "/" +
+          (candidate.includes(":") ? 128 : 32) +
+          '",' +
+          column +
+          ")",
+      )
+      .join(" OR ") +
+    ")"
+  );
+}
+
 export function resolveProjectedSflowFields(
   schemaFields?: readonly string[] | ReadonlySet<string>,
 ): string[] {
@@ -547,23 +573,29 @@ export function planSflowBoundedSearch(
       `index="${index}"`,
       `sourcetype="${aristaSourcetype}"`,
     ];
+    const wherePredicates: string[] = [];
     if (options.exporterIp) {
-      predicates.push(`exporter_ip="${normalizeIp(options.exporterIp)}"`);
+      wherePredicates.push(
+        ipCidrWherePredicate("exporter_ip", options.exporterIp),
+      );
     }
     if (options.device) {
       predicates.push(`host="${literal(options.device, 128)}"`);
     }
     if (options.srcIp) {
-      predicates.push(`src_ip="${normalizeIp(options.srcIp)}"`);
+      wherePredicates.push(ipCidrWherePredicate("src_ip", options.srcIp));
     }
     if (options.destIp) {
-      predicates.push(`dest_ip="${normalizeIp(options.destIp)}"`);
+      wherePredicates.push(ipCidrWherePredicate("dest_ip", options.destIp));
     }
     const port = validatePort(options.port);
     if (port !== undefined) {
       predicates.push(`(src_port=${port} OR dest_port=${port})`);
     }
-    const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${projectedFields.join(" ")}`;
+    const whereClause = wherePredicates.length
+      ? ` | where ${wherePredicates.join(" AND ")}`
+      : "";
+    const spl = `search ${predicates.join(" ")}${whereClause} | head ${headLimit} | table ${projectedFields.join(" ")}`;
     assertSplSafety(spl);
     return {
       status: "ok",
@@ -583,24 +615,30 @@ export function planSflowBoundedSearch(
     `index="${index}"`,
     `sourcetype="${SFLOW_SOURCETYPE}"`,
   ];
+  const wherePredicates: string[] = [];
   if (options.exporterIp) {
-    predicates.push(`exporter_ip="${normalizeIp(options.exporterIp)}"`);
+    wherePredicates.push(
+      ipCidrWherePredicate("exporter_ip", options.exporterIp),
+    );
   }
   if (options.device) {
     predicates.push(`host="${literal(options.device, 128)}"`);
   }
   if (options.srcIp) {
-    predicates.push(`src_ip="${normalizeIp(options.srcIp)}"`);
+    wherePredicates.push(ipCidrWherePredicate("src_ip", options.srcIp));
   }
   if (options.destIp) {
-    predicates.push(`dest_ip="${normalizeIp(options.destIp)}"`);
+    wherePredicates.push(ipCidrWherePredicate("dest_ip", options.destIp));
   }
   const port = validatePort(options.port);
   if (port !== undefined) {
     predicates.push(`(src_port=${port} OR dest_port=${port})`);
   }
 
-  const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${projectedFields.join(" ")}`;
+  const whereClause = wherePredicates.length
+    ? ` | where ${wherePredicates.join(" AND ")}`
+    : "";
+  const spl = `search ${predicates.join(" ")}${whereClause} | head ${headLimit} | table ${projectedFields.join(" ")}`;
   assertSplSafety(spl);
 
   return {
@@ -668,13 +706,19 @@ export function planNsxIpfixBoundedSearch(
       `index="${index}"`,
       `sourcetype="${nsxSourcetype}"`,
     ];
+    const wherePredicates: string[] = [];
     if (options.exporterIp) {
-      predicates.push(`exporter_ip="${normalizeIp(options.exporterIp)}"`);
+      wherePredicates.push(
+        ipCidrWherePredicate("exporter_ip", options.exporterIp),
+      );
     }
     if (options.device) {
       predicates.push(`host="${literal(options.device, 128)}"`);
     }
-    const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${projectedFields.join(" ")}`;
+    const whereClause = wherePredicates.length
+      ? ` | where ${wherePredicates.join(" AND ")}`
+      : "";
+    const spl = `search ${predicates.join(" ")}${whereClause} | head ${headLimit} | table ${projectedFields.join(" ")}`;
     assertSplSafety(spl);
     return {
       status: "ok",
@@ -693,8 +737,11 @@ export function planNsxIpfixBoundedSearch(
     `sourcetype="${NSX_IPFIX_SOURCETYPE}"`,
     "netflow_version=10",
   ];
+  const wherePredicates: string[] = [];
   if (options.exporterIp) {
-    predicates.push(`exporter_ip="${normalizeIp(options.exporterIp)}"`);
+    wherePredicates.push(
+      ipCidrWherePredicate("exporter_ip", options.exporterIp),
+    );
   }
   if (options.observationDomainId !== undefined) {
     if (!/^\d{1,10}$/.test(options.observationDomainId)) {
@@ -708,10 +755,10 @@ export function planNsxIpfixBoundedSearch(
     predicates.push(`host="${literal(options.device, 128)}"`);
   }
   if (options.srcIp) {
-    predicates.push(`src_ip="${normalizeIp(options.srcIp)}"`);
+    wherePredicates.push(ipCidrWherePredicate("src_ip", options.srcIp));
   }
   if (options.destIp) {
-    predicates.push(`dest_ip="${normalizeIp(options.destIp)}"`);
+    wherePredicates.push(ipCidrWherePredicate("dest_ip", options.destIp));
   }
   const port = validatePort(options.port);
   if (port !== undefined) {
@@ -719,7 +766,10 @@ export function planNsxIpfixBoundedSearch(
   }
 
   const projectedFields = [...NSX_IPFIX_PROJECTED_FIELDS];
-  const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${projectedFields.join(" ")}`;
+  const whereClause = wherePredicates.length
+    ? ` | where ${wherePredicates.join(" AND ")}`
+    : "";
+  const spl = `search ${predicates.join(" ")}${whereClause} | head ${headLimit} | table ${projectedFields.join(" ")}`;
   assertSplSafety(spl);
 
   return {

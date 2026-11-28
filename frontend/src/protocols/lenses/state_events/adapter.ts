@@ -320,7 +320,7 @@ export function buildStateSyslogSearch(options: {
     maxRows: options.maxRows,
   });
   const extraExcluded = EXTRA_EXCLUDED_PRIVACY_CATEGORIES.map(
-    (c) => `category!="${c}"`,
+    (c) => `upper(category)!="${c}"`,
   ).join(" AND ");
   let spl = baseSpl.replace(
     " | head ",
@@ -681,6 +681,7 @@ export interface NormalizedTimelineStateEvent {
   domainLabel: string;
   subDomain?: SyslogOperationalDomain;
   severity: number;
+  severityKnown?: boolean;
   severityLabel: string;
   codeOrMnemonic: string;
   category: string;
@@ -697,6 +698,7 @@ export interface StateEventTransitionEntry {
   domain: StateEventDomainKey;
   domainLabel: string;
   severity: number;
+  severityKnown?: boolean;
   severityLabel: string;
   codeOrMnemonic: string;
   interfaceOrDn?: string;
@@ -852,7 +854,10 @@ export function normalizeStateSyslogRow(
   const domain = mapSyslogDomain(base.domain);
   const dn = asString(row.dn);
   const interfaceOrDn = base.interface || (dn ? dn : undefined);
-  const codeOrMnemonic = `${base.category}-${base.severity}-${base.mnemonic}`;
+  const severityKnown = base.severityKnown !== false;
+  const codeOrMnemonic = severityKnown
+    ? `${base.category}-${base.severity}-${base.mnemonic}`
+    : `${base.category}-${base.mnemonic}`;
 
   return {
     id: `syslog:${base.id}`,
@@ -864,7 +869,10 @@ export function normalizeStateSyslogRow(
     domainLabel: DOMAIN_LABELS[domain],
     subDomain: base.domain,
     severity: base.severity,
-    severityLabel: formatSeverityLabel(base.severity),
+    severityKnown,
+    severityLabel: severityKnown
+      ? formatSeverityLabel(base.severity)
+      : "Unknown",
     codeOrMnemonic,
     category: base.category,
     ...(interfaceOrDn ? { interfaceOrDn } : {}),
@@ -937,7 +945,10 @@ export function normalizeStateMultiVendorRow(
   const domain = mapSyslogDomain(base.domain);
   const dn = asString(row.dn);
   const interfaceOrDn = base.interface || (dn ? dn : undefined);
-  const codeOrMnemonic = `${base.category}-${base.severity}-${base.mnemonic}`;
+  const severityKnown = base.severityKnown !== false;
+  const codeOrMnemonic = severityKnown
+    ? `${base.category}-${base.severity}-${base.mnemonic}`
+    : `${base.category}-${base.mnemonic}`;
 
   return {
     id: `mv:${base.sourceKind}:${base.id}`,
@@ -949,7 +960,10 @@ export function normalizeStateMultiVendorRow(
     domainLabel: DOMAIN_LABELS[domain],
     subDomain: base.domain,
     severity: base.severity,
-    severityLabel: formatSeverityLabel(base.severity),
+    severityKnown,
+    severityLabel: severityKnown
+      ? formatSeverityLabel(base.severity)
+      : "Unknown",
     codeOrMnemonic,
     category: base.category,
     ...(interfaceOrDn ? { interfaceOrDn } : {}),
@@ -1042,6 +1056,7 @@ export function normalizeAciFaultEventRow(
         ? "NX-OS Faults"
         : DOMAIN_LABELS.aci_faults,
     severity,
+    severityKnown: true,
     severityLabel: formatSeverityLabel(severity),
     codeOrMnemonic,
     category: aciDomain || (compLower === "eventrecord" ? "EVENT" : "FAULT"),
@@ -1379,15 +1394,16 @@ function pickTopCode(events: readonly NormalizedTimelineStateEvent[]): string {
     { count: number; worstSev: number; latestTs: number }
   >();
   for (const ev of events) {
+    const rankSev = ev.severityKnown === false ? 8 : ev.severity;
     const existing = counts.get(ev.codeOrMnemonic);
     if (existing) {
       existing.count += 1;
-      existing.worstSev = Math.min(existing.worstSev, ev.severity);
+      existing.worstSev = Math.min(existing.worstSev, rankSev);
       existing.latestTs = Math.max(existing.latestTs, ev.timestamp);
     } else {
       counts.set(ev.codeOrMnemonic, {
         count: 1,
-        worstSev: ev.severity,
+        worstSev: rankSev,
         latestTs: ev.timestamp,
       });
     }
@@ -1789,9 +1805,19 @@ export function buildStateEventsAnalysis(options: {
     const sourceKinds = [...new Set(chronological.map((e) => e.sourceKind))];
 
     const criticalErrorCount = chronological.filter(
-      (e) => e.severity <= thresholds.maxSeverityAttention,
+      (e) =>
+        e.severityKnown !== false &&
+        e.severity <= thresholds.maxSeverityAttention,
     ).length;
-    const worstSeverity = Math.min(...chronological.map((e) => e.severity));
+    const hasUnknownSeverity = chronological.some(
+      (e) => e.severityKnown === false,
+    );
+    const knownSeverities = chronological
+      .filter((e) => e.severityKnown !== false)
+      .map((e) => e.severity);
+    const worstSeverity = knownSeverities.length
+      ? Math.min(...knownSeverities)
+      : 5;
     const domainKeySet = new Set(chronological.map((e) => e.domain));
     const domainKeys = CANONICAL_DOMAIN_ORDER.filter((d) =>
       domainKeySet.has(d),
@@ -1814,7 +1840,14 @@ export function buildStateEventsAnalysis(options: {
     }
 
     const attention = reasons.length > 0;
-    const status: ProtocolStatus = attention ? "attention" : "ok";
+    const status: ProtocolStatus = attention
+      ? "attention"
+      : hasUnknownSeverity
+        ? "unknown"
+        : "ok";
+    if (!attention && hasUnknownSeverity) {
+      reasons.push("Severity not reported by one or more vendor events");
+    }
 
     const transitions: StateEventTransitionEntry[] = [...chronological]
       .reverse()
@@ -1825,6 +1858,9 @@ export function buildStateEventsAnalysis(options: {
         domain: ev.domain,
         domainLabel: ev.domainLabel,
         severity: ev.severity,
+        ...(ev.severityKnown !== undefined
+          ? { severityKnown: ev.severityKnown }
+          : {}),
         severityLabel: ev.severityLabel,
         codeOrMnemonic: ev.codeOrMnemonic,
         ...(ev.interfaceOrDn ? { interfaceOrDn: ev.interfaceOrDn } : {}),
@@ -1867,8 +1903,13 @@ export function buildStateEventsAnalysis(options: {
   const allEventsFlat = filteredEvents.map((e) => e.event);
   const totalEvents = allEventsFlat.length;
   const criticalEventsCount = allEventsFlat.filter(
-    (e) => e.severity <= thresholds.maxSeverityAttention,
+    (e) =>
+      e.severityKnown !== false &&
+      e.severity <= thresholds.maxSeverityAttention,
   ).length;
+  const anyUnknownSeverity = allEventsFlat.some(
+    (e) => e.severityKnown === false,
+  );
   const burstDevicesCount = rows.filter(
     (r) => r.eventCount >= thresholds.burstWarnCount,
   ).length;
@@ -1884,7 +1925,9 @@ export function buildStateEventsAnalysis(options: {
     allEventsFlat,
     earliest,
     latest,
-    (e) => e.severity <= thresholds.maxSeverityAttention,
+    (e) =>
+      e.severityKnown !== false &&
+      e.severity <= thresholds.maxSeverityAttention,
   );
 
   const kpis: ProtocolKpi[] = [
@@ -1893,7 +1936,12 @@ export function buildStateEventsAnalysis(options: {
       label: "State Events",
       value: formatCount(totalEvents),
       unit: totalEvents === 1 ? "event" : "events",
-      status: flaggedRows.length > 0 ? "attention" : "ok",
+      status:
+        flaggedRows.length > 0
+          ? "attention"
+          : anyUnknownSeverity
+            ? "unknown"
+            : "ok",
       ...(eventSpark.length ? { sparkline: eventSpark } : {}),
     },
     {
@@ -1901,14 +1949,24 @@ export function buildStateEventsAnalysis(options: {
       label: "Devices",
       value: formatCount(rows.length),
       unit: rows.length === 1 ? "device" : "devices",
-      status: flaggedRows.length > 0 ? "attention" : "ok",
+      status:
+        flaggedRows.length > 0
+          ? "attention"
+          : anyUnknownSeverity
+            ? "unknown"
+            : "ok",
     },
     {
       id: "critical-events",
       label: "Critical / Error",
       value: formatCount(criticalEventsCount),
       unit: criticalEventsCount === 1 ? "event" : "events",
-      status: criticalEventsCount > 0 ? "attention" : "ok",
+      status:
+        criticalEventsCount > 0
+          ? "attention"
+          : anyUnknownSeverity
+            ? "unknown"
+            : "ok",
       hint: `Syslog or ACI severity ≤ ${thresholds.maxSeverityAttention}`,
       ...(critSpark.length ? { sparkline: critSpark } : {}),
     },
@@ -1958,10 +2016,15 @@ export function buildStateEventsAnalysis(options: {
   for (const bucket of cellBuckets.values()) {
     const row = rowByDevice.get(bucket.device);
     const critCount = bucket.events.filter(
-      (e) => e.severity <= thresholds.maxSeverityAttention,
+      (e) =>
+        e.severityKnown !== false &&
+        e.severity <= thresholds.maxSeverityAttention,
     ).length;
     const total = bucket.events.length;
     const isCellAttention = critCount > 0 || total >= thresholds.burstWarnCount;
+    const hasCellUnknownSev = bucket.events.some(
+      (e) => e.severityKnown === false,
+    );
     const top = pickTopCode(bucket.events);
     const value =
       critCount > 0
@@ -1970,7 +2033,11 @@ export function buildStateEventsAnalysis(options: {
     matrixCells.push({
       row: bucket.device,
       col: bucket.domainLabel,
-      status: isCellAttention ? "attention" : "ok",
+      status: isCellAttention
+        ? "attention"
+        : hasCellUnknownSev
+          ? "unknown"
+          : "ok",
       value,
       count: total,
       detail: `${top} · ${bucket.events[bucket.events.length - 1].summary}`,
@@ -1991,11 +2058,13 @@ export function buildStateEventsAnalysis(options: {
         timelineRowByEventId[timelineId] = row.id;
       }
       const kind: ProtocolTimelineEvent["kind"] =
-        ev.severity <= thresholds.maxSeverityAttention
-          ? "attention"
-          : ev.severity === 4
-            ? "info"
-            : "ok";
+        ev.severityKnown === false
+          ? "neutral"
+          : ev.severity <= thresholds.maxSeverityAttention
+            ? "attention"
+            : ev.severity === 4
+              ? "info"
+              : "ok";
       return {
         id: timelineId,
         lane: ev.device,
@@ -2043,8 +2112,11 @@ export function buildStateEventsAnalysis(options: {
       }
       const counts = [...perDevice.values()];
       const hasCrit = domainEvents.some(
-        (e) => e.severity <= thresholds.maxSeverityAttention,
+        (e) =>
+          e.severityKnown !== false &&
+          e.severity <= thresholds.maxSeverityAttention,
       );
+      const hasUnknownSev = domainEvents.some((e) => e.severityKnown === false);
       const hasBurst = counts.some((c) => c >= thresholds.burstWarnCount);
       return {
         total: domainEvents.length,
@@ -2056,7 +2128,11 @@ export function buildStateEventsAnalysis(options: {
           count: domainEvents.length,
           max: Math.max(...counts, 1),
           unit: "events",
-          status: (hasCrit || hasBurst ? "attention" : "ok") as ProtocolStatus,
+          status: (hasCrit || hasBurst
+            ? "attention"
+            : hasUnknownSev
+              ? "unknown"
+              : "ok") as ProtocolStatus,
         },
       };
     })
@@ -2074,6 +2150,9 @@ export function buildStateEventsAnalysis(options: {
       verdict = `${totalEvents} state ${totalEvents === 1 ? "change" : "changes"} across ${rows.length} ${rows.length === 1 ? "device" : "devices"}: burst activity on ${lead.device} (${lead.eventCount} events).`;
     }
     verdictStatus = "attention";
+  } else if (anyUnknownSeverity) {
+    verdict = `${totalEvents} operational state ${totalEvents === 1 ? "change" : "changes"} across ${rows.length} ${rows.length === 1 ? "device" : "devices"}; severity was not reported for some events.`;
+    verdictStatus = "unknown";
   } else {
     verdict = `${totalEvents} operational state ${totalEvents === 1 ? "change" : "changes"} across ${rows.length} ${rows.length === 1 ? "device" : "devices"} with no critical faults or bursts.`;
     verdictStatus = "ok";
@@ -2257,155 +2336,120 @@ export async function investigateStateEvents(
         jobs.push({ kind: "overlay_change_correlation" });
       }
 
-      const jobResults = await Promise.all(
-        jobs.map(async (job) => {
-          signal.throwIfAborted();
-          if (job.kind === "syslog") {
-            const spl = buildStateSyslogSearch({
-              index: profile.index,
-              filter: request.filter,
-              includeAci: thresholds.includeAci,
-              maxRows: MAX_INPUT_ROWS,
-            });
-            const res = await runBoundedProtocolSearch(client, {
-              lens: "state_events",
-              profile,
-              spl,
-              earliest: request.earliest,
-              latest: request.latest,
-              maxRows: MAX_INPUT_ROWS,
-              signal,
-              keySuffix: "syslog",
-            });
-            return { kind: "syslog" as const, res };
+      // Serial on purpose: optionalJobs admits one search per source, and the
+      // queue deadline starts at enqueue, so Promise.all fan-out queues later
+      // jobs behind earlier ones and triggers false 60s queue timeouts.
+      type StateJobResult =
+        | {
+            kind: "syslog";
+            res: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
           }
-          if (job.kind === "aci_faults") {
-            const dispatchBounds = buildDmeDispatchBounds(
-              profile,
-              request.earliest,
-              request.latest,
-            );
-            const spl = buildAciFaultEventSearch({
+        | {
+            kind: "aci_faults";
+            res: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
+            faultRes?: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
+          }
+        | {
+            kind: "overlay";
+            res: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
+          }
+        | {
+            kind: Exclude<
+              StateEventsSourceKind,
+              "syslog" | "aci_faults" | "k8s_events"
+            >;
+            res: Awaited<ReturnType<typeof runBoundedProtocolSearch>>;
+          };
+      const jobResults: StateJobResult[] = [];
+      for (const job of jobs) {
+        signal.throwIfAborted();
+        if (job.kind === "syslog") {
+          const spl = buildStateSyslogSearch({
+            index: profile.index,
+            filter: request.filter,
+            includeAci: thresholds.includeAci,
+            maxRows: MAX_INPUT_ROWS,
+          });
+          const res = await runBoundedProtocolSearch(client, {
+            lens: "state_events",
+            profile,
+            spl,
+            earliest: request.earliest,
+            latest: request.latest,
+            maxRows: MAX_INPUT_ROWS,
+            signal,
+            keySuffix: "syslog",
+          });
+          jobResults.push({ kind: "syslog", res });
+          continue;
+        }
+        if (job.kind === "aci_faults") {
+          const dispatchBounds = buildDmeDispatchBounds(
+            profile,
+            request.earliest,
+            request.latest,
+          );
+          const spl = buildAciFaultEventSearch({
+            index: profile.index,
+            filter: request.filter,
+            maxRows: MAX_INPUT_ROWS,
+            earliest: request.earliest,
+            latest: request.latest,
+          });
+          const preDedupLimit = dmePreDedupLimit(MAX_INPUT_ROWS);
+          const res = await runBoundedProtocolSearch(client, {
+            lens: "state_events",
+            profile,
+            spl,
+            earliest: request.earliest,
+            latest: request.latest,
+            preDedupLimit,
+            ...dispatchBounds,
+            maxRows: MAX_INPUT_ROWS,
+            signal,
+            keySuffix: "aci_faults",
+          });
+          let sawFaultInst = false;
+          for (const row of res.rows) {
+            const rowSt = String(row.sourcetype ?? "").toLowerCase();
+            if (
+              String(row.component ?? "").toLowerCase() === "faultinst" ||
+              rowSt === "cisco:dc:aci:fault"
+            ) {
+              sawFaultInst = true;
+              break;
+            }
+          }
+          let faultRes:
+            Awaited<ReturnType<typeof runBoundedProtocolSearch>> | undefined;
+          if (res.capped && !sawFaultInst) {
+            signal.throwIfAborted();
+            const faultSpl = buildAciFaultEventSearch({
               index: profile.index,
               filter: request.filter,
               maxRows: MAX_INPUT_ROWS,
               earliest: request.earliest,
               latest: request.latest,
+              faultOnly: true,
             });
-            const preDedupLimit = dmePreDedupLimit(MAX_INPUT_ROWS);
-            const res = await runBoundedProtocolSearch(client, {
+            faultRes = await runBoundedProtocolSearch(client, {
               lens: "state_events",
               profile,
-              spl,
+              spl: faultSpl,
               earliest: request.earliest,
               latest: request.latest,
               preDedupLimit,
               ...dispatchBounds,
               maxRows: MAX_INPUT_ROWS,
               signal,
-              keySuffix: "aci_faults",
+              keySuffix: "aci_faults_only",
             });
-            let sawFaultInst = false;
-            for (const row of res.rows) {
-              const rowSt = String(row.sourcetype ?? "").toLowerCase();
-              if (
-                String(row.component ?? "").toLowerCase() === "faultinst" ||
-                rowSt === "cisco:dc:aci:fault"
-              ) {
-                sawFaultInst = true;
-                break;
-              }
-            }
-            let faultRes:
-              Awaited<ReturnType<typeof runBoundedProtocolSearch>> | undefined;
-            if (res.capped && !sawFaultInst) {
-              signal.throwIfAborted();
-              const faultSpl = buildAciFaultEventSearch({
-                index: profile.index,
-                filter: request.filter,
-                maxRows: MAX_INPUT_ROWS,
-                earliest: request.earliest,
-                latest: request.latest,
-                faultOnly: true,
-              });
-              faultRes = await runBoundedProtocolSearch(client, {
-                lens: "state_events",
-                profile,
-                spl: faultSpl,
-                earliest: request.earliest,
-                latest: request.latest,
-                preDedupLimit,
-                ...dispatchBounds,
-                maxRows: MAX_INPUT_ROWS,
-                signal,
-                keySuffix: "aci_faults_only",
-              });
-            }
-            return { kind: "aci_faults" as const, res, faultRes };
           }
-          if (job.kind === "overlay_pan_config") {
-            const spl = buildPanConfigChangeSearch({
-              index: profile.index,
-              filter: request.filter,
-              maxRows: MAX_INPUT_ROWS,
-            });
-            const res = await runBoundedProtocolSearch(client, {
-              lens: "state_events",
-              profile,
-              spl,
-              earliest: request.earliest,
-              latest: request.latest,
-              maxRows: MAX_INPUT_ROWS,
-              signal,
-              keySuffix: "overlay_pan_config",
-            });
-            return { kind: "overlay" as const, res };
-          }
-          if (job.kind === "overlay_snow_change") {
-            const spl = buildSnowChangeWindowSearch({
-              index: profile.index,
-              earliest: request.earliest,
-              latest: request.latest,
-              maxRows: MAX_INPUT_ROWS,
-            });
-            const snowLookbackSec = 90 * 86400;
-            const res = await runBoundedProtocolSearch(client, {
-              lens: "state_events",
-              profile,
-              spl,
-              earliest: request.earliest,
-              latest: request.latest,
-              dispatchEarliest: String(
-                Math.max(0, Math.trunc(request.earliest) - snowLookbackSec),
-              ),
-              dispatchLatest: "now",
-              maxRows: MAX_INPUT_ROWS,
-              signal,
-              keySuffix: "overlay_snow_change",
-            });
-            return { kind: "overlay" as const, res };
-          }
-          if (job.kind === "overlay_change_correlation") {
-            const spl = buildChangeCorrelationOverlaySearch({
-              index: profile.index,
-              filter: request.filter,
-              includeAci: thresholds.includeAci,
-              maxRows: MAX_INPUT_ROWS,
-            });
-            const res = await runBoundedProtocolSearch(client, {
-              lens: "state_events",
-              profile,
-              spl,
-              earliest: request.earliest,
-              latest: request.latest,
-              maxRows: MAX_INPUT_ROWS,
-              signal,
-              keySuffix: "overlay_change_correlation",
-            });
-            return { kind: "overlay" as const, res };
-          }
-          const spl = buildMultiVendorStateSearch({
-            kind: job.kind,
+          jobResults.push({ kind: "aci_faults", res, faultRes });
+          continue;
+        }
+        if (job.kind === "overlay_pan_config") {
+          const spl = buildPanConfigChangeSearch({
             index: profile.index,
             filter: request.filter,
             maxRows: MAX_INPUT_ROWS,
@@ -2418,11 +2462,74 @@ export async function investigateStateEvents(
             latest: request.latest,
             maxRows: MAX_INPUT_ROWS,
             signal,
-            keySuffix: job.kind,
+            keySuffix: "overlay_pan_config",
           });
-          return { kind: job.kind, res };
-        }),
-      );
+          jobResults.push({ kind: "overlay", res });
+          continue;
+        }
+        if (job.kind === "overlay_snow_change") {
+          const spl = buildSnowChangeWindowSearch({
+            index: profile.index,
+            earliest: request.earliest,
+            latest: request.latest,
+            maxRows: MAX_INPUT_ROWS,
+          });
+          const snowLookbackSec = 90 * 86400;
+          const res = await runBoundedProtocolSearch(client, {
+            lens: "state_events",
+            profile,
+            spl,
+            earliest: request.earliest,
+            latest: request.latest,
+            dispatchEarliest: String(
+              Math.max(0, Math.trunc(request.earliest) - snowLookbackSec),
+            ),
+            dispatchLatest: "now",
+            maxRows: MAX_INPUT_ROWS,
+            signal,
+            keySuffix: "overlay_snow_change",
+          });
+          jobResults.push({ kind: "overlay", res });
+          continue;
+        }
+        if (job.kind === "overlay_change_correlation") {
+          const spl = buildChangeCorrelationOverlaySearch({
+            index: profile.index,
+            filter: request.filter,
+            includeAci: thresholds.includeAci,
+            maxRows: MAX_INPUT_ROWS,
+          });
+          const res = await runBoundedProtocolSearch(client, {
+            lens: "state_events",
+            profile,
+            spl,
+            earliest: request.earliest,
+            latest: request.latest,
+            maxRows: MAX_INPUT_ROWS,
+            signal,
+            keySuffix: "overlay_change_correlation",
+          });
+          jobResults.push({ kind: "overlay", res });
+          continue;
+        }
+        const spl = buildMultiVendorStateSearch({
+          kind: job.kind,
+          index: profile.index,
+          filter: request.filter,
+          maxRows: MAX_INPUT_ROWS,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "state_events",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          maxRows: MAX_INPUT_ROWS,
+          signal,
+          keySuffix: job.kind,
+        });
+        jobResults.push({ kind: job.kind, res });
+      }
 
       for (const jobResult of jobResults) {
         if (jobResult.kind === "syslog") {

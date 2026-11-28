@@ -744,4 +744,483 @@ describe("fmcPolicy", () => {
       }),
     ).toThrow(/unconfigured|invalid/i);
   });
+
+  it("F1: treats rules with unmodelled conditions as unknown (never allow_intent or shadowing) while ignoring intrusion/file policies", () => {
+    const spl = buildFmcPolicySearch({
+      index: "cisco_sfw_api",
+      earliest: 1764287000,
+      latest: 1764289000,
+      schemaQualified: true,
+    });
+    expect(spl).toContain("adm_has_url_condition");
+    expect(spl).toContain("adm_has_user_condition");
+    expect(spl).not.toMatch(/\|\s*table\b[^|]*\bhttp_url\b/);
+    expect(spl).not.toMatch(/\|\s*table\b[^|]*\busers\b/);
+
+    const parsed = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        policy_id: "acp-cond",
+        policy_name: "Cond-ACP",
+        rule_id: "r-app",
+        rule_name: "Allow-App-Facebook",
+        rule_index: 1,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["Any"],
+        destination_networks: ["Any"],
+        destination_ports: ["Any"],
+        applications: { applications: [{ name: "Facebook" }] },
+        adm_has_url_condition: "1",
+        adm_has_user_condition: "1",
+        vlanTags: { literals: [{ startTag: 100, endTag: 100 }] },
+        sourceSecurityGroupTags: { objects: [{ name: "Corp-User-SGT" }] },
+        source_ports: ["tcp/1024-65535"],
+        timeRangeObjects: [{ name: "Business-Hours" }],
+        ipsPolicy: { name: "Balanced Security" },
+        filePolicy: { name: "Malware" },
+      },
+      {
+        _time: 1764288001,
+        policy_id: "acp-cond",
+        policy_name: "Cond-ACP",
+        rule_id: "r-block",
+        rule_name: "Block-App-Net",
+        rule_index: 2,
+        action: "BLOCK",
+        enabled: true,
+        source_networks: ["10.20.1.0/24"],
+        destination_networks: ["10.20.2.0/24"],
+        destination_ports: ["tcp/443"],
+      },
+      {
+        _time: 1764288002,
+        policy_id: "acp-ips",
+        policy_name: "IPS-Only-ACP",
+        rule_id: "r-ips-only",
+        rule_name: "Allow-With-IPS-FilePolicy",
+        rule_index: 1,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["10.20.9.0/24"],
+        destination_networks: ["10.20.10.0/24"],
+        destination_ports: ["tcp/443"],
+        source_ports: ["Any"],
+        ipsPolicy: { name: "Balanced Security" },
+        filePolicy: { name: "Malware" },
+      },
+    ]);
+
+    expect(parsed.rules[0].unmodelledConditions).toEqual(
+      expect.arrayContaining([
+        "applications",
+        "urls",
+        "users_ise",
+        "sgt",
+        "vlan_tags",
+        "source_ports",
+        "time_ranges",
+      ]),
+    );
+    expect(parsed.rules[2].unmodelledConditions).toBeUndefined();
+
+    const convInsideCond: FmcConversationInput = {
+      id: "c-app",
+      sourceAddresses: ["10.20.1.10"],
+      destinationAddresses: ["10.20.2.20"],
+      protocol: "tcp",
+      port: 443,
+      directed: true,
+    };
+    const matchRes = matchPolicyRuleToConversation(
+      parsed.rules[0],
+      convInsideCond,
+    );
+    expect(matchRes.placement).toBe("unknown");
+    expect(matchRes.reason).toContain("applications");
+
+    // When 5-tuple is outside, unmodelled conditions do not turn outside into unknown
+    const outsideRule = makeRule({
+      ruleId: "r-narrow-app",
+      ruleName: "Allow-Narrow-App",
+      ruleIndex: 1,
+      source: { kind: "cidr", cidr: "192.0.2.0/24" },
+      destination: { kind: "cidr", cidr: "192.0.2.0/24" },
+      unmodelledConditions: ["applications"],
+    });
+    expect(
+      matchPolicyRuleToConversation(outsideRule, convInsideCond).placement,
+    ).toBe("outside");
+
+    const coverage = evaluateFmcRuleCoverage(
+      [
+        convInsideCond,
+        {
+          id: "c-ips",
+          sourceAddresses: ["10.20.9.5"],
+          destinationAddresses: ["10.20.10.5"],
+          protocol: "tcp",
+          port: 443,
+          directed: true,
+        },
+      ],
+      parsed.rules,
+    );
+
+    // r-app must NEVER shadow r-block
+    expect(coverage.shadowedRules).toHaveLength(0);
+    const condMatch = coverage.conversationMatches.find(
+      (m) => m.policyId === "acp-cond" && m.conversationId === "c-app",
+    );
+    expect(condMatch?.outcome).toBe("unknown_placement");
+    expect(condMatch?.reason).toContain("applications");
+    // Intrusion/file policy on ALLOW still evaluates normally
+    const ipsMatch = coverage.conversationMatches.find(
+      (m) => m.policyId === "acp-ips" && m.conversationId === "c-ips",
+    );
+    expect(ipsMatch?.outcome).toBe("allow_intent");
+  });
+
+  it("F2: fails closed on missing or other actions while keeping MONITOR non-terminating", () => {
+    const parsed = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        policy_id: "acp-act",
+        policy_name: "Action-ACP",
+        rule_id: "r-missing",
+        rule_name: "Missing-Action-Rule",
+        rule_index: 1,
+        enabled: true,
+        source_networks: ["10.20.1.0/24"],
+        destination_networks: ["10.20.2.0/24"],
+        destination_ports: ["tcp/443"],
+        defaultAction: { action: "BLOCK" },
+      },
+      {
+        _time: 1764288001,
+        policy_id: "acp-act",
+        policy_name: "Action-ACP",
+        rule_id: "r-allow",
+        rule_name: "Allow-Fallback",
+        rule_index: 2,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["10.20.1.0/24"],
+        destination_networks: ["10.20.2.0/24"],
+        destination_ports: ["tcp/443"],
+      },
+    ]);
+
+    expect(parsed.rules[0]).toMatchObject({
+      action: "other",
+      rawAction: "MISSING",
+    });
+    expect(parsed.rules[0].actionReason).toContain("missing");
+    expect(parsed.warnings.some((w) => w.includes("Missing-Action-Rule"))).toBe(
+      true,
+    );
+
+    const conv: FmcConversationInput = {
+      id: "c-act",
+      sourceAddresses: ["10.20.1.10"],
+      destinationAddresses: ["10.20.2.20"],
+      protocol: "tcp",
+      port: 443,
+      directed: true,
+    };
+
+    // Inside match on `other` rule must NOT fall through to later ALLOW
+    const resOther = evaluateFmcRuleCoverage([conv], parsed.rules);
+    expect(resOther.conversationMatches[0].outcome).toBe("unknown_placement");
+    expect(resOther.counts.coveredByAllowIntent).toBe(0);
+
+    // Unknown match on `other` rule must also yield unknown_placement over later ALLOW
+    const unknownOtherRules: FmcPolicyRule[] = [
+      makeRule({
+        ruleId: "r-other-unk",
+        ruleName: "Custom-Interactive",
+        ruleIndex: 1,
+        action: "other",
+        rawAction: "CUSTOM",
+        source: { kind: "named_object", name: "Partner-Net" },
+        ports: { kind: "port", protocol: "tcp", from: 443, to: 443 },
+      }),
+      makeRule({
+        ruleId: "r-later-allow",
+        ruleName: "Later-Allow",
+        ruleIndex: 2,
+        action: "allow",
+        rawAction: "ALLOW",
+        ports: { kind: "port", protocol: "tcp", from: 443, to: 443 },
+      }),
+    ];
+    const resUnknownOther = evaluateFmcRuleCoverage([conv], unknownOtherRules);
+    expect(resUnknownOther.conversationMatches[0].outcome).toBe(
+      "unknown_placement",
+    );
+
+    // MONITOR stays non-terminating and lets later ALLOW win
+    const monitorThenAllow: FmcPolicyRule[] = [
+      makeRule({
+        ruleId: "r-mon",
+        ruleName: "Monitor-Web",
+        ruleIndex: 1,
+        action: "monitor",
+        rawAction: "MONITOR",
+        ports: { kind: "port", protocol: "tcp", from: 443, to: 443 },
+      }),
+      makeRule({
+        ruleId: "r-allow",
+        ruleName: "Allow-Web",
+        ruleIndex: 2,
+        action: "allow",
+        rawAction: "ALLOW",
+        ports: { kind: "port", protocol: "tcp", from: 443, to: 443 },
+      }),
+    ];
+    const resMonitor = evaluateFmcRuleCoverage([conv], monitorThenAllow);
+    expect(resMonitor.conversationMatches[0].outcome).toBe("allow_intent");
+  });
+
+  it("F3: scopes any-ipv4/0.0.0.0/0 vs any-ipv6/::/0 vs universal any in matching and shadow coverage", () => {
+    const parsed = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        policy_id: "acp-fam",
+        policy_name: "Family-ACP",
+        rule_id: "r-v4",
+        rule_name: "Allow-Any-IPv4",
+        rule_index: 1,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["any-ipv4"],
+        destination_networks: ["0.0.0.0/0"],
+        destination_ports: ["Any"],
+      },
+      {
+        _time: 1764288001,
+        policy_id: "acp-fam",
+        policy_name: "Family-ACP",
+        rule_id: "r-v6",
+        rule_name: "Allow-Any-IPv6",
+        rule_index: 2,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["any-ipv6"],
+        destination_networks: ["::/0"],
+        destination_ports: ["Any"],
+      },
+      {
+        _time: 1764288002,
+        policy_id: "acp-fam",
+        policy_name: "Family-ACP",
+        rule_id: "r-v4-sub",
+        rule_name: "Allow-Subnet-Shadowed-By-V4",
+        rule_index: 3,
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["10.20.1.0/24"],
+        destination_networks: ["10.20.2.0/24"],
+        destination_ports: ["tcp/443"],
+      },
+    ]);
+
+    expect(
+      matchNetworkSelector(parsed.rules[0].source, ["2001:db8::1"]),
+    ).toEqual({ placement: "outside" });
+    expect(matchNetworkSelector(parsed.rules[0].source, ["10.20.1.5"])).toEqual(
+      { placement: "inside" },
+    );
+    expect(matchNetworkSelector(parsed.rules[1].source, ["10.20.1.5"])).toEqual(
+      { placement: "outside" },
+    );
+    expect(
+      matchNetworkSelector(parsed.rules[1].source, ["2001:db8::1"]),
+    ).toEqual({ placement: "inside" });
+
+    const coverage = evaluateFmcRuleCoverage(
+      [
+        {
+          id: "c-v6",
+          sourceAddresses: ["2001:db8::1"],
+          destinationAddresses: ["2001:db8::2"],
+          protocol: "tcp",
+          port: 443,
+          directed: true,
+        },
+      ],
+      parsed.rules,
+    );
+
+    // r-v4 must NOT shadow r-v6, but DOES shadow r-v4-sub
+    expect(coverage.shadowedRules.map((s) => s.ruleId)).toEqual(["r-v4-sub"]);
+    expect(coverage.conversationMatches[0]).toMatchObject({
+      outcome: "allow_intent",
+      matchingRuleId: "r-v6",
+    });
+  });
+
+  it("F4: fails closed on unordered rules (missing rule_index) and deduplicates snapshots per (authority, policyId)", () => {
+    const unorderedParsed = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        policy_id: "acp-unord",
+        policy_name: "Unordered-ACP",
+        rule_id: "r-1",
+        rule_name: "Allow-No-Index",
+        action: "ALLOW",
+        enabled: true,
+        source_networks: ["10.20.1.0/24"],
+        destination_networks: ["10.20.2.0/24"],
+        destination_ports: ["tcp/443"],
+      },
+    ]);
+    expect(unorderedParsed.rules[0].unordered).toBe(true);
+    expect(unorderedParsed.warnings.some((w) => w.includes("unordered"))).toBe(
+      true,
+    );
+
+    const unordEval = evaluateFmcRuleCoverage(
+      [
+        {
+          id: "c-1",
+          sourceAddresses: ["10.20.1.5"],
+          destinationAddresses: ["10.20.2.5"],
+          protocol: "tcp",
+          port: 443,
+          directed: true,
+        },
+      ],
+      unorderedParsed.rules,
+    );
+    expect(unordEval.conversationMatches[0].outcome).toBe("unknown_placement");
+    expect(unordEval.shadowedRules).toHaveLength(0);
+
+    // Duplicate differing nested snapshots (newest first, as returned by Splunk)
+    const dupNested = parseFmcPolicyRows([
+      {
+        _time: 1764288300,
+        host: "fmc-dc1.example.invalid",
+        id: "acp-dup",
+        name: "Dup-ACP",
+        rules: [
+          {
+            id: "r-1",
+            name: "Rule-1",
+            ruleIndex: 1,
+            action: "BLOCK",
+            enabled: true,
+          },
+        ],
+      },
+      {
+        _time: 1764288000,
+        host: "fmc-dc1.example.invalid",
+        id: "acp-dup",
+        name: "Dup-ACP",
+        rules: [
+          {
+            id: "r-1",
+            name: "Rule-1",
+            ruleIndex: 1,
+            action: "ALLOW",
+            enabled: true,
+          },
+          {
+            id: "r-stale",
+            name: "Removed-Rule",
+            ruleIndex: 2,
+            action: "ALLOW",
+            enabled: true,
+          },
+        ],
+      },
+    ]);
+
+    expect(dupNested.rules).toHaveLength(1);
+    expect(dupNested.rules[0]).toMatchObject({
+      ruleId: "r-1",
+      action: "deny",
+      receiptTime: 1764288300,
+    });
+    expect(dupNested.warnings.some((w) => w.includes("differing"))).toBe(true);
+  });
+
+  it("F6: parses aligned flattened rules{}.* multivalue arrays and rejects misaligned events fail-closed", () => {
+    const aligned = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        host: "fmc-dc1.example.invalid",
+        id: "acp-mv",
+        name: "Flattened-MV-ACP",
+        "defaultAction.action": "BLOCK",
+        "rules{}.id": ["mv-1", "mv-2"],
+        "rules{}.name": ["Allow-Web", "Deny-DB"],
+        "rules{}.ruleIndex": ["1", "2"],
+        "rules{}.action": ["ALLOW", "BLOCK"],
+        "rules{}.enabled": ["true", "true"],
+        "rules{}.sourceNetworks.literals{}.value": [
+          "10.20.1.0/24",
+          "10.20.2.0/24",
+        ],
+        "rules{}.destinationNetworks.literals{}.value": [
+          "10.20.2.0/24",
+          "10.30.5.0/24",
+        ],
+        "rules{}.destinationPorts.literals{}.port": ["443", "5432"],
+        "rules{}.destinationPorts.literals{}.protocol": ["tcp", "tcp"],
+      },
+    ]);
+
+    expect(aligned.rejected).toBe(0);
+    expect(aligned.rules).toHaveLength(2);
+    expect(aligned.rules[0]).toMatchObject({
+      policyId: "acp-mv",
+      policyName: "Flattened-MV-ACP",
+      ruleId: "mv-1",
+      ruleName: "Allow-Web",
+      ruleIndex: 1,
+      action: "allow",
+      source: { kind: "cidr", cidr: "10.20.1.0/24" },
+      destination: { kind: "cidr", cidr: "10.20.2.0/24" },
+    });
+    expect(aligned.rules[1]).toMatchObject({
+      ruleId: "mv-2",
+      ruleName: "Deny-DB",
+      ruleIndex: 2,
+      action: "deny",
+    });
+
+    // Misaligned multivalue arrays must be rejected fail-closed with a reason
+    const misaligned = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        id: "acp-mv-bad",
+        name: "Misaligned-MV-ACP",
+        "defaultAction.action": "BLOCK",
+        "rules{}.id": ["mv-1", "mv-2"],
+        "rules{}.name": ["Allow-Web", "Deny-DB"],
+        "rules{}.ruleIndex": ["1", "2"],
+        "rules{}.action": ["ALLOW"],
+      },
+    ]);
+
+    expect(misaligned.rules).toHaveLength(0);
+    expect(misaligned.rejected).toBe(1);
+    expect(misaligned.warnings.some((w) => w.includes("misaligned"))).toBe(
+      true,
+    );
+
+    // Policy header with only defaultAction and no rules must not become a bogus rule
+    const headerOnly = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        id: "acp-header",
+        name: "Header-Only-ACP",
+        "defaultAction.action": "BLOCK",
+      },
+    ]);
+    expect(headerOnly.rules).toHaveLength(0);
+    expect(headerOnly.rejected).toBe(1);
+  });
 });

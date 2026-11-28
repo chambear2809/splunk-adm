@@ -15,16 +15,19 @@ import type {
   ProtocolStatus,
 } from "../../shared/contract";
 import { buildAllowedFieldsClause } from "../../shared/fields";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  matchesFlowEndpoints,
+} from "../../shared/filterSpl";
 import {
   formatBytes,
   formatCount,
   formatDurationMs,
 } from "../../shared/format";
 import {
+  buildMetricFlowEndpointFilters,
   runBoundedMetricsSummary,
   type BoundedMetricsSummaryOptions,
-  type MetricFilterClause,
 } from "../../shared/metricsRunner";
 import {
   ProtocolConfigurationChangedError,
@@ -153,6 +156,7 @@ export const TCP_TLS_PROJECTED_FIELDS = [
   "ssl_validity_end",
   "ssl_cert_not_after",
   "ssl_cert_days_remaining",
+  "ssl_cert_seconds_remaining",
   "ssl_cert_self_signed",
   "ssl_end_time",
   "ssl_issuer",
@@ -253,34 +257,13 @@ export function buildTcpTlsMetricsSummaryOptions(options: {
   filter?: ProtocolFilter;
   maxRows?: number;
 }): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
-  const filters: MetricFilterClause[] = [];
-  if (options.filter?.device) {
-    filters.push({
-      field: "host",
-      op: "=",
-      values: [options.filter.device],
-    });
-  } else if (options.filter?.src && !options.filter.bidirectional) {
-    filters.push({
-      field: "host",
-      op: "=",
-      values: [options.filter.src],
-    });
-  }
-  if (options.filter?.dst) {
-    filters.push({
-      field: "dest_ip",
-      op: "=",
-      values: [options.filter.dst],
-    });
-  }
-  if (options.filter?.port) {
-    filters.push({
-      field: "dest_port",
-      op: "=",
-      values: [options.filter.port],
-    });
-  }
+  const filters = buildMetricFlowEndpointFilters({
+    filter: options.filter,
+    srcField: "host",
+    dstField: "dest_ip",
+    portField: "dest_port",
+    deviceField: "host",
+  });
 
   const metrics =
     options.sourceKind === "tcp_check"
@@ -294,7 +277,7 @@ export function buildTcpTlsMetricsSummaryOptions(options: {
           {
             metric: "tls.certificate.time_left",
             agg: "min",
-            alias: "ssl_cert_days_remaining",
+            alias: "ssl_cert_seconds_remaining",
           },
         ] as const);
 
@@ -339,7 +322,7 @@ export function buildTcpTlsRawEventsUrl(options: {
       options.destPort && options.destPort > 0
         ? ` AND dest_port="${literal(String(options.destPort), 16)}"`
         : "";
-    q = `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_days_remaining WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
+    q = `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_seconds_remaining WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
   } else {
     const st: TcpTlsSourcetype =
       options.sourcetype === "stream:netflow" ||
@@ -937,7 +920,8 @@ export function normalizeTcpCheckRow(
  * Normalizes an OTel `tlscheck` (`tls_check`) `| mstats` summary row.
  * Unverified live against a real OTel collector feed; assumes `tls.check.duration`
  * (`time_taken`) is in milliseconds and `tls.certificate.time_left`
- * (`ssl_cert_days_remaining`) is either days (`<= 3650`) or seconds (`> 3650`).
+ * (`ssl_cert_seconds_remaining`) is in seconds per the receiver contract
+ * (or `ssl_cert_days_remaining` in literal days when explicitly supplied).
  */
 export function normalizeTlsCheckRow(
   row: ProtocolRow,
@@ -950,13 +934,14 @@ export function normalizeTlsCheckRow(
   const probeLatencyMs =
     rawDuration !== undefined && rawDuration >= 0 ? rawDuration : undefined;
   const parsedStatus = parseProbeStatus(row.check_status ?? row.probe_status);
-  const rawTimeLeft = asFiniteNumber(row.ssl_cert_days_remaining);
+  const secondsLeft = asFiniteNumber(row.ssl_cert_seconds_remaining);
+  const explicitDaysLeft = asFiniteNumber(row.ssl_cert_days_remaining);
   const certDaysRemaining =
-    rawTimeLeft !== undefined
-      ? rawTimeLeft > 3650
-        ? Math.floor(rawTimeLeft / 86400)
-        : Math.floor(rawTimeLeft)
-      : undefined;
+    secondsLeft !== undefined
+      ? Math.floor(secondsLeft / 86400)
+      : explicitDaysLeft !== undefined
+        ? Math.floor(explicitDaysLeft)
+        : undefined;
 
   return {
     sourceType: "tls_check",
@@ -2369,7 +2354,14 @@ export async function investigateTcpTls(
         if (res.capped) capped = true;
         for (const row of res.rows) {
           const norm = normalizeTcpCheckRow(row);
-          if (norm) collected.push({ event: norm, indexName: profile.index });
+          if (
+            norm &&
+            matchesFlowEndpoints(request.filter, norm.client, norm.server, [
+              norm.destPort,
+            ])
+          ) {
+            collected.push({ event: norm, indexName: profile.index });
+          }
         }
       }
 
@@ -2395,7 +2387,14 @@ export async function investigateTcpTls(
         if (res.capped) capped = true;
         for (const row of res.rows) {
           const norm = normalizeTlsCheckRow(row);
-          if (norm) collected.push({ event: norm, indexName: profile.index });
+          if (
+            norm &&
+            matchesFlowEndpoints(request.filter, norm.client, norm.server, [
+              norm.destPort,
+            ])
+          ) {
+            collected.push({ event: norm, indexName: profile.index });
+          }
         }
       }
     }

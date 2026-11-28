@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
 import {
   SearchAccessDeniedError,
+  type RunResult,
   type SearchClient,
 } from "../../../data/searchClient";
+import { SEARCH_QUEUE_TIMEOUT_DETAIL } from "../../shared/searchDeadline";
 import { parseProtocolProfiles } from "../../inputs";
 import type {
   BaseProtocolProfile,
@@ -1438,5 +1440,137 @@ describe("investigateLbHealth & summarizeLbHealth", () => {
     expect(
       queries.some((q) => q.includes('sourcetype="f5:bigip:ltm:http:irule"')),
     ).toBe(true);
+  });
+
+  it("parses F5 IPv6 pool members with dot-port notation in both SPL and normalizer", () => {
+    const f5SysSpl = buildLbHealthSearch({
+      index: "netops",
+      target: "f5_syslog",
+      maxRows: 256,
+    });
+    expect(f5SysSpl).toContain("f5_sys_mip6");
+    expect(f5SysSpl).toContain("f5_sys_mport6");
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("lb_health", f5SysSpl),
+    ).not.toThrow();
+
+    const ipv6Dot = normalizeLbHealthRow(
+      {
+        _time: EARLIEST + 60,
+        host: "bigip-01",
+        sourcetype: "f5:bigip:syslog",
+        category: "mcpd",
+        severity_id: "3",
+        code: "01070638",
+        mnemonics: "01070638",
+        pool: "/Common/v6_pool",
+        pool_member: "/Common/2001:db8::10%1.80",
+        member_status: "down",
+        syslog_msg:
+          "Pool /Common/v6_pool member /Common/2001:db8::10%1.80 monitor status down",
+      },
+      "f5_syslog",
+    );
+    expect(ipv6Dot?.memberIp).toBe("2001:db8::10");
+    expect(ipv6Dot?.memberPort).toBe(80);
+    expect(ipv6Dot?.errorSide).toBe("target");
+  });
+
+  it("dispatches lb_health auto targets serially (max in-flight 1), avoids queue timeouts across 50s jobs, and stops on abort", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveCurrent: (() => void) | undefined;
+    const serialClient: SearchClient = {
+      search: vi.fn((req) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<RunResult>((resolve, reject) => {
+          const onAbort = () => {
+            inFlight -= 1;
+            reject(new Error("aborted"));
+          };
+          req.signal.addEventListener("abort", onAbort, { once: true });
+          resolveCurrent = () => {
+            req.signal.removeEventListener("abort", onAbort);
+            inFlight -= 1;
+            resolve({ rows: [], warnings: [], errors: [] });
+          };
+        });
+      }),
+    };
+    const inv = investigateLbHealth(
+      serialClient,
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    const totalTargets = 8;
+    for (let i = 0; i < totalTargets; i += 1) {
+      await vi.waitFor(() => expect(resolveCurrent).toBeDefined());
+      expect(inFlight).toBe(1);
+      const r = resolveCurrent!;
+      resolveCurrent = undefined;
+      r();
+    }
+    const serialRes = await inv;
+    expect(maxInFlight).toBe(1);
+    expect(serialClient.search).toHaveBeenCalledTimes(totalTargets);
+    expect(serialRes.outcomes).toHaveLength(totalTargets);
+
+    vi.useFakeTimers();
+    try {
+      const slowClient: SearchClient = {
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<RunResult>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new Error("aborted"));
+            };
+            const timer = setTimeout(() => {
+              req.signal.removeEventListener("abort", onAbort);
+              resolve({ rows: [], warnings: [], errors: [] });
+            }, 50_000);
+            req.signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }),
+      };
+      let settled = false;
+      const pending = investigateLbHealth(
+        slowClient,
+        makeRequest(),
+        makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      ).finally(() => {
+        settled = true;
+      });
+      for (let step = 0; step < 60 && !settled; step += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      const slowRes = await pending;
+      expect(
+        slowRes.outcomes.some((o) => o.detail === SEARCH_QUEUE_TIMEOUT_DETAIL),
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const abortCtrl = new AbortController();
+    const abortSearch = vi.fn(() => {
+      abortCtrl.abort();
+      return Promise.reject(new Error("aborted"));
+    });
+    await expect(
+      investigateLbHealth(
+        { search: abortSearch },
+        makeRequest(),
+        makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+        abortCtrl.signal,
+        { skipConfigRecheck: true },
+      ),
+    ).rejects.toThrow();
+    expect(abortSearch).toHaveBeenCalledTimes(1);
   });
 });

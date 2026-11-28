@@ -716,25 +716,16 @@ export function attachIntersightFiHops(
 
     const { host: vswitchHost, vmnics: vswitchVmnics } =
       vswitchHostAndVmnics(vswitch);
-    const combinedVmnics = [
-      ...esxiVmnics,
-      ...(esxiVmnics.length === 0 ? hopInlineVmnics(hop, vswitch) : []),
-    ];
-
-    // Filter ESXi vmnic bindings to the adjacent virtual switch's host and uplinks when present.
-    const relevantVmnics = combinedVmnics.filter((item) => {
-      if (
-        vswitchHost &&
-        item.host &&
-        item.host.toLowerCase() !== vswitchHost.toLowerCase()
-      ) {
-        return false;
-      }
-      if (vswitchVmnics.size > 0 && !vswitchVmnics.has(item.vmnic)) {
-        return false;
-      }
-      return true;
-    });
+    const hostScopedEsxi = esxiVmnics.filter(
+      (item) =>
+        !vswitchHost ||
+        !item.host ||
+        item.host.toLowerCase() === vswitchHost.toLowerCase(),
+    );
+    const relevantVmnics =
+      hostScopedEsxi.length > 0
+        ? hostScopedEsxi
+        : hopInlineVmnics(hop, vswitch);
 
     if (relevantVmnics.length === 0) {
       return markNotCovered(
@@ -782,10 +773,21 @@ export function attachIntersightFiHops(
       );
     }
 
+    const knownVmnicNames = new Set(uniqueBindings.map((b) => b.vmnic));
+    const unresolvedVmnics: string[] = [...vswitchVmnics].filter(
+      (v) => !knownVmnicNames.has(v),
+    );
+    const confirmedDownVmnics: string[] = [];
+
     const pins: IntersightPinDetail[] = [];
     for (const binding of uniqueBindings) {
       const hostEth = resolvedHostEthByMac.get(binding.mac);
-      if (!hostEth || !hostEth.switchId || isDown(hostEth.operState)) {
+      if (!hostEth || !hostEth.switchId) {
+        unresolvedVmnics.push(binding.vmnic);
+        continue;
+      }
+      if (isDown(hostEth.operState)) {
+        confirmedDownVmnics.push(binding.vmnic);
         continue;
       }
 
@@ -883,7 +885,14 @@ export function attachIntersightFiHops(
       const activePc = pc && !isDown(pc.operState) ? pc : undefined;
 
       // Require at least one active etherPhysicalPort or etherPortChannel match.
+      // Missing port/port-channel records leave the vmnic unresolved; explicit
+      // down states confirm the uplink is inactive without blaming missing data.
       if (!activePhys && !activePc) {
+        if (!phys && !pc) {
+          unresolvedVmnics.push(binding.vmnic);
+        } else {
+          confirmedDownVmnics.push(binding.vmnic);
+        }
         continue;
       }
 
@@ -952,7 +961,9 @@ export function attachIntersightFiHops(
 
     const fabrics = [...new Set(pins.map((p) => p.switchId))].sort() as
       ["A"] | ["B"] | ["A", "B"];
-    const singleFabric = fabrics.length === 1;
+    const uniqueUnresolved = [...new Set(unresolvedVmnics)].sort();
+    const allVmnicsResolved = uniqueUnresolved.length === 0;
+    const singleFabric = fabrics.length === 1 && allVmnicsResolved;
     const presentFabric = fabrics[0];
     const missingFabric: IntersightFabricId = presentFabric === "A" ? "B" : "A";
 
@@ -964,7 +975,11 @@ export function attachIntersightFiHops(
           blastRadiusSeverity: "outage",
           risk: "outage_risk",
           degraded: true,
-          reason: `Host vmnic pinning resolves only to Fabric Interconnect ${presentFabric}; no active FI-${missingFabric} pin verified (inventory pinning, not packet observation).`,
+          reason: `All host vmnics resolved and pin only to Fabric Interconnect ${presentFabric}; ${
+            confirmedDownVmnics.length > 0
+              ? `uplink(s) ${confirmedDownVmnics.join(", ")} are down and `
+              : ""
+          }no active FI-${missingFabric} pin verified (inventory pinning, not packet observation).`,
         }
       : undefined;
 
@@ -982,9 +997,14 @@ export function attachIntersightFiHops(
 
     const seenSet = new Set([...hop.seen, ...pinSummaries]);
     const sourcesSet = new Set([...hop.sources, "Cisco Intersight"]);
+    const partialReason = !allVmnicsResolved
+      ? fabrics.length === 1
+        ? `Resolved vmnics pin to FI-${presentFabric} only, but ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry; single-fabric status is unverified.`
+        : `Dual-fabric pinning observed across FI-A and FI-B, though ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry.`
+      : undefined;
     const redundancyNote = singleFabric
       ? `Single-fabric pinning (FI-${presentFabric} only): no redundant FI-${missingFabric} path verified; FI-${presentFabric} failure poses an outage risk.`
-      : "Dual-fabric pinning verified across FI-A and FI-B.";
+      : (partialReason ?? "Dual-fabric pinning verified across FI-A and FI-B.");
 
     const detailParts = [
       hop.detail,
@@ -993,13 +1013,24 @@ export function attachIntersightFiHops(
       "Inventory pinning from Cisco Intersight (not packet observation).",
     ].filter(Boolean);
 
+    const coverage: IntersightHopAnnotation["coverage"] = allVmnicsResolved
+      ? "covered"
+      : "partial";
+    const redundancy: IntersightHopAnnotation["redundancy"] =
+      fabrics.length === 2
+        ? "dual_fabric"
+        : singleFabric
+          ? "single_fabric"
+          : "partial";
+
     const annotation: IntersightHopAnnotation = {
-      coverage: "covered",
-      redundancy: singleFabric ? "single_fabric" : "dual_fabric",
+      coverage,
+      redundancy,
       ...(singleFabricFlag ? { singleFabricFlag } : {}),
       fabrics,
       pins,
       basis: "inventory_pinning",
+      ...(partialReason ? { reason: partialReason } : {}),
     };
 
     const inInterfaces = [

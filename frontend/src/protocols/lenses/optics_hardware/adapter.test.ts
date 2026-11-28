@@ -214,8 +214,8 @@ describe("SC4SNMP bounded | mstats SPL builders & security", () => {
       '"sc4snmp.ENTITY-SENSOR-MIB.entPhySensorPrecision"',
     );
     expect(sensorSpl).not.toContain("*");
-    expect(sensorSpl).toContain("| sort 0 - entPhySensorValue | head 257");
-    expect(sensorSpl.indexOf("| sort 0 - entPhySensorValue")).toBeLessThan(
+    expect(sensorSpl).toContain("| sort 0 + entPhySensorValue | head 257");
+    expect(sensorSpl.indexOf("| sort 0 + entPhySensorValue")).toBeLessThan(
       sensorSpl.indexOf("| head 257"),
     );
     expect(() =>
@@ -1059,5 +1059,272 @@ describe("blocked search handling, stale config recheck, sorting, and ITEM_ID sa
       );
       expect(summary.status).not.toBe("ok");
     }
+  });
+});
+
+describe("reviewer regression fixes (trend cap, dual-rank, memory fail-closed, Meraki mvfind, Catalyst PoE/resolved, drill-in, lower-bound)", () => {
+  it("does not mark summary capped or block OK verdict when only SC4SNMP trend exceeds 256 rows (H1)", async () => {
+    const trendRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: EARLIEST + (i % 30) * 20,
+      host: "leaf1.dc1.example",
+      entPhysicalName: `PowerSupply-${(i % 10) + 1}`,
+      psu_status: 1,
+      cpu_pct: 22,
+    }));
+    const client: SearchClient = {
+      search: vi.fn().mockImplementation(async (req: { search: string }) => {
+        if (req.search.includes("span=")) {
+          return { rows: trendRows, warnings: [], errors: [] };
+        }
+        if (req.search.includes("ciscoEnvMonSupplyState")) {
+          return {
+            rows: [
+              {
+                _time: EARLIEST + 60,
+                host: "leaf1.dc1.example",
+                entPhysicalName: "PowerSupply-1",
+                psu_status: 1,
+                cpu_pct: 22,
+              },
+            ],
+            warnings: [],
+            errors: [],
+          };
+        }
+        return { rows: [], warnings: [], errors: [] };
+      }),
+    };
+    const cfg = makeConfig([
+      makeProfile({ id: "p-sc4", extra: { sourceKind: "sc4snmp_metrics" } }),
+    ]);
+
+    const res = await investigateOpticsHardware(
+      client,
+      makeRequest(),
+      cfg,
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.capped).toBe(false);
+    expect(res.trendCapped).toBe(true);
+    expect(res.verdictStatus).toBe("ok");
+    expect(res.bannerState).toBeUndefined();
+    const cpuKpi = res.kpis.find((k) => k.id === "cpu-hot");
+    expect(cpuKpi?.hint).toContain("sparkline trend truncated");
+  });
+
+  it("prioritizes negative Rx power / LOS with asc sort and runs bounded desc follow-up when capped (H2)", async () => {
+    const seenSpls: string[] = [];
+    const ascCapRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      entPhysicalName: `Eth1/${i + 1}`,
+      ifName: `Ethernet1/${i + 1}`,
+      ifIndex: String(i + 1),
+      entPhySensorValue: i === 0 ? -240 : -50 + i,
+      entPhySensorType: 14,
+      entPhySensorScale: 9,
+      entPhySensorPrecision: 1,
+      entPhySensorOperStatus: 1,
+    }));
+    const highTempRow = {
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      entPhysicalName: "TempSensor-1",
+      ifName: "Chassis",
+      ifIndex: "999",
+      entPhySensorValue: 820,
+      entPhySensorType: 8,
+      entPhySensorScale: 9,
+      entPhySensorPrecision: 1,
+      entPhySensorOperStatus: 1,
+    };
+
+    const client: SearchClient = {
+      search: vi.fn().mockImplementation(async (req: { search: string }) => {
+        seenSpls.push(req.search);
+        if (
+          req.search.includes("ENTITY-SENSOR-MIB") &&
+          req.search.includes("sort 0 + entPhySensorValue")
+        ) {
+          return { rows: ascCapRows, warnings: [], errors: [] };
+        }
+        if (
+          req.search.includes("ENTITY-SENSOR-MIB") &&
+          req.search.includes("sort 0 - entPhySensorValue")
+        ) {
+          return { rows: [highTempRow], warnings: [], errors: [] };
+        }
+        return { rows: [], warnings: [], errors: [] };
+      }),
+    };
+    const cfg = makeConfig([
+      makeProfile({ id: "p-sc4", extra: { sourceKind: "sc4snmp_metrics" } }),
+    ]);
+
+    const res = await investigateOpticsHardware(
+      client,
+      makeRequest(),
+      cfg,
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.capped).toBe(true);
+    expect(seenSpls.some((s) => s.includes("sort 0 + entPhySensorValue"))).toBe(
+      true,
+    );
+    expect(seenSpls.some((s) => s.includes("sort 0 - entPhySensorValue"))).toBe(
+      true,
+    );
+    expect(
+      res.rows.some(
+        (r) => r.domRxPowerDbm !== undefined && r.domRxPowerDbm <= -24,
+      ),
+    ).toBe(true);
+    expect(
+      res.rows.some((r) => r.domTempC !== undefined && r.domTempC >= 82),
+    ).toBe(true);
+    // Capped KPI counts show >= lower-bound label (M18)
+    const degradedKpi = res.kpis.find((k) => k.id === "degraded-optics");
+    expect(degradedKpi?.value.startsWith("≥ ")).toBe(true);
+    expect(degradedKpi?.hint).toContain("lower bound; sample capped");
+  });
+
+  it("includes CISCO-ENTITY-SENSOR-MIB and interface/entity filters in SC4SNMP drill-in URL (M12)", () => {
+    const url = buildOpticsRawEventsUrl({
+      index: "adm_metrics",
+      sourceKind: "sc4snmp_metrics",
+      sourcetypes: ["sc4snmp:metric"],
+      device: "leaf1.dc1.example",
+      interfaceName: "Ethernet1/49",
+      entPhysicalName: "Ethernet1/49_Rx",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    const q = new URL(url, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(q).toContain("ENTITY-SENSOR-MIB.entPhySensorValue");
+    expect(q).toContain("CISCO-ENTITY-SENSOR-MIB.entSensorValue");
+    expect(q).toContain('ifName="Ethernet1/49"');
+    expect(q).toContain('entPhysicalName="Ethernet1/49_Rx"');
+
+    // Spaces in entPhysicalName are safely omitted without breaking literal() on ifName
+    const spacedUrl = buildOpticsRawEventsUrl({
+      index: "adm_metrics",
+      sourceKind: "sc4snmp_metrics",
+      sourcetypes: ["sc4snmp:metric"],
+      device: "leaf1.dc1.example",
+      interfaceName: "Ethernet1/49",
+      entPhysicalName: "Ethernet1/49 Rx Power",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    const qSpaced =
+      new URL(spacedUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(qSpaced).toContain('ifName="Ethernet1/49"');
+    expect(qSpaced).not.toContain("Rx Power");
+  });
+
+  it("fails closed on SC4SNMP memory when hrStorageDescr and hrStorageType are absent (M15)", () => {
+    const ungrounded = normalizeSc4snmpOpticsRow({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      psu_status: 1,
+      hr_storage_used: 950,
+      hr_storage_size: 1000,
+    });
+    expect(ungrounded?.memPct).toBeUndefined();
+
+    const ramRow = normalizeSc4snmpOpticsRow({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      psu_status: 1,
+      hrStorageDescr: "Physical memory",
+      hrStorageType: "hrStorageRam",
+      hr_storage_used: 750,
+      hr_storage_size: 1000,
+    });
+    expect(ramRow?.memPct).toBeCloseTo(75.0, 1);
+  });
+
+  it("extracts Meraki DOM scalar values from readings{} arrays in SPL without invented readings.rxPower (M17)", () => {
+    const spl = buildOpticsMerakiSearch({
+      index: "meraki_idx",
+      maxRows: 128,
+    });
+    expect(spl).not.toContain("readings.rxPower");
+    expect(spl).toContain("mvfind('readings{}.metric'");
+    expect(spl).toContain("mvindex('readings{}.value'");
+
+    // Projected Meraki DOM row without threshold fields remains not_covered when not breaching warn threshold
+    const projectedHealthy = normalizeMerakiOpticsRows({
+      _time: EARLIEST + 60,
+      host: "ms390-core-01",
+      sourcetype: "meraki:portstransceiversreadingshistorybyswitch",
+      ifName: "50",
+      dom_rx_power: -2.8,
+      dom_tx_power: -2.1,
+    });
+    const analysis = buildOpticsHardwareAnalysis({
+      events: projectedHealthy.map((event) => ({
+        event,
+        indexName: "meraki_idx",
+      })),
+      thresholds: resolveOpticsHardwareThresholds(
+        makeProfile({ extra: { sourceKind: "meraki_optics" } }),
+      ),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_optics_hardware",
+          profile: "optics-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows[0].status).toBe("not_covered");
+  });
+
+  it("excludes Catalyst PoE and resolved issues from PSU fault classification (L20)", () => {
+    const spl = buildOpticsCatalystSearch({
+      index: "catalyst_idx",
+      maxRows: 128,
+    });
+    expect(spl).toContain('!="RESOLVED"');
+    expect(spl).toContain("poe");
+
+    const resolvedIssue = normalizeCatalystHealthRow({
+      _time: EARLIEST + 60,
+      sourcetype: "cisco:dnac:issue",
+      DeviceName: "cat9300-edge-01",
+      IssueStatus: "RESOLVED",
+      IssueSpecificName: "PSU 1 power supply failed",
+    });
+    expect(resolvedIssue).toBeUndefined();
+
+    const poeIssue = normalizeCatalystHealthRow({
+      _time: EARLIEST + 60,
+      sourcetype: "cisco:dnac:issue",
+      DeviceName: "cat9300-edge-01",
+      IssueStatus: "ACTIVE",
+      IssueSpecificName: "PoE power budget exceeded",
+      IssueSpecificDescription:
+        "Inline power supply budget reached on Gi1/0/12",
+      IssueSpecificSeverity: "2",
+    });
+    expect(poeIssue).toBeDefined();
+    expect(poeIssue?.psuFault).not.toBe(true);
+
+    const realPsuIssue = normalizeCatalystHealthRow({
+      _time: EARLIEST + 60,
+      sourcetype: "cisco:dnac:issue",
+      DeviceName: "cat9300-edge-01",
+      IssueStatus: "ACTIVE",
+      IssueSpecificName: "Power supply failure in slot 2",
+      IssueSpecificSeverity: "1",
+    });
+    expect(realPsuIssue?.psuFault).toBe(true);
+    expect(realPsuIssue?.flagged).toBe(true);
   });
 });

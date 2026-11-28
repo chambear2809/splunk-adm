@@ -123,6 +123,7 @@ function safeRawEventsUrl(options: {
   sourcetypes: readonly string[];
   gateway: string;
   tunnel?: string;
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -542,6 +543,7 @@ export function RemoteSaseLensPage({
         sourcetypes: selectedRow.sourcetypes,
         gateway: selectedRow.gateway,
         tunnel: selectedRow.tunnel,
+        filter,
         earliest,
         latest,
       })

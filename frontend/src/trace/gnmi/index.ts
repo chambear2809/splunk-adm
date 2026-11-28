@@ -12,6 +12,7 @@ export {
   assertNoForbiddenGnmiFields,
   buildGnmiEventSearch,
   buildGnmiMstatsSearch,
+  buildGnmiMstatsSearchJob,
   extractAuthorityIp,
   stripForbiddenGnmiFields,
   validateGnmiCollectorSecurityConfig,
@@ -19,6 +20,7 @@ export {
 export type {
   GnmiAnnotatedTraceHop,
   GnmiBgpNeighborSample,
+  GnmiBoundedSearch,
   GnmiContextRequest,
   GnmiCounterSample,
   GnmiFamily,

@@ -5,6 +5,7 @@ export {
   FMC_POLICY_SOURCETYPE,
   type BroadScopeKind,
   type EndpointPlacement,
+  type FmcAddressFamily,
   type FmcConversationInput,
   type FmcConversationMatch,
   type FmcNetworkSelector,

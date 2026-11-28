@@ -239,4 +239,81 @@ describe("obiFlowAdapter", () => {
     );
     expect(rejected.status).toBe("rejected");
   });
+
+  it("converts OTel SemConv seconds-based *.duration mstats fields x1000 to latencyMs while preserving duration_ms", () => {
+    const baseOpts = {
+      cluster: "calico-prod-west",
+      optIn: true,
+      cni: "calico" as const,
+      hubbleActive: false,
+    };
+
+    const serverObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        http_server_latency: 0.0142,
+        http_server_count: 42,
+      },
+      baseOpts,
+    );
+    expect(serverObs.status).toBe("ok");
+    if (serverObs.status === "ok") {
+      expect(serverObs.latencyMs).toBe(14.2);
+      expect(serverObs.observedSamples).toBe(42);
+    }
+
+    const clientObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "frontend",
+        http_client_latency: 0.0085,
+      },
+      baseOpts,
+    );
+    expect(clientObs.status).toBe("ok");
+    if (clientObs.status === "ok") {
+      expect(clientObs.latencyMs).toBe(8.5);
+    }
+
+    const rpcObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "auth",
+        rpc_server_latency: 0.005,
+      },
+      baseOpts,
+    );
+    expect(rpcObs.status).toBe("ok");
+    if (rpcObs.status === "ok") {
+      expect(rpcObs.latencyMs).toBe(5);
+    }
+
+    const dbObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "orders",
+        db_client_latency: 0.0224,
+      },
+      baseOpts,
+    );
+    expect(dbObs.status).toBe("ok");
+    if (dbObs.status === "ok") {
+      expect(dbObs.latencyMs).toBe(22.4);
+    }
+
+    // Span duration_ms remains in milliseconds without double-scaling
+    const spanObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        duration_ms: 14.2,
+      },
+      baseOpts,
+    );
+    expect(spanObs.status).toBe("ok");
+    if (spanObs.status === "ok") {
+      expect(spanObs.latencyMs).toBe(14.2);
+    }
+  });
 });

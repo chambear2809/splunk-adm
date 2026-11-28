@@ -17,10 +17,10 @@ export interface IntersightAttachOptions {
 }
 
 export type IntersightCoverageStatus =
-  "covered" | "not_covered" | "ambiguous_mac";
+  "covered" | "partial" | "not_covered" | "ambiguous_mac";
 
 export type IntersightRedundancyStatus =
-  "dual_fabric" | "single_fabric" | "not_covered";
+  "dual_fabric" | "single_fabric" | "partial" | "not_covered";
 
 export interface IntersightRedundancyFlag {
   status: "single_fabric";

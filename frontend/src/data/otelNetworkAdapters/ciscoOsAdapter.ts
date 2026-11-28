@@ -412,7 +412,7 @@ function normalizeUtilizationValue(
 ): { pct?: number; basis: "percent" | "ratio_scaled" | "unreported" } {
   const val = nonNegativeNumber(raw);
   if (val === undefined) return { basis: "unreported" };
-  const unitLower = explicitUnit?.toLowerCase();
+  const unitLower = explicitUnit?.trim().toLowerCase();
   if (scale === "ratio" || unitLower === "1" || unitLower === "ratio") {
     const pct = val <= 1 ? val * 100 : val;
     return {
@@ -420,16 +420,13 @@ function normalizeUtilizationValue(
       basis: "ratio_scaled",
     };
   }
-  if (scale === "auto" && val > 0 && val <= 1 && unitLower !== "%") {
+  if (scale === "percent" || unitLower === "%" || unitLower === "percent") {
     return {
-      pct: Math.min(100, Math.round(val * 10000) / 100),
-      basis: "ratio_scaled",
+      pct: Math.min(100, Math.round(val * 100) / 100),
+      basis: "percent",
     };
   }
-  return {
-    pct: Math.min(100, Math.round(val * 100) / 100),
-    basis: "percent",
-  };
+  return { basis: "unreported" };
 }
 
 function normalizeDirection(raw: unknown): "receive" | "transmit" | undefined {
@@ -577,6 +574,14 @@ export function normalizeCiscoOsDeviceRows(
       const limitations: string[] = [
         "OTel cisco_os receiver is alpha/development stability and UNQUALIFIED against a live Splunk feed.",
       ];
+      if (
+        (acc.cpuRaw !== undefined && cpu.basis === "unreported") ||
+        (acc.memRaw !== undefined && mem.basis === "unreported")
+      ) {
+        limitations.push(
+          "Utilization metric omitted an explicit unit (% or 1/ratio); raw value withheld rather than guessing percent vs ratio.",
+        );
+      }
       let status: OtelNormalizedStatus = "ok";
       if (up === false) {
         status = "attention";

@@ -327,4 +327,43 @@ describe("sflowProfile", () => {
     expect(nsxHeadIdx).toBeGreaterThan(-1);
     expect(nsxTableIdx).toBeGreaterThan(nsxHeadIdx);
   });
+
+  it("8. uses cidrmatch with ::ffff: mapped IPv4 and canonical /128 IPv6 in | where before | head", () => {
+    const sflowV4 = buildSflowBoundedSearch({
+      index: "net_sflow",
+      srcIp: "10.42.0.20",
+      destIp: "10.42.0.50",
+      exporterIp: "192.0.2.10",
+    });
+    expect(sflowV4).toContain(
+      '| where (cidrmatch("192.0.2.10/32",exporter_ip) OR cidrmatch("::ffff:192.0.2.10/128",exporter_ip)) AND (cidrmatch("10.42.0.20/32",src_ip) OR cidrmatch("::ffff:10.42.0.20/128",src_ip)) AND (cidrmatch("10.42.0.50/32",dest_ip) OR cidrmatch("::ffff:10.42.0.50/128",dest_ip))',
+    );
+    expect(sflowV4).not.toMatch(/\bsrc_ip="/);
+    expect(sflowV4).not.toMatch(/\bdest_ip="/);
+    expect(sflowV4).not.toMatch(/\bexporter_ip="/);
+    expect(sflowV4.indexOf("| where ")).toBeLessThan(
+      sflowV4.indexOf("| head "),
+    );
+
+    const sflowV6 = buildSflowBoundedSearch({
+      index: "net_sflow",
+      srcIp: "2001:0db8:0000:0000::1",
+    });
+    expect(sflowV6).toContain('| where (cidrmatch("2001:db8::1/128",src_ip))');
+
+    const nsxV4 = buildNsxIpfixBoundedSearch({
+      index: "net_nsx",
+      srcIp: "10.42.0.20",
+      destIp: "10.42.0.50",
+      exporterIp: "192.0.2.30",
+    });
+    expect(nsxV4).toContain(
+      '(cidrmatch("10.42.0.20/32",src_ip) OR cidrmatch("::ffff:10.42.0.20/128",src_ip))',
+    );
+    expect(nsxV4).toContain(
+      '(cidrmatch("10.42.0.50/32",dest_ip) OR cidrmatch("::ffff:10.42.0.50/128",dest_ip))',
+    );
+    expect(nsxV4).not.toMatch(/\bsrc_ip="/);
+    expect(nsxV4.indexOf("| where ")).toBeLessThan(nsxV4.indexOf("| head "));
+  });
 });

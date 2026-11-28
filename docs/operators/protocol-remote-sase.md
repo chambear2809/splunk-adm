@@ -4,13 +4,13 @@ The **Remote & SASE** protocol workbench diagnoses hybrid and remote connectivit
 
 ## 1. Supported Collectors & Sourcetypes
 
-| Source (`extra.sourceKind`) | Splunkbase TA | Version | Sourcetype(s) | Qualification |
-| --- | --- | --- | --- | --- |
-| `umbrella` | [Cisco Secure Access Add-on (`7569`)](https://splunkbase.splunk.com/app/7569) | `1.0.57` | `cisco:secure:access*`, `cisco:umbrella*` | **UNQUALIFIED** (pending archive & live feed) |
-| `zscaler` | [Zscaler TA (`3865`)](https://splunkbase.splunk.com/app/3865) / [App (`3866`)](https://splunkbase.splunk.com/app/3866) | `3.0.22` | `zscaler:zscalernss`, `zscaler:zia`, `zscaler:zpa`, `zscalernss-*` | **UNQUALIFIED** (pending archive & live feed) |
-| `asa_vpn` | [Splunk Add-on for Cisco ASA (`1620`)](https://splunkbase.splunk.com/app/1620) | `6.1.2` | `cisco:asa` (AnyConnect / SVC / IKEv2 session & tunnel IDs only) | **UNQUALIFIED** (TA `1620` pending archive) |
-| `globalprotect` | [Splunk Add-on for Palo Alto Networks (`7523`)](https://splunkbase.splunk.com/app/7523) | `4.0.0` | `pan:globalprotect`, `pan:system` (`subtype="vpn"`) | **UNQUALIFIED** (pending archive & live feed) |
-| `nvm` | [Cisco Security Cloud (`7404`)](https://splunkbase.splunk.com/app/7404) | `3.7.2` | `cisco:nvm:flowdata:v2` | **TA-extracted** (synthetic fixture only; live feed unverified) |
+| Source (`extra.sourceKind`) | Splunkbase TA                                                                                                          | Version  | Sourcetype(s)                                                      | Qualification                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `umbrella`                  | [Cisco Secure Access Add-on (`7569`)](https://splunkbase.splunk.com/app/7569)                                          | `1.0.57` | `cisco:secure:access*`, `cisco:umbrella*`                          | **UNQUALIFIED** (pending archive & live feed)                   |
+| `zscaler`                   | [Zscaler TA (`3865`)](https://splunkbase.splunk.com/app/3865) / [App (`3866`)](https://splunkbase.splunk.com/app/3866) | `3.0.22` | `zscaler:zscalernss`, `zscaler:zia`, `zscaler:zpa`, `zscalernss-*` | **UNQUALIFIED** (pending archive & live feed)                   |
+| `asa_vpn`                   | [Splunk Add-on for Cisco ASA (`1620`)](https://splunkbase.splunk.com/app/1620)                                         | `6.1.2`  | `cisco:asa` (AnyConnect / SVC / IKEv2 session & tunnel IDs only)   | **UNQUALIFIED** (TA `1620` pending archive)                     |
+| `globalprotect`             | [Splunk Add-on for Palo Alto Networks (`7523`)](https://splunkbase.splunk.com/app/7523)                                | `4.0.0`  | `pan:globalprotect`, `pan:system` (`subtype="vpn"`)                | **UNQUALIFIED** (pending archive & live feed)                   |
+| `nvm`                       | [Cisco Security Cloud (`7404`)](https://splunkbase.splunk.com/app/7404)                                                | `3.7.2`  | `cisco:nvm:flowdata:v2`                                            | **TA-extracted** (synthetic fixture only; live feed unverified) |
 
 ### Index Configuration (`adm_index_sase` & Index Splitting)
 
@@ -57,7 +57,6 @@ The **Remote & SASE** protocol workbench diagnoses hybrid and remote connectivit
 - `blockWarnCount`: integer `1..100000` (default `1`).
 - `flapWarnCount`: integer `1..100000` (default `1`).
 - `latencyWarnMs`: integer `1..60000` (default `250`).
-- `lossWarnPct`: integer `1..100` (default `2`).
 - Unknown keys and non-integer thresholds are rejected fail-closed.
 
 ## 4. Verification Checklist

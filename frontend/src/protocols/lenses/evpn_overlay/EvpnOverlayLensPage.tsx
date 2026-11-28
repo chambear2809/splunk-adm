@@ -22,7 +22,6 @@ import {
   buildEvpnOverlayRawEventsUrl,
   investigateEvpnOverlay,
   isMstatsOnlyEvpnSourceKind,
-  type EvpnOverlayConcreteKind,
   type EvpnOverlayInvestigationResult,
   type EvpnOverlayRow,
 } from "./adapter";
@@ -50,15 +49,9 @@ function serializeFilter(filter: ProtocolLensComponentProps["filter"]): string {
   );
 }
 
-function safeRawEventsUrl(options: {
-  index: string;
-  sourceKind: EvpnOverlayConcreteKind;
-  recordKind: "nve_peer" | "bgp_evpn";
-  vendor?: "iosxe" | "nxos";
-  device: string;
-  earliest: number;
-  latest: number;
-}): string | undefined {
+function safeRawEventsUrl(
+  options: Parameters<typeof buildEvpnOverlayRawEventsUrl>[0],
+): string | undefined {
   try {
     return buildEvpnOverlayRawEventsUrl(options);
   } catch {
@@ -450,6 +443,11 @@ export function EvpnOverlayLensPage({
         recordKind: selectedRow.recordKind,
         ...(selectedRow.vendor ? { vendor: selectedRow.vendor } : {}),
         device: selectedRow.device,
+        ...(selectedRow.nve ? { nve: selectedRow.nve } : {}),
+        ...(selectedRow.nvePeer ? { nvePeer: selectedRow.nvePeer } : {}),
+        ...(selectedRow.vni ? { vni: selectedRow.vni } : {}),
+        ...(selectedRow.vrf ? { vrf: selectedRow.vrf } : {}),
+        ...(selectedRow.bgpPeer ? { bgpPeer: selectedRow.bgpPeer } : {}),
         earliest,
         latest,
       })

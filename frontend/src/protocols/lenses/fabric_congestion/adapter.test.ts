@@ -329,9 +329,9 @@ describe("normalization, thresholds, not_covered, and ITEM_ID format", () => {
     expect(result.kpis.find((k) => k.id === "mds-tx-wait")?.unit).toBe(
       "2.5µs ticks",
     );
-    // 42 (ND pfcPauseCount) + 3 (Hyperfabric outDiscards) + 4 (LANZ queue_drops) = 49;
-    // MDS creditLoss (2) is excluded from Ethernet Pause/Drops pkts.
-    expect(result.kpis.find((k) => k.id === "pause-drops")?.value).toBe("49");
+    // 3 (Hyperfabric outDiscards delta) + 4 (LANZ queue_drops delta) = 7;
+    // ND pfcPauseCount stays in PFC Frames only, and MDS creditLoss (2) stays in MDS Credit Loss.
+    expect(result.kpis.find((k) => k.id === "pause-drops")?.value).toBe("7");
 
     // Missing subsystem telemetry (Hyperfabric inventory, Arista LANZ without metrics) -> not_covered
     const hfInventoryRow = result.rows.find(
@@ -375,13 +375,22 @@ describe("normalization, thresholds, not_covered, and ITEM_ID format", () => {
     );
     const events = [
       {
+        _time: EARLIEST + 30,
+        host: "nd-cluster-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1-aci",
+        switchName: "leaf-101",
+        interfaceName: "Eth1/49",
+        pfc_count: 10,
+      },
+      {
         _time: EARLIEST + 60,
         host: "nd-cluster-01",
         sourcetype: "cisco:dc:nd:congestion",
         fabricName: "dc1-aci",
         switchName: "leaf-101",
         interfaceName: "Eth1/49",
-        pfc_count: 2,
+        pfc_count: 12,
       },
       {
         _time: EARLIEST + 90,
@@ -892,10 +901,21 @@ describe("M11/M15/M16, MSO iface filter, and degraded-source non-OK invariants",
     expect(msoRes.coverageStatus).toBe("not_covered");
     expect(msoRes.verdictStatus).not.toBe("none_observed");
 
-    // Mixed scope: healthy ND + MSO with iface filter -> never OK
+    // Mixed scope: healthy ND (2 polls) + MSO with iface filter -> never OK
     const mixedClient: SearchClient = {
       search: vi.fn().mockResolvedValue({
         rows: [
+          {
+            _time: EARLIEST + 30,
+            host: "nd-01",
+            sourcetype: "cisco:dc:nd:congestion",
+            sourceKind: "nd_congestion",
+            fabric: "dc1",
+            switch: "leaf-101",
+            interface: "Eth1/49",
+            subsystem: "pfc",
+            pfc_count: 0,
+          },
           {
             _time: EARLIEST + 60,
             host: "nd-01",
@@ -937,6 +957,17 @@ describe("M11/M15/M16, MSO iface filter, and degraded-source non-OK invariants",
           if (opts.search.includes("cisco:dc:nd:congestion")) {
             return {
               rows: [
+                {
+                  _time: EARLIEST + 30,
+                  host: "nd-01",
+                  sourcetype: "cisco:dc:nd:congestion",
+                  sourceKind: "nd_congestion",
+                  fabric: "dc1",
+                  switch: "leaf-101",
+                  interface: "Eth1/49",
+                  subsystem: "pfc",
+                  pfc_count: 0,
+                },
                 {
                   _time: EARLIEST + 60,
                   host: "nd-01",
@@ -995,5 +1026,229 @@ describe("M11/M15/M16, MSO iface filter, and degraded-source non-OK invariants",
       );
       expect(summary.status).not.toBe("ok");
     }
+  });
+});
+
+describe("reviewer regression fixes (ND cleared/flagged, single counter sample, lower-bound KPIs, MSO congestion scope)", () => {
+  it("filters cleared ND anomalies in SPL and flags only elevated severity or positive anomalyScore (H3)", () => {
+    const spl = buildFabricCongestionNdAnomaliesSearch({
+      index: "cisco_dc",
+      maxRows: 128,
+    });
+    expect(spl).toContain("cleared");
+    expect(spl).toContain('!="cleared"');
+
+    const thresholds = resolveFabricCongestionThresholds(makeProfile());
+    const clearedEv = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:anomalies",
+        fabricName: "dc1",
+        nodeName: "leaf-101",
+        severity: "critical",
+        anomalyScore: 90,
+        anomalyStr: "Buffer spike",
+        cleared: true,
+      },
+      "nd_anomalies",
+      thresholds,
+    );
+    expect(clearedEv?.flagged).toBe(false);
+
+    const infoAdvisory = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:advisories",
+        fabricName: "dc1",
+        nodeName: "leaf-101",
+        severity: "informational",
+        anomalyScore: 0,
+        title: "Informational BGP config notice",
+        descr: "Informational BGP config notice",
+      },
+      "nd_anomalies",
+      thresholds,
+    );
+    expect(infoAdvisory?.flagged).toBe(false);
+
+    const activeHigh = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:anomalies",
+        fabricName: "dc1",
+        nodeName: "leaf-101",
+        severity: "warning",
+        anomalyScore: 75,
+        anomalyStr: "Buffer spike",
+        cleared: false,
+      },
+      "nd_anomalies",
+      thresholds,
+    );
+    expect(activeHigh?.flagged).toBe(true);
+  });
+
+  it("never treats a single cumulative counter sample as a delta or attention alert (M8)", () => {
+    const thresholds = resolveFabricCongestionThresholds(
+      makeProfile({ extra: { pfcWarnCount: 1, ecnWarnCount: 1 } }),
+    );
+    const singlePfc = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1",
+        switchName: "leaf-101",
+        interfaceName: "Eth1/49",
+        counterName: "pfcPauseCount",
+        event_value: 42,
+      },
+      "nd_congestion",
+      thresholds,
+    )!;
+    const singleHf = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "hf-01",
+        sourcetype: "cisco:dc:hyperfabric:performance",
+        fabric_name: "hf-pod",
+        node_name: "hf-leaf-01",
+        vendor: {
+          interfaceName: "Ethernet1/8",
+          outDiscards: 3,
+        },
+      },
+      "hyperfabric",
+      thresholds,
+    )!;
+    expect(singleHf.flagged).toBe(false);
+
+    const analysis = buildFabricCongestionAnalysis({
+      events: [
+        { event: singlePfc, indexName: "cisco_dc" },
+        { event: singleHf, indexName: "cisco_hf" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_fabric_congestion",
+          profile: "fc-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.verdictStatus).toBe("unknown");
+    expect(analysis.verdict).toContain("Single counter sample");
+    expect(analysis.rows.every((r) => r.status === "unknown")).toBe(true);
+    expect(analysis.rows.every((r) => r.pfcCount === undefined)).toBe(true);
+    expect(analysis.rows.every((r) => r.pauseOrDropCount === undefined)).toBe(
+      true,
+    );
+    expect(analysis.kpis.find((k) => k.id === "pfc-count")?.value).toBe(
+      "Not covered",
+    );
+    expect(analysis.kpis.find((k) => k.id === "pause-drops")?.value).toBe(
+      "Not covered",
+    );
+  });
+
+  it("prefixes capped KPI counts with >= lower-bound indicator (M18)", () => {
+    const thresholds = resolveFabricCongestionThresholds(
+      makeProfile({ extra: { pfcWarnCount: 1 } }),
+    );
+    const p1 = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 30,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1",
+        switchName: "leaf-101",
+        interfaceName: "Eth1/49",
+        counterName: "pfcPauseCount",
+        event_value: 10,
+      },
+      "nd_congestion",
+      thresholds,
+    )!;
+    const p2 = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1",
+        switchName: "leaf-101",
+        interfaceName: "Eth1/49",
+        counterName: "pfcPauseCount",
+        event_value: 20,
+      },
+      "nd_congestion",
+      thresholds,
+    )!;
+    const analysis = buildFabricCongestionAnalysis({
+      events: [
+        { event: p1, indexName: "cisco_dc" },
+        { event: p2, indexName: "cisco_dc" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_fabric_congestion",
+          profile: "fc-dc1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const pfcKpi = analysis.kpis.find((k) => k.id === "pfc-count");
+    expect(pfcKpi?.value).toBe("≥ 10");
+    expect(pfcKpi?.hint).toContain("lower bound; sample capped");
+  });
+
+  it("restricts MSO attention to congestion faults and labels health_score as non-congestion site health (L24)", () => {
+    const thresholds = resolveFabricCongestionThresholds(makeProfile());
+    const degradedHealthNoCong = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "ndo-01",
+        sourcetype: "cisco:dc:nd:mso",
+        mso_site_id: "site-1",
+        name: "dc1-aci",
+        health_score: 92,
+        "faults_count{}": ["1"],
+        "faults_type{}": ["license"],
+        "faults_message{}": ["NTP sync warning on apic-1"],
+      },
+      "mso",
+      thresholds,
+    )!;
+    expect(degradedHealthNoCong.flagged).toBe(false);
+    expect(degradedHealthNoCong.signalLabel).toContain("non-congestion");
+
+    const congestionFault = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "ndo-01",
+        sourcetype: "cisco:dc:nd:mso",
+        mso_site_id: "site-1",
+        name: "dc1-aci",
+        health_score: 92,
+        "faults_count{}": ["2"],
+        "faults_type{}": ["congestion"],
+        "faults_message{}": ["Buffer threshold exceeded"],
+      },
+      "mso",
+      thresholds,
+    )!;
+    expect(congestionFault.flagged).toBe(true);
+    expect(congestionFault.signalLabel).toContain("congestion");
   });
 });

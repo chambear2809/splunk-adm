@@ -63,8 +63,6 @@ export interface CloudTransitObservation {
   metricName: string;
   metricValue: number;
   metricUnit: string;
-  utilizationPct?: number;
-  allocatedPorts?: number;
   statistic?: string;
   periodSeconds?: number;
   bgpState?: "up" | "down" | "unknown";

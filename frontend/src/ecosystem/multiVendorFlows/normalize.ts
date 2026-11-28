@@ -319,11 +319,14 @@ export function summarizeMultiVendorResult(
     status = "not_covered";
   } else if (result.state === "unavailable" || result.configurationChanged) {
     status = "unknown";
-  } else if (result.records.length === 0) {
-    status =
-      result.rejected > 0 || result.oversized > 0 ? "unknown" : "none_observed";
   } else if (decisions.deny > 0) {
     status = "attention";
+  } else if (decisions.lowerBound) {
+    status = "unknown";
+  } else if (result.records.length === 0) {
+    status = "none_observed";
+  } else if (decisions.allow === 0) {
+    status = "unknown";
   } else {
     status = "ok";
   }

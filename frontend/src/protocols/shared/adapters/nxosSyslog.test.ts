@@ -142,5 +142,63 @@ describe("shared SC4S + NX-OS/ACI syslog adapter", () => {
       0,
     );
     expect(ev?.severity).toBe(4);
+    expect(ev?.severityKnown).toBe(true);
+  });
+
+  it("prefers numeric severity over text, maps ACI major/minor/cleared, and marks missing severity unknown", () => {
+    expect(parseSyslogSeverity("major")).toBe(3);
+    expect(parseSyslogSeverity("minor")).toBe(4);
+    expect(parseSyslogSeverity("cleared")).toBe(6);
+
+    const spl = buildSyslogStateSearch({
+      index: "cisco_dc",
+      maxRows: 100,
+    });
+    expect(spl).toContain('match(tostring(severity_id), "^[0-7]$")');
+    expect(spl).toContain("sc4s_sev");
+    expect(spl).toContain('"major"');
+
+    const numericOverText = normalizeSyslogRow(
+      {
+        _time: "1800000000",
+        host: "apic-leaf-1",
+        sourcetype: "cisco:aci",
+        category: "LINK",
+        severity: "warning",
+        mnemonics: "UPDOWN",
+        syslog_msg: "%LINK-2-UPDOWN: interface down",
+      },
+      0,
+    );
+    expect(numericOverText?.severity).toBe(2);
+    expect(numericOverText?.severityKnown).toBe(true);
+
+    const aciMajor = normalizeSyslogRow(
+      {
+        _time: "1800000000",
+        host: "apic-leaf-1",
+        sourcetype: "cisco:dc:aci:syslog",
+        category: "LINK",
+        severity: "major",
+        mnemonics: "LINK_FLAP",
+        syslog_msg: "Interface flapped",
+      },
+      1,
+    );
+    expect(aciMajor?.severity).toBe(3);
+    expect(aciMajor?.severityKnown).toBe(true);
+
+    const missingSev = normalizeSyslogRow(
+      {
+        _time: "1800000000",
+        host: "leaf-101",
+        sourcetype: "cisco:dc:nexus9k:syslog",
+        category: "LINK",
+        mnemonics: "UPDOWN",
+        syslog_msg: "Interface status changed",
+      },
+      2,
+    );
+    expect(missingSev?.severityKnown).toBe(false);
   });
 });

@@ -251,6 +251,7 @@ export function buildFabricCongestionNdAnomaliesSearch(options: {
   );
   return (
     `search ${predicates.join(" ")} ` +
+    `| where (isnull(cleared) OR (lower(tostring(cleared))!="true" AND tostring(cleared)!="1")) AND lower(coalesce(nd_native_severity, severity, ""))!="cleared" ` +
     `| head ${headLimit} ` +
     `| eval sourceKind="nd_anomalies", ` +
     `fabric=coalesce(fabricName, fabric, "unknown"), ` +
@@ -777,7 +778,9 @@ export function normalizeFabricCongestionRow(
       (counterLower.includes("ecn") ? eventVal : undefined);
     const pauseFrames =
       asNonNegNumber(row.pause_frames) ??
-      (counterLower.includes("pause") ? eventVal : undefined);
+      (!counterLower.includes("pfc") && counterLower.includes("pause")
+        ? eventVal
+        : undefined);
     const queueDrops =
       asNonNegNumber(row.queue_drops ?? row.dropPktCount) ??
       (counterLower.includes("drop") || counterLower.includes("discard")
@@ -810,12 +813,7 @@ export function normalizeFabricCongestionRow(
       Boolean(congRaw);
 
     const nonCounterFlagged = congNum !== undefined && congNum > 0;
-    const flagged =
-      (pfcCount !== undefined && pfcCount >= thresholds.pfcWarnCount) ||
-      (ecnCount !== undefined && ecnCount >= thresholds.ecnWarnCount) ||
-      (pauseFrames !== undefined && pauseFrames >= 1) ||
-      (queueDrops !== undefined && queueDrops >= 1) ||
-      nonCounterFlagged;
+    const flagged = nonCounterFlagged;
 
     const interfaceOrQueue =
       iface && queue ? `${iface} (${queue})` : iface || queue || undefined;
@@ -913,7 +911,10 @@ export function normalizeFabricCongestionRow(
       row.severity_id ?? row.severity ?? row.nd_native_severity,
     );
     const cleared =
-      row.cleared === true || asString(row.cleared).toLowerCase() === "true";
+      row.cleared === true ||
+      asString(row.cleared).toLowerCase() === "true" ||
+      asString(row.cleared) === "1" ||
+      severity.toLowerCase() === "cleared";
 
     const hasTelemetry =
       anomalyScore !== undefined ||
@@ -925,9 +926,7 @@ export function normalizeFabricCongestionRow(
       !cleared &&
       hasTelemetry &&
       ((anomalyScore !== undefined && anomalyScore > 0) ||
-        isSeverityElevated(severity) ||
-        Boolean(advisory) ||
-        Boolean(descr));
+        isSeverityElevated(severity));
 
     const nativeDetails: string[] = [];
     if (fabric !== "unknown") nativeDetails.push(`fabricName: ${fabric}`);
@@ -1003,16 +1002,24 @@ export function normalizeFabricCongestionRow(
     const parsedFaults =
       faultsCount ?? (faultsFromDescr ? Number(faultsFromDescr[1]) : undefined);
 
+    const faultsType =
+      asFirstString(row["faults_type{}"] ?? row.faults_type) || "";
+
     const hasTelemetry =
       parsedHealth !== undefined ||
       parsedFaults !== undefined ||
       Boolean(advisory) ||
       Boolean(descr);
 
+    const congestionFaultMatch =
+      /\b(congestion|pfc|ecn|pause|drop|discard|buffer|qos|queue|credit|tail.?drop)\b/i.test(
+        `${faultsType} ${advisory} ${descr}`,
+      );
+
     const flagged =
       hasTelemetry &&
+      congestionFaultMatch &&
       ((parsedFaults !== undefined && parsedFaults > 0) ||
-        (parsedHealth !== undefined && parsedHealth < 100) ||
         isSeverityElevated(severity));
 
     const nativeDetails: string[] = [];
@@ -1045,11 +1052,13 @@ export function normalizeFabricCongestionRow(
       ...(flagged ? { nonCounterFlagged: true } : {}),
       signalLabel: !hasTelemetry
         ? "Not covered"
-        : parsedFaults !== undefined && parsedFaults > 0
-          ? "MSO faults"
+        : flagged && parsedFaults !== undefined && parsedFaults > 0
+          ? "MSO congestion faults"
           : parsedHealth !== undefined
-            ? `Site health ${parsedHealth}`
-            : advisory || "MSO health",
+            ? `Site health ${parsedHealth} (non-congestion)`
+            : parsedFaults !== undefined && parsedFaults > 0
+              ? `MSO non-congestion faults (${parsedFaults})`
+              : advisory || "MSO health",
       ...(parsedFaults !== undefined ? { signalCount: parsedFaults } : {}),
       nativeDetails,
     };
@@ -1125,12 +1134,7 @@ export function normalizeFabricCongestionRow(
         /\b(congestion|pfc|ecn|pause|drop|discard|buffer)\b/i.test(
           `${advisory} ${descr}`,
         ));
-    const flagged =
-      (pfcCount !== undefined && pfcCount >= thresholds.pfcWarnCount) ||
-      (ecnCount !== undefined && ecnCount >= thresholds.ecnWarnCount) ||
-      (pauseFrames !== undefined && pauseFrames >= 1) ||
-      (queueDrops !== undefined && queueDrops >= 1) ||
-      nonCounterFlagged;
+    const flagged = nonCounterFlagged;
 
     const nativeDetails: string[] = [];
     if (fabric !== "unknown") nativeDetails.push(`fabric_name: ${fabric}`);
@@ -1376,11 +1380,7 @@ export function normalizeFabricCongestionRow(
   const nonCounterFlagged =
     (lanzQueue !== undefined && lanzQueue > 0) ||
     (lanzLatency !== undefined && lanzLatency > 0);
-  const flagged =
-    nonCounterFlagged ||
-    (queueDrops !== undefined && queueDrops >= 1) ||
-    (pfcCount !== undefined && pfcCount >= thresholds.pfcWarnCount) ||
-    (ecnCount !== undefined && ecnCount >= thresholds.ecnWarnCount);
+  const flagged = nonCounterFlagged;
 
   const interfaceOrQueue =
     iface && queue ? `${iface} (${queue})` : iface || queue || undefined;
@@ -1494,15 +1494,18 @@ const MSO_IFACE_NOT_APPLICABLE_DETAIL =
   "MSO / NDO site-health telemetry does not carry interface fields; interface filter is not applicable (not covered).";
 
 interface CounterDeltaResult {
-  value: number;
+  value?: number;
   reset: boolean;
+  singleSample?: boolean;
 }
 
 /**
  * Computes per-entity cumulative counter delta (`max - min` across monotonic
- * polls, single-poll reading when only one poll exists). If any chronological
- * step decreases (counter reset), treats it as a reset and uses the post-reset
- * latest value with `reset: true`.
+ * polls when >= 2 polls exist). A single counter sample cannot establish a
+ * window delta and returns `{ value: undefined, reset: false, singleSample: true }`
+ * so lifetime counters are never treated as new events in the UTC window.
+ * If any chronological step decreases (counter reset), treats it as a reset
+ * and uses the post-reset latest value with `reset: true`.
  */
 function computeGroupCounterDelta(
   events: readonly NormalizedFabricCongestionEvent[],
@@ -1524,12 +1527,15 @@ function computeGroupCounterDelta(
 
   let total = 0;
   let anyReset = false;
+  let anySingleSample = false;
+  let hasMultiSample = false;
   for (const samples of byEntity.values()) {
     samples.sort((a, b) => a.timestamp - b.timestamp || a.idx - b.idx);
     if (samples.length === 1) {
-      total += samples[0].value;
+      anySingleSample = true;
       continue;
     }
+    hasMultiSample = true;
     let reset = false;
     for (let i = 1; i < samples.length; i += 1) {
       if (samples[i].value < samples[i - 1].value) {
@@ -1544,7 +1550,14 @@ function computeGroupCounterDelta(
       total += samples[samples.length - 1].value - samples[0].value;
     }
   }
-  return { value: total, reset: anyReset };
+  if (!hasMultiSample) {
+    return { value: undefined, reset: false, singleSample: true };
+  }
+  return {
+    value: total,
+    reset: anyReset,
+    ...(anySingleSample ? { singleSample: true } : {}),
+  };
 }
 
 /**
@@ -1723,6 +1736,7 @@ export function buildFabricCongestionAnalysis(options: {
   }
 
   const rows: FabricCongestionRow[] = [];
+  const singleSampleRowIds = new Set<string>();
   for (const group of groups.values()) {
     const pfcRes = computeGroupCounterDelta(group.events, (e) => e.pfcCount);
     const ecnRes = computeGroupCounterDelta(group.events, (e) => e.ecnCount);
@@ -1730,13 +1744,9 @@ export function buildFabricCongestionAnalysis(options: {
       group.events,
       (e) => e.b2bZeroCount,
     );
-    const txWaitRes = computeGroupCounterDelta(
-      group.events,
-      (e) => e.txWaitTicks,
-    );
-    const creditLossRes = computeGroupCounterDelta(
-      group.events,
-      (e) => e.creditLossCount,
+    const txWaitTicks = maxDefined(group.events.map((e) => e.txWaitTicks));
+    const creditLossCount = maxDefined(
+      group.events.map((e) => e.creditLossCount),
     );
     const pauseRes = computeGroupCounterDelta(
       group.events,
@@ -1750,10 +1760,8 @@ export function buildFabricCongestionAnalysis(options: {
     const pfcCount = pfcRes?.value;
     const ecnCount = ecnRes?.value;
     const b2bZeroCount = b2bRes?.value;
-    const txWaitTicks = txWaitRes?.value;
-    const creditLossCount = creditLossRes?.value;
     const pauseOrDropCount =
-      pauseRes === undefined && dropsRes === undefined
+      pauseRes?.value === undefined && dropsRes?.value === undefined
         ? undefined
         : (pauseRes?.value ?? 0) + (dropsRes?.value ?? 0);
     const lanzQueue = maxDefined(group.events.map((e) => e.lanzQueue));
@@ -1763,11 +1771,19 @@ export function buildFabricCongestionAnalysis(options: {
       pfcRes?.reset ||
       ecnRes?.reset ||
       b2bRes?.reset ||
-      txWaitRes?.reset ||
-      creditLossRes?.reset ||
       pauseRes?.reset ||
       dropsRes?.reset,
     );
+    const anySingleSampleCounter = Boolean(
+      pfcRes?.singleSample ||
+      ecnRes?.singleSample ||
+      b2bRes?.singleSample ||
+      pauseRes?.singleSample ||
+      dropsRes?.singleSample,
+    );
+    if (anySingleSampleCounter) {
+      singleSampleRowIds.add(group.id);
+    }
 
     const hasCongestionTelemetry = group.events.some(
       (e) => e.hasCongestionTelemetry,
@@ -1789,7 +1805,7 @@ export function buildFabricCongestionAnalysis(options: {
       status = "not_covered";
     } else if (anyFlagged) {
       status = "attention";
-    } else if (anyCounterReset) {
+    } else if (anyCounterReset || anySingleSampleCounter) {
       status = "unknown";
     } else {
       status = "ok";
@@ -1801,16 +1817,27 @@ export function buildFabricCongestionAnalysis(options: {
       group.events.find((e) => e.hasCongestionTelemetry) ??
       group.events[0];
 
-    const signalCount =
-      pfcCount ??
-      ecnCount ??
-      b2bZeroCount ??
-      txWaitTicks ??
-      creditLossCount ??
-      pauseOrDropCount ??
-      lanzQueue ??
-      lanzLatency ??
-      maxDefined(group.events.map((e) => e.signalCount));
+    const hasUnknownCounterDelta =
+      (anySingleSampleCounter || anyCounterReset) &&
+      pfcCount === undefined &&
+      ecnCount === undefined &&
+      b2bZeroCount === undefined &&
+      pauseOrDropCount === undefined &&
+      txWaitTicks === undefined &&
+      creditLossCount === undefined &&
+      lanzQueue === undefined &&
+      lanzLatency === undefined;
+    const signalCount = hasUnknownCounterDelta
+      ? undefined
+      : (pfcCount ??
+        ecnCount ??
+        b2bZeroCount ??
+        txWaitTicks ??
+        creditLossCount ??
+        pauseOrDropCount ??
+        lanzQueue ??
+        lanzLatency ??
+        maxDefined(group.events.map((e) => e.signalCount)));
 
     const rowReasons: string[] = [];
     if (!hasCongestionTelemetry) {
@@ -1863,6 +1890,10 @@ export function buildFabricCongestionAnalysis(options: {
       rowReasons.push(
         "Counter reset detected during window; pre-reset delta is unknown (using post-reset latest value).",
       );
+    } else if (anySingleSampleCounter) {
+      rowReasons.push(
+        "Single counter sample observed; two or more polls are required to compute a window delta (delta unknown).",
+      );
     } else {
       rowReasons.push(
         `${group.sourceLabel}: ${leadEvent.signalLabel} within configured thresholds.`,
@@ -1871,6 +1902,11 @@ export function buildFabricCongestionAnalysis(options: {
     if (anyCounterReset && anyFlagged) {
       rowReasons.push(
         "Counter reset detected during window; using post-reset latest value.",
+      );
+    }
+    if (anySingleSampleCounter && anyFlagged) {
+      rowReasons.push(
+        "Some counter entities had only a single sample; their window delta is unknown.",
       );
     }
     if (group.unqualified) {
@@ -1992,12 +2028,18 @@ export function buildFabricCongestionAnalysis(options: {
         )
       : [];
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const slot3Kpi: ProtocolKpi =
     totalB2b !== undefined || totalTxWait === undefined
       ? {
           id: "b2b-zero",
           label: "B2B Zero",
-          value: totalB2b !== undefined ? formatCount(totalB2b) : "Not covered",
+          value:
+            totalB2b !== undefined
+              ? `${capPrefix}${formatCount(totalB2b)}`
+              : "Not covered",
           ...(totalB2b !== undefined
             ? { unit: totalB2b === 1 ? "event" : "events" }
             : {}),
@@ -2007,14 +2049,15 @@ export function buildFabricCongestionAnalysis(options: {
               : totalB2b >= thresholds.b2bZeroWarnCount
                 ? "attention"
                 : "ok",
+          ...(capped ? { hint: `B2B credit-zero delta${capHintSuffix}` } : {}),
           ...(b2bSpark.length ? { sparkline: b2bSpark } : {}),
         }
       : {
           id: "mds-tx-wait",
           label: "MDS txWait",
-          value: formatCount(totalTxWait),
+          value: `${capPrefix}${formatCount(totalTxWait)}`,
           unit: "2.5µs ticks",
-          hint: `MDS FC transmit-wait (${formatCount(totalTxWait * 2.5)} µs total)`,
+          hint: `MDS FC transmit-wait (${formatCount(totalTxWait * 2.5)} µs total)${capHintSuffix}`,
           status:
             totalTxWait >= thresholds.b2bZeroWarnCount ? "attention" : "ok",
           ...(txWaitSpark.length ? { sparkline: txWaitSpark } : {}),
@@ -2027,7 +2070,7 @@ export function buildFabricCongestionAnalysis(options: {
           label: "Pause / Drops",
           value:
             totalPauseDrops !== undefined
-              ? formatCount(totalPauseDrops)
+              ? `${capPrefix}${formatCount(totalPauseDrops)}`
               : "Not covered",
           ...(totalPauseDrops !== undefined
             ? { unit: totalPauseDrops === 1 ? "pkt" : "pkts" }
@@ -2038,14 +2081,16 @@ export function buildFabricCongestionAnalysis(options: {
               : totalPauseDrops >= 1
                 ? "attention"
                 : "ok",
+          ...(capped ? { hint: `Pause and drop delta${capHintSuffix}` } : {}),
           ...(pauseDropSpark.length ? { sparkline: pauseDropSpark } : {}),
         }
       : {
           id: "mds-credit-loss",
           label: "MDS Credit Loss",
-          value: formatCount(totalCreditLoss),
+          value: `${capPrefix}${formatCount(totalCreditLoss)}`,
           unit: totalCreditLoss === 1 ? "event" : "events",
           status: totalCreditLoss >= 1 ? "attention" : "ok",
+          ...(capped ? { hint: `MDS credit loss events${capHintSuffix}` } : {}),
           ...(creditLossSpark.length ? { sparkline: creditLossSpark } : {}),
         };
 
@@ -2053,7 +2098,10 @@ export function buildFabricCongestionAnalysis(options: {
     {
       id: "pfc-count",
       label: "PFC Frames",
-      value: totalPfc !== undefined ? formatCount(totalPfc) : "Not covered",
+      value:
+        totalPfc !== undefined
+          ? `${capPrefix}${formatCount(totalPfc)}`
+          : "Not covered",
       ...(totalPfc !== undefined
         ? { unit: totalPfc === 1 ? "frame" : "frames" }
         : {}),
@@ -2063,12 +2111,16 @@ export function buildFabricCongestionAnalysis(options: {
           : totalPfc >= thresholds.pfcWarnCount
             ? "attention"
             : "ok",
+      ...(capped ? { hint: `PFC pause frame delta${capHintSuffix}` } : {}),
       ...(pfcSpark.length ? { sparkline: pfcSpark } : {}),
     },
     {
       id: "ecn-count",
       label: "ECN Marks",
-      value: totalEcn !== undefined ? formatCount(totalEcn) : "Not covered",
+      value:
+        totalEcn !== undefined
+          ? `${capPrefix}${formatCount(totalEcn)}`
+          : "Not covered",
       ...(totalEcn !== undefined
         ? { unit: totalEcn === 1 ? "mark" : "marks" }
         : {}),
@@ -2078,6 +2130,7 @@ export function buildFabricCongestionAnalysis(options: {
           : totalEcn >= thresholds.ecnWarnCount
             ? "attention"
             : "ok",
+      ...(capped ? { hint: `ECN marked packet delta${capHintSuffix}` } : {}),
       ...(ecnSpark.length ? { sparkline: ecnSpark } : {}),
     },
     slot3Kpi,
@@ -2144,6 +2197,7 @@ export function buildFabricCongestionAnalysis(options: {
   }
 
   // SwimlaneTimeline grouped by isolated source domain & switch
+  const rowStatusById = new Map(rows.map((r) => [r.id, r.status]));
   const timelineEvents: ProtocolTimelineEvent[] = events
     .filter(({ event }) => event.timestamp > 0)
     .slice(0, 64)
@@ -2154,13 +2208,16 @@ export function buildFabricCongestionAnalysis(options: {
         event.switchName,
         event.subsystem,
       );
+      const rowStatus = rowStatusById.get(rowId);
       const kind: ProtocolTimelineEvent["kind"] = !event.hasCongestionTelemetry
         ? "info"
-        : event.flagged
+        : event.nonCounterFlagged || rowStatus === "attention"
           ? "attention"
-          : "ok";
+          : rowStatus === "unknown"
+            ? "info"
+            : "ok";
       const valText =
-        event.signalCount !== undefined
+        event.signalCount !== undefined && rowStatus !== "unknown"
           ? ` (${formatCount(event.signalCount)})`
           : "";
       return {
@@ -2179,6 +2236,9 @@ export function buildFabricCongestionAnalysis(options: {
   const notCoveredRows = rows.filter((r) => r.status === "not_covered");
   const coveredRows = rows.filter((r) => r.hasCongestionTelemetry);
   const anyUnqualified = rows.some((r) => r.unqualified);
+  const anySingleSampleGroup = unknownRows.some((r) =>
+    singleSampleRowIds.has(r.id),
+  );
 
   let verdict: string;
   let verdictStatus: ProtocolStatus;
@@ -2192,7 +2252,9 @@ export function buildFabricCongestionAnalysis(options: {
     verdict = `Fabric congestion or elevated counters detected across ${flaggedRows.length} ${noun} (${domains.join(", ")}).`;
     verdictStatus = "attention";
   } else if (unknownRows.length > 0) {
-    verdict = `Counter reset detected on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; pre-reset delta is unknown.`;
+    verdict = anySingleSampleGroup
+      ? `Single counter sample on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; two or more polls are required to compute a window delta.`
+      : `Counter reset detected on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; pre-reset delta is unknown.`;
     verdictStatus = "unknown";
   } else if (coveredRows.length > 0) {
     const uncovNote =

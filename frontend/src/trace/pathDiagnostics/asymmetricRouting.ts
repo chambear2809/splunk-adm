@@ -182,15 +182,14 @@ function parseObserverRow(
     if (!observer || (dir !== "forward" && dir !== "reverse")) return undefined;
     const rowSrc = safeNormAddress(text(raw, "src"));
     const rowDst = safeNormAddress(text(raw, "dst"));
-    if (rowSrc && rowDst) {
-      const matchesFwd = rowSrc === srcNorm && rowDst === dstNorm;
-      const matchesRev = rowSrc === dstNorm && rowDst === srcNorm;
-      if (!matchesFwd && !matchesRev) return undefined;
-    }
+    if (!rowSrc || !rowDst) return undefined;
+    const matchesFwd = rowSrc === srcNorm && rowDst === dstNorm;
+    const matchesRev = rowSrc === dstNorm && rowDst === srcNorm;
+    if (!matchesFwd && !matchesRev) return undefined;
     const weight = nonNegativeInt(raw, "records") ?? 1;
     if (flowSource === "ftd") {
       const ret = ftdReturnTraffic(raw);
-      const permits = nonNegativeInt(raw, "permits");
+      const permits = nonNegativeInt(raw, "permits") ?? 0;
       return {
         observerKey: `cisco_estreamer|${observer.toLowerCase()}`,
         observerLabel: observer,
@@ -200,8 +199,8 @@ function parseObserverRow(
         sourcetype: "cisco:sfw:estreamer",
         direction: dir,
         weight: Math.max(1, weight),
-        isFirewallAllow: permits === undefined ? true : permits > 0,
-        bidirectionalFirewallConfirmed: ret.bidirectional,
+        isFirewallAllow: permits > 0,
+        bidirectionalFirewallConfirmed: permits > 0 && ret.bidirectional,
         firewallReturnUnknown: !ret.known,
       };
     }
@@ -602,7 +601,8 @@ export function auditAsymmetricRouting(
 
   const observers: PerObserverDirectionStats[] = [...byObserver.values()]
     .map((acc) => {
-      const hasForward = acc.forwardObservations > 0;
+      const hasForward =
+        acc.forwardObservations > 0 || acc.firewallBidirectionalConfirmed;
       const hasReverse =
         acc.reverseObservations > 0 || acc.firewallBidirectionalConfirmed;
       const directionRole: PerObserverDirectionStats["directionRole"] =
@@ -648,7 +648,7 @@ export function auditAsymmetricRouting(
     .sort((a, b) => a.observerKey.localeCompare(b.observerKey));
 
   const forwardObserverCount = observers.filter(
-    (o) => o.forwardObservations > 0,
+    (o) => o.forwardObservations > 0 || o.firewallBidirectionalConfirmed,
   ).length;
   const reverseObserverCount = observers.filter(
     (o) => o.reverseObservations > 0 || o.firewallBidirectionalConfirmed,
@@ -685,6 +685,7 @@ export function auditAsymmetricRouting(
       });
     } else if (
       !forwardSeen &&
+      !obs.firewallBidirectionalConfirmed &&
       obs.reverseObservations > 0 &&
       obs.firewallAllowReverseCount > 0
     ) {
@@ -895,9 +896,11 @@ export function auditAsymmetricRouting(
 
   const hasFwAsym = asymmetricFirewallFindings.length > 0;
   const hasPolar = ecmpPolarizationFindings.length > 0;
+  // Forward-only and reverse-only observers together are the signature of
+  // asymmetric switching, so symmetry needs every observer to see both ways.
   const hasBidirectionalCoverage =
-    observers.some((o) => o.directionRole === "bidirectional") ||
-    (forwardObserverCount > 0 && reverseObserverCount > 0);
+    observers.length > 0 &&
+    observers.every((o) => o.directionRole === "bidirectional");
   const status: AsymmetricRoutingAuditResult["status"] =
     hasFwAsym && hasPolar
       ? "asymmetric_and_polarized"

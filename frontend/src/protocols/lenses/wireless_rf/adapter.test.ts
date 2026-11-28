@@ -362,7 +362,7 @@ describe("Meraki JSON mapping, DNAC grounding, Aruba UNQUALIFIED, Not covered, a
     expect(lossEv?.rssiDbm).toBeUndefined();
     expect(lossEv?.snrDb).toBeUndefined();
 
-    // Meraki Air Marshal mapped from nested bssids/channels/detectedBy
+    // Meraki Air Marshal without wiredMacs stays advisory / not_covered and never maps detector RSSI into rssiDbm
     const rogueEv = merakiEvents.find(
       (e) => e.sourcetype === "meraki:airmarshal",
     );
@@ -370,8 +370,11 @@ describe("Meraki JSON mapping, DNAC grounding, Aruba UNQUALIFIED, Not covered, a
     expect(rogueEv?.channel).toBe("6");
     expect(rogueEv?.mac).toBe("de:ad:be:ef:00:11");
     expect(rogueEv?.serial).toBe("Q2MD-1001-0001");
-    expect(rogueEv?.rssiDbm).toBe(-58);
-    expect(rogueEv?.rogueDetected).toBe(true);
+    expect(rogueEv?.rssiDbm).toBeUndefined();
+    expect(rogueEv?.rogueDetected).toBe(false);
+    expect(rogueEv?.rogueObserved).toBe(false);
+    expect(rogueEv?.flagged).toBe(false);
+    expect(rogueEv?.hasRfTelemetry).toBe(false);
 
     // DNAC excludes WIRED clienthealth and grounds wireless POOR & ap:position
     expect(dnacEvents).toHaveLength(3);
@@ -423,7 +426,9 @@ describe("Meraki JSON mapping, DNAC grounding, Aruba UNQUALIFIED, Not covered, a
     // APs down (wlc-meraki-01 offline + ap-bldg2-fl1-09 disjoin) = 2
     expect(res.kpis.find((k) => k.id === "aps-down")?.value).toBe("2");
     expect(res.kpis.find((k) => k.id === "high-loss")?.value).toBe("1");
-    expect(res.kpis.find((k) => k.id === "rogues")?.value).toBe("1");
+    // Fixture Air Marshal event lacks wiredMacs -> advisory / Not covered rather than confirmed rogue
+    expect(res.kpis.find((k) => k.id === "rogues")?.value).toBe("Not covered");
+    expect(res.kpis.find((k) => k.id === "rogues")?.status).toBe("not_covered");
     expect(res.kpis.find((k) => k.id === "high-loss")?.sparkline?.length).toBe(
       12,
     );
@@ -794,5 +799,299 @@ describe("FIELDS.md provenance and Aruba 4668 unqualified marker", () => {
     );
     expect(operatorDoc.toLowerCase()).toContain("unqualified");
     expect(operatorDoc).toContain("4668");
+  });
+});
+
+describe("reviewer fixes: Air Marshal wiredMacs/RSSI, pooled packet loss, WLC latest state & mnemonics, capped KPIs", () => {
+  it("treats Meraki Air Marshal as confirmed rogue only when wiredMacs is non-empty and never maps detector RSSI", () => {
+    const merakiSpl = buildWirelessRfMerakiSearch({
+      index: "cisco_meraki",
+      maxRows: 256,
+    });
+    expect(merakiSpl).not.toContain(
+      "rssi=coalesce(rssi, mvindex('bssids{}.detectedBy{}.rssi'",
+    );
+
+    const thresholds = resolveWirelessRfThresholds();
+    const neighborOnly = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 30,
+        sourcetype: "meraki:airmarshal",
+        host: "meraki-org-01",
+        ssid: "NeighborGuest",
+        channels: [11],
+        bssids: [
+          {
+            bssid: "de:ad:be:ef:00:99",
+            contained: false,
+            wiredMacs: [],
+            detectedBy: [{ device: "Q2MD-1001-0001", rssi: -62 }],
+          },
+        ],
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    expect(neighborOnly.rssiDbm).toBeUndefined();
+    expect(neighborOnly.rogueDetected).toBe(false);
+    expect(neighborOnly.flagged).toBe(false);
+
+    const advisoryAnalysis = buildWirelessRfAnalysis({
+      events: [{ event: neighborOnly, indexName: "cisco_meraki" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wireless_rf", profile: "wrf-1", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(advisoryAnalysis.rows[0].status).toBe("not_covered");
+    expect(advisoryAnalysis.rows[0].attention).toBe(false);
+    expect(advisoryAnalysis.verdictStatus).toBe("not_covered");
+    expect(advisoryAnalysis.kpis.find((k) => k.id === "rogues")?.status).toBe(
+      "not_covered",
+    );
+
+    const wiredRogue = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 40,
+        sourcetype: "meraki:airmarshal",
+        host: "meraki-org-01",
+        ssid: "CorpEvilTwin",
+        channels: [36],
+        bssids: [
+          {
+            bssid: "de:ad:be:ef:00:aa",
+            contained: false,
+            wiredMacs: ["00:11:22:33:44:55"],
+            detectedBy: [{ device: "Q2MD-1001-0001", rssi: -45 }],
+          },
+        ],
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    expect(wiredRogue.rssiDbm).toBeUndefined();
+    expect(wiredRogue.rogueDetected).toBe(true);
+    expect(wiredRogue.flagged).toBe(true);
+
+    const wiredAnalysis = buildWirelessRfAnalysis({
+      events: [{ event: wiredRogue, indexName: "cisco_meraki" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wireless_rf", profile: "wrf-1", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(wiredAnalysis.rows[0].status).toBe("attention");
+    expect(wiredAnalysis.kpis.find((k) => k.id === "rogues")?.value).toBe("1");
+    expect(wiredAnalysis.kpis.find((k) => k.id === "rogues")?.status).toBe(
+      "attention",
+    );
+  });
+
+  it("pools packet counts rather than averaging percentages, or takes worse direction when totals are absent", () => {
+    const merakiSpl = buildWirelessRfMerakiSearch({
+      index: "cisco_meraki",
+      maxRows: 256,
+    });
+    expect(merakiSpl).not.toContain(
+      "('downstream.lossPercentage'+'upstream.lossPercentage')/2",
+    );
+    expect(merakiSpl).toContain(
+      "max('downstream.lossPercentage', 'upstream.lossPercentage')",
+    );
+
+    const thresholds = resolveWirelessRfThresholds();
+    // Asymmetric totals: 10/10000 (0.1%) down + 5/10 (50%) up -> pooled = 15/10010 = 0.15% (NOT 25.05%)
+    const pooled = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+        host: "meraki-org-01",
+        serial: "Q2MD-POOL-01",
+        name: "ap-pool-01",
+        "downstream.total": 10000,
+        "downstream.lost": 10,
+        "downstream.lossPercentage": 0.1,
+        "upstream.total": 10,
+        "upstream.lost": 5,
+        "upstream.lossPercentage": 50.0,
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    expect(pooled.packetLossPct).toBe(0.15);
+
+    // Totals absent -> worse direction max(0.2, 8.4) = 8.4 (NOT 4.3)
+    const noTotals = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 20,
+        sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+        host: "meraki-org-01",
+        serial: "Q2MD-MAX-01",
+        name: "ap-max-01",
+        "downstream.lossPercentage": 0.2,
+        "upstream.lossPercentage": 8.4,
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    expect(noTotals.packetLossPct).toBe(8.4);
+  });
+
+  it("counts WLC AP down only when latest join/disjoin state is down and tightens mnemonic matching", () => {
+    const thresholds = resolveWirelessRfThresholds();
+
+    // 1) Client disconnect, RRM CHANNEL_CHANGE, and successful 4-way handshake must NOT be misclassified
+    const clientDisc = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "cisco:ios",
+        host: "c9800-wlc-01",
+        category: "DOT11",
+        severity_id: 6,
+        mnemonics: "CLIENT_DISCONNECT",
+        dn: "ap-01",
+        syslog_msg: "%DOT11-6-CLIENT_DISCONNECT: Client disconnected from WLAN",
+      },
+      "wlc_syslog",
+      thresholds,
+    )!;
+    expect(clientDisc.apIsDown).toBe(false);
+    expect(clientDisc.apDownObserved).toBe(false);
+
+    const rrmChan = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 20,
+        sourcetype: "cisco:ios",
+        host: "c9800-wlc-01",
+        category: "RRM",
+        severity_id: 6,
+        mnemonics: "CHANNEL_CHANGE",
+        dn: "ap-01",
+        syslog_msg: "%RRM-6-CHANNEL_CHANGE: Channel changed from 36 to 40",
+      },
+      "wlc_syslog",
+      thresholds,
+    )!;
+    expect(rrmChan.dfsRadar).toBe(false);
+    expect(rrmChan.issueLabel).toBe("RRM channel change");
+    expect(rrmChan.flagged).toBe(false);
+
+    const okHandshake = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 30,
+        sourcetype: "cisco:ios",
+        host: "c9800-wlc-01",
+        category: "DOT11",
+        severity_id: 6,
+        mnemonics: "FT_HANDSHAKE_COMPLETE",
+        dn: "ap-01",
+        syslog_msg:
+          "%DOT11-6-FT_HANDSHAKE_COMPLETE: 802.11r 4-way handshake completed",
+      },
+      "wlc_syslog",
+      thresholds,
+    )!;
+    expect(okHandshake.roamingFailure).toBe(false);
+    expect(okHandshake.flagged).toBe(false);
+
+    // 2) AP_DISJOIN at t=100 followed by AP_JOIN at t=160 -> latest state is UP (aps-down = 0, row.apIsDown = false)
+    const disjoinEv = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 100,
+        sourcetype: "cisco:ios",
+        host: "c9800-wlc-01",
+        category: "CAPWAPAC_SMGR_TRACE_MESSAGE",
+        severity_id: 3,
+        mnemonics: "AP_DISJOIN",
+        dn: "ap-flapped-01",
+        syslog_msg:
+          "%CAPWAPAC_SMGR_TRACE_MESSAGE-3-AP_DISJOIN: AP ap-flapped-01 disjoined",
+      },
+      "wlc_syslog",
+      thresholds,
+    )!;
+    const rejoinEv = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 160,
+        sourcetype: "cisco:ios",
+        host: "c9800-wlc-01",
+        category: "CAPWAPAC_SMGR_TRACE_MESSAGE",
+        severity_id: 5,
+        mnemonics: "AP_JOIN",
+        dn: "ap-flapped-01",
+        syslog_msg:
+          "%CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN: AP ap-flapped-01 joined",
+      },
+      "wlc_syslog",
+      thresholds,
+    )!;
+
+    // Pass newest-first (Splunk order) to confirm chronological ordering
+    const analysis = buildWirelessRfAnalysis({
+      events: [rejoinEv, disjoinEv].map((event) => ({
+        event,
+        indexName: "wlc_idx",
+      })),
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wireless_rf",
+          profile: "wrf-wlc",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.kpis.find((k) => k.id === "aps-down")?.value).toBe("0");
+    expect(analysis.rows[0].apIsDown).toBe(false);
+    expect(analysis.rows[0].status).toBe("ok");
+  });
+
+  it("labels capped KPI counts as lower bounds and never marks zero-count capped KPIs ok", () => {
+    const thresholds = resolveWirelessRfThresholds();
+    const healthyAp = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+        host: "meraki-org-01",
+        serial: "Q2MD-OK-01",
+        name: "ap-healthy-01",
+        "downstream.total": 1000,
+        "downstream.lost": 1,
+        "upstream.total": 1000,
+        "upstream.lost": 1,
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+
+    const cappedAnalysis = buildWirelessRfAnalysis({
+      events: [{ event: healthyAp, indexName: "cisco_meraki" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wireless_rf",
+          profile: "wrf-meraki",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    const highLossKpi = cappedAnalysis.kpis.find((k) => k.id === "high-loss")!;
+    expect(highLossKpi.value).toBe("≥ 0");
+    expect(highLossKpi.status).toBe("unknown");
+    expect(highLossKpi.hint).toContain("lower bound");
+    expect(cappedAnalysis.verdictStatus).not.toBe("ok");
   });
 });

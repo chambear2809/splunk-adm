@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
-import { SearchAccessDeniedError } from "../../../data/searchClient";
+import {
+  SearchAccessDeniedError,
+  type RunResult,
+  type SearchClient,
+} from "../../../data/searchClient";
+import { SEARCH_QUEUE_TIMEOUT_DETAIL } from "../../shared/searchDeadline";
 import { parseProtocolLink, parseProtocolProfiles } from "../../inputs";
 import type {
   BaseProtocolProfile,
@@ -1573,5 +1578,156 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
     );
     expect(search).not.toHaveBeenCalled();
     expect(res.verdictStatus).toBe("not_covered");
+  });
+
+  it("uses upper(category) for extra privacy exclusions and flags unknown Junos severity as unknown rather than ok", () => {
+    const syslogSpl = buildStateSyslogSearch({
+      index: "cisco_dc",
+      maxRows: 256,
+    });
+    expect(syslogSpl).toContain('upper(category)!="AUDIT"');
+    expect(syslogSpl).toContain('upper(category)!="SESSION"');
+    expect(syslogSpl).toContain('upper(category)!="LOGIN"');
+
+    const junosEv = normalizeStateMultiVendorRow(
+      {
+        _time: EARLIEST + 60,
+        host: "junos-edge-01",
+        sourcetype: "juniper:junos:structured",
+        category: "rpd",
+        mnemonics: "RPD_BGP_NEIGHBOR_STATE_CHANGED",
+        syslog_msg: "BGP neighbor state changed",
+      },
+      0,
+    )!;
+    expect(junosEv.severityKnown).toBe(false);
+    expect(junosEv.severityLabel).toBe("Unknown");
+    expect(junosEv.codeOrMnemonic).toBe("RPD-RPD_BGP_NEIGHBOR_STATE_CHANGED");
+
+    const analysis = buildStateEventsAnalysis({
+      events: [{ event: junosEv, indexName: "netops" }],
+      thresholds: resolveStateEventsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_state_events", profile: "p1", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows[0].status).toBe("unknown");
+    expect(analysis.verdictStatus).toBe("unknown");
+    expect(analysis.kpis.find((k) => k.id === "critical-events")?.status).toBe(
+      "unknown",
+    );
+  });
+
+  it("dispatches auto jobs serially (max in-flight 1), avoids 60s queue timeouts across 50s jobs, and stops on abort", async () => {
+    // Part 1: max in-flight = 1
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveCurrent: (() => void) | undefined;
+    const serialClient: SearchClient = {
+      search: vi.fn((req) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<RunResult>((resolve, reject) => {
+          const onAbort = () => {
+            inFlight -= 1;
+            reject(new Error("aborted"));
+          };
+          req.signal.addEventListener("abort", onAbort, { once: true });
+          resolveCurrent = () => {
+            req.signal.removeEventListener("abort", onAbort);
+            inFlight -= 1;
+            resolve({ rows: [], warnings: [], errors: [] });
+          };
+        });
+      }),
+    };
+    const totalAutoJobs = 2 + MULTI_VENDOR_SOURCE_KINDS.length + 3;
+    const inv = investigateStateEvents(
+      serialClient,
+      makeRequest(),
+      makeConfig([
+        makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    for (let i = 0; i < totalAutoJobs; i += 1) {
+      await vi.waitFor(() => expect(resolveCurrent).toBeDefined());
+      expect(inFlight).toBe(1);
+      const r = resolveCurrent!;
+      resolveCurrent = undefined;
+      r();
+    }
+    const serialRes = await inv;
+    expect(maxInFlight).toBe(1);
+    expect(serialClient.search).toHaveBeenCalledTimes(totalAutoJobs);
+    expect(serialRes.outcomes.length).toBeGreaterThanOrEqual(
+      2 + MULTI_VENDOR_SOURCE_KINDS.length,
+    );
+
+    // Part 2: fake timers — N × 50s jobs never hit SEARCH_QUEUE_TIMEOUT_DETAIL
+    vi.useFakeTimers();
+    try {
+      const slowClient: SearchClient = {
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<RunResult>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new Error("aborted"));
+            };
+            const timer = setTimeout(() => {
+              req.signal.removeEventListener("abort", onAbort);
+              resolve({ rows: [], warnings: [], errors: [] });
+            }, 50_000);
+            req.signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }),
+      };
+      let settled = false;
+      const pending = investigateStateEvents(
+        slowClient,
+        makeRequest(),
+        makeConfig([
+          makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
+        ]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      ).finally(() => {
+        settled = true;
+      });
+      for (let step = 0; step < 80 && !settled; step += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      const slowRes = await pending;
+      expect(
+        slowRes.outcomes.some((o) => o.detail === SEARCH_QUEUE_TIMEOUT_DETAIL),
+      ).toBe(false);
+      expect(slowRes.outcomes.every((o) => o.state === "complete")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Part 3: AbortSignal aborts in-flight job and prevents later jobs from starting
+    const abortCtrl = new AbortController();
+    const abortSearch = vi.fn(() => {
+      abortCtrl.abort();
+      return Promise.reject(new Error("aborted"));
+    });
+    await expect(
+      investigateStateEvents(
+        { search: abortSearch },
+        makeRequest(),
+        makeConfig([
+          makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
+        ]),
+        abortCtrl.signal,
+        { skipConfigRecheck: true },
+      ),
+    ).rejects.toThrow();
+    expect(abortSearch).toHaveBeenCalledTimes(1);
   });
 });

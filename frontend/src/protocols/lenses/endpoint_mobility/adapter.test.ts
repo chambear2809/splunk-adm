@@ -1535,14 +1535,19 @@ describe("bidirectional p_bidir filtering & cross-source MAC notation expansion"
     const bidirDme = buildMobilityDmeSearch({
       index: "cisco_dc",
       filter: { src: "10.10.30.10", dst: "10.10.30.1", bidirectional: true },
+      earliest: EARLIEST,
+      latest: NOW,
       maxRows: 256,
     });
     expect(bidirDme).toContain(
-      '(mac="10.10.30.10" OR ip="10.10.30.10" OR addr="10.10.30.10") AND (mac="10.10.30.1"',
+      '(mac="10.10.30.10" OR ip="10.10.30.10" OR addr="10.10.30.10" OR Row_info.mac="10.10.30.10" OR Row_info.ip="10.10.30.10" OR Row_info.addr="10.10.30.10") AND (mac="10.10.30.1"',
     );
     expect(bidirDme).toContain(
-      '(mac="10.10.30.1" OR ip="10.10.30.1" OR addr="10.10.30.1") AND (mac="10.10.30.10"',
+      '(mac="10.10.30.1" OR ip="10.10.30.1" OR addr="10.10.30.1" OR Row_info.mac="10.10.30.1" OR Row_info.ip="10.10.30.1" OR Row_info.addr="10.10.30.1") AND (mac="10.10.30.10"',
     );
+    expect(bidirDme).toContain("_index_earliest=");
+    expect(bidirDme).toContain("| dedup _dk_host _dk_comp _dk_dn");
+    expect(bidirDme).toContain("_pre_dedup_count");
 
     for (const spl of [
       nonBidirArp,
@@ -1799,6 +1804,12 @@ describe("bidirectional p_bidir filtering & cross-source MAC notation expansion"
     expect(ndSpl).toContain('mac="00:50:56:AA:10:40"');
     expect(aciSpl).toContain('mac="00-50-56-AA-10-40"');
     expect(dmeSpl).toContain('mac="0050.56aa.1040"');
+    expect(dmeSpl).toContain('Row_info.mac="0050.56aa.1040"');
+    expect(dmeSpl).toContain("_index_earliest=");
+    const dmeCall = search.mock.calls.find((c) =>
+      String(c[0].search).includes('sourcetype="cisco:dc:nexus9k:dme"'),
+    )?.[0];
+    expect(Number(dmeCall?.earliest)).toBeLessThan(EARLIEST);
     expect(syslogSpl).toContain('"0050.56aa.1040"');
     expect(syslogSpl).toContain('"00:50:56:aa:10:40"');
   });

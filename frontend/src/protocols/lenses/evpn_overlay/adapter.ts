@@ -530,6 +530,7 @@ export function buildEvpnTrendOptions(options: {
   sourceKind: EvpnOverlayConcreteKind;
   vendor?: "iosxe" | "nxos";
   entityValues: readonly string[];
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
   maxRows?: number;
@@ -541,12 +542,14 @@ export function buildEvpnTrendOptions(options: {
         ? [YANG_GRPC_NXOS_BGP_METRICS[0], YANG_GRPC_NXOS_BGP_METRICS[1]]
         : [YANG_GRPC_IOSXE_BGP_METRICS[0], YANG_GRPC_IOSXE_BGP_METRICS[1]];
   const dimensions = ["host", "bgp_peer"];
+  const filters = buildEvpnMetricsFilters(options.filter, "bgp");
   assertEvpnMetricsPreDispatch(metrics, dimensions);
   return {
     lens: "evpn_overlay",
     profile: options.profile,
     metrics,
     dimensions,
+    ...(filters.length ? { filters } : {}),
     entityField: "host",
     entityValues: options.entityValues.slice(0, MAX_TREND_ENTITIES),
     earliest: options.earliest,
@@ -561,6 +564,7 @@ export function buildEvpnTrendSpl(options: {
   sourceKind?: EvpnOverlayConcreteKind;
   vendor?: "iosxe" | "nxos";
   entityValues: readonly string[];
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
   maxRows?: number;
@@ -581,6 +585,7 @@ export function buildEvpnTrendSpl(options: {
       sourceKind: options.sourceKind ?? "yang_grpc",
       vendor: options.vendor,
       entityValues: options.entityValues,
+      filter: options.filter,
       earliest: options.earliest,
       latest: options.latest,
       maxRows: options.maxRows,
@@ -609,6 +614,18 @@ function inferEvpnVendorFromMetric(
  * Builds a literal Splunk `| mstats` drilldown URL (`/app/splunk_adm/search?...`)
  * for inspecting the selected VTEP and overlay peer/VNI without secrets or wildcards.
  */
+function tryLiteral(
+  value: string | undefined,
+  max: number,
+): string | undefined {
+  if (!value || value === "-") return undefined;
+  try {
+    return literal(value, max);
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildEvpnOverlayRawEventsUrl(options: {
   index: string;
   sourceKind: EvpnOverlayConcreteKind;
@@ -616,6 +633,12 @@ export function buildEvpnOverlayRawEventsUrl(options: {
   vendor?: "iosxe" | "nxos";
   metricName?: string;
   device: string;
+  nve?: string;
+  nvePeer?: string;
+  vni?: string;
+  vrf?: string;
+  bgpPeer?: string;
+  filter?: ProtocolFilter;
   earliest: number;
   latest: number;
 }): string {
@@ -643,7 +666,35 @@ export function buildEvpnOverlayRawEventsUrl(options: {
   const aggParts = specs.map(
     (s) => `${s.agg}(${quoteMetricForUrl(s.metric)}) AS ${s.alias}`,
   );
-  const q = `| mstats ${aggParts.join(" ")} WHERE index=${idx} AND host="${dev}" BY ${dims.join(" ")} | head 256`;
+  const whereClauses: string[] = [`index=${idx}`, `host="${dev}"`];
+  if (options.recordKind === "nve_peer") {
+    const nveVal = tryLiteral(options.nve ?? options.filter?.iface, 128);
+    if (nveVal) {
+      whereClauses.push(`nve="${nveVal}"`);
+    }
+    const nvePeerVal = tryLiteral(options.nvePeer, 128);
+    if (nvePeerVal) {
+      whereClauses.push(`nve_peer="${nvePeerVal}"`);
+    }
+    const vniVal = tryLiteral(options.vni ?? options.filter?.vni, 64);
+    if (vniVal) {
+      whereClauses.push(`vni="${vniVal}"`);
+    }
+    const vrfVal = tryLiteral(options.vrf, 128);
+    if (vrfVal) {
+      whereClauses.push(`vrf="${vrfVal}"`);
+    }
+  } else {
+    const bgpVal = tryLiteral(options.bgpPeer ?? options.filter?.dst, 128);
+    if (bgpVal) {
+      whereClauses.push(`bgp_peer="${bgpVal}"`);
+    }
+    const vrfVal = tryLiteral(options.vrf, 128);
+    if (vrfVal) {
+      whereClauses.push(`vrf="${vrfVal}"`);
+    }
+  }
+  const q = `| mstats ${aggParts.join(" ")} WHERE ${whereClauses.join(" AND ")} BY ${dims.join(" ")} | head 256`;
   assertNoForbiddenFieldsInSpl("evpn_overlay", q);
   const params = new URLSearchParams({
     q,
@@ -723,6 +774,7 @@ export interface EvpnOverlayInvestigationResult {
   timelineEvents: ProtocolTimelineEvent[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  trendCapped?: boolean;
   bannerState?:
     "empty" | "partial" | "blocked" | "unavailable" | "stale_config";
   bannerReason?: string;
@@ -1010,6 +1062,7 @@ export function buildEvpnOverlayAnalysis(options: {
   latest: number;
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  trendCapped?: boolean;
   bgpFilteredOutByNveFilter?: boolean;
 }): EvpnOverlayInvestigationResult {
   const {
@@ -1020,6 +1073,7 @@ export function buildEvpnOverlayAnalysis(options: {
     latest,
     outcomes,
     capped,
+    trendCapped = false,
     bgpFilteredOutByNveFilter = false,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1399,11 +1453,19 @@ export function buildEvpnOverlayAnalysis(options: {
     (e) => e.holdTimeSec,
   );
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+  const trendHintSuffix = trendCapped
+    ? " (sparkline trend truncated at 256 rows)"
+    : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "nve-peers-down",
       label: "NVE peers down",
-      value: nveRows.length ? formatCount(nveDownCount) : "Not covered",
+      value: nveRows.length
+        ? `${capPrefix}${formatCount(nveDownCount)}`
+        : "Not covered",
       ...(nveRows.length
         ? { unit: nveDownCount === 1 ? "peer" : "peers" }
         : {}),
@@ -1412,25 +1474,30 @@ export function buildEvpnOverlayAnalysis(options: {
         : nveDownCount > 0
           ? "attention"
           : "ok",
-      hint: "VXLAN NVE tunnel peers reporting down or inactive state",
+      hint: `VXLAN NVE tunnel peers reporting down or inactive state${capHintSuffix}${nveSpark.length ? trendHintSuffix : ""}`,
       ...(nveSpark.length ? { sparkline: nveSpark } : {}),
     },
     {
       id: "vni-vrf-mismatches",
       label: "VNI-VRF mismatches",
-      value: vniRows.length ? formatCount(mismatchCount) : "Not covered",
+      value: vniRows.length
+        ? `${capPrefix}${formatCount(mismatchCount)}`
+        : "Not covered",
       ...(vniRows.length ? { unit: mismatchCount === 1 ? "VNI" : "VNIs" } : {}),
       status: !vniRows.length
         ? "not_covered"
         : mismatchCount > 0
           ? "attention"
           : "ok",
-      hint: "VNIs mapped to conflicting VRFs across fabric VTEPs",
+      hint: `VNIs mapped to conflicting VRFs across fabric VTEPs${capHintSuffix}`,
     },
     {
       id: "evpn-route-scale",
       label: "Peak EVPN routes",
-      value: peakRoutes !== undefined ? formatCount(peakRoutes) : "Not covered",
+      value:
+        peakRoutes !== undefined
+          ? `${capPrefix}${formatCount(peakRoutes)}`
+          : "Not covered",
       ...(peakRoutes !== undefined ? { unit: "routes" } : {}),
       status:
         peakRoutes === undefined
@@ -1438,13 +1505,15 @@ export function buildEvpnOverlayAnalysis(options: {
           : surgeRowsCount > 0
             ? "attention"
             : "ok",
-      hint: `Peak BGP EVPN prefix count (warn at ${formatCount(thresholds.routeScaleWarnCount)} routes)`,
+      hint: `Peak BGP EVPN prefix count (warn at ${formatCount(thresholds.routeScaleWarnCount)} routes)${capHintSuffix}${routeSpark.length ? trendHintSuffix : ""}`,
       ...(routeSpark.length ? { sparkline: routeSpark } : {}),
     },
     {
       id: "hold-time-anomalies",
       label: "Hold-time anomalies",
-      value: holdRows.length ? formatCount(holdAnomalyCount) : "Not covered",
+      value: holdRows.length
+        ? `${capPrefix}${formatCount(holdAnomalyCount)}`
+        : "Not covered",
       ...(holdRows.length
         ? { unit: holdAnomalyCount === 1 ? "peer" : "peers" }
         : {}),
@@ -1453,7 +1522,7 @@ export function buildEvpnOverlayAnalysis(options: {
         : holdAnomalyCount > 0
           ? "attention"
           : "ok",
-      hint: `BGP EVPN peers with hold time 0s, < ${thresholds.holdTimeMinSec}s, or > ${thresholds.holdTimeMaxSec}s`,
+      hint: `BGP EVPN peers with hold time 0s, < ${thresholds.holdTimeMinSec}s, or > ${thresholds.holdTimeMaxSec}s${capHintSuffix}${holdSpark.length ? trendHintSuffix : ""}`,
       ...(holdSpark.length ? { sparkline: holdSpark } : {}),
     },
   ];
@@ -1501,9 +1570,11 @@ export function buildEvpnOverlayAnalysis(options: {
       (r) => r.status === "attention",
     )
       ? "attention"
-      : groupRows.some((r) => r.status === "ok")
-        ? "ok"
-        : "not_covered";
+      : groupRows.some((r) => r.status === "unknown")
+        ? "unknown"
+        : groupRows.some((r) => r.status === "ok")
+          ? "ok"
+          : "not_covered";
     const cellValue =
       lead.nveState === "down"
         ? "NVE down"
@@ -1515,13 +1586,15 @@ export function buildEvpnOverlayAnalysis(options: {
               ? `${formatCount(lead.routeCount)} rts`
               : lead.holdTimeAnomaly && lead.holdTimeSec !== undefined
                 ? `Hold ${lead.holdTimeSec}s`
-                : lead.vrf
-                  ? lead.vrf
-                  : lead.routeCount !== undefined
-                    ? `${formatCount(lead.routeCount)} rts`
-                    : cellStatus === "not_covered"
-                      ? "Not covered"
-                      : "OK";
+                : cellStatus === "unknown"
+                  ? "Unknown"
+                  : lead.vrf
+                    ? lead.vrf
+                    : lead.routeCount !== undefined
+                      ? `${formatCount(lead.routeCount)} rts`
+                      : cellStatus === "not_covered"
+                        ? "Not covered"
+                        : "OK";
     matrixCells.push({
       row: lead.device,
       col,
@@ -1682,6 +1755,7 @@ export function buildEvpnOverlayAnalysis(options: {
     timelineEvents,
     outcomes,
     capped,
+    ...(trendCapped ? { trendCapped: true } : {}),
     ...(anyPartial
       ? {
           bannerState: "partial" as const,
@@ -1745,6 +1819,7 @@ export async function investigateEvpnOverlay(
     }[] = [];
     const trendCollected: NormalizedEvpnOverlayEvent[] = [];
     let capped = false;
+    let trendCapped = false;
     const primaryThresholds = resolveEvpnOverlayThresholds(scoped[0]);
 
     const hasNveOnlyFilter = Boolean(
@@ -1935,6 +2010,7 @@ export async function investigateEvpnOverlay(
                         sourceKind: kind,
                         vendor: "iosxe",
                         entityValues: iosxeHosts,
+                        filter: request.filter,
                         earliest: request.earliest,
                         latest: request.latest,
                         maxRows: 256,
@@ -1953,6 +2029,7 @@ export async function investigateEvpnOverlay(
                         sourceKind: kind,
                         vendor: "nxos",
                         entityValues: nxosHosts,
+                        filter: request.filter,
                         earliest: request.earliest,
                         latest: request.latest,
                         maxRows: 256,
@@ -1974,7 +2051,7 @@ export async function investigateEvpnOverlay(
                   ) {
                     outcomes.push(trendRes.outcome);
                   }
-                  if (trendRes.capped) capped = true;
+                  if (trendRes.capped) trendCapped = true;
                   for (const row of trendRes.rows) {
                     const norm = normalizeEvpnOverlayRow(
                       row,
@@ -1995,6 +2072,7 @@ export async function investigateEvpnOverlay(
                       profile,
                       sourceKind: kind,
                       entityValues: topHosts,
+                      filter: request.filter,
                       earliest: request.earliest,
                       latest: request.latest,
                       maxRows: 256,
@@ -2008,7 +2086,7 @@ export async function investigateEvpnOverlay(
                   ) {
                     outcomes.push(trendRes.outcome);
                   }
-                  if (trendRes.capped) capped = true;
+                  if (trendRes.capped) trendCapped = true;
                   for (const row of trendRes.rows) {
                     const norm = normalizeEvpnOverlayRow(row, kind, thresholds);
                     if (norm) trendCollected.push(norm);
@@ -2031,6 +2109,7 @@ export async function investigateEvpnOverlay(
       latest: request.latest,
       outcomes,
       capped,
+      trendCapped,
       ...(hasNveOnlyFilter ? { bgpFilteredOutByNveFilter: true } : {}),
     });
   };

@@ -369,7 +369,12 @@ export function buildCertExpirySearch(
     if (options.sni) {
       predicates.push(`sni="${literal(options.sni, 128)}"`);
     }
-    const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${STREAM_TCP_CERT_PROJECTED_FIELDS.join(" ")}`;
+    const dedupKeyEval =
+      '| eval adm_k_ip=coalesce(dest_ip,src_ip,""), adm_k_port=coalesce(dest_port,""), adm_k_sni=coalesce(sni,""), adm_k_subj=coalesce(ssl_subject,ssl_cert_subject,ssl_subject_common_name,"")';
+    const statsAggs = STREAM_TCP_CERT_PROJECTED_FIELDS.map(
+      (field) => `latest(${field}) AS ${field}`,
+    ).join(" ");
+    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_sni adm_k_subj | sort 0 - _time | head ${headLimit} | table ${STREAM_TCP_CERT_PROJECTED_FIELDS.join(" ")}`;
     assertSafeCertOverviewSpl(spl);
     return spl;
   }
@@ -390,7 +395,12 @@ export function buildCertExpirySearch(
         `(Device_IP_Address="${safeIp}" OR DestinationIPAddress="${safeIp}" OR host="${safeIp}")`,
       );
     }
-    const spl = `search ${predicates.join(" ")} | head ${headLimit} | table ${CISCO_ISE_CERT_OVERVIEW_FIELDS.join(" ")}`;
+    const dedupKeyEval =
+      '| eval adm_k_ip=coalesce(Device_IP_Address,DestinationIPAddress,host,""), adm_k_port=coalesce(NAS_Port_Id,""), adm_k_code=coalesce(MESSAGE_CODE,""), adm_k_subj=coalesce(ssl_subject,"")';
+    const statsAggs = CISCO_ISE_CERT_OVERVIEW_FIELDS.map(
+      (field) => `latest(${field}) AS ${field}`,
+    ).join(" ");
+    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_code adm_k_subj | sort 0 - _time | head ${headLimit} | table ${CISCO_ISE_CERT_OVERVIEW_FIELDS.join(" ")}`;
     assertSafeCertOverviewSpl(spl);
     return spl;
   }

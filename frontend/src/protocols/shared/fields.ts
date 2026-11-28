@@ -762,6 +762,7 @@ export const LENS_FIELD_ALLOWLISTS: Record<ProtocolLensId, readonly string[]> =
       ...BASE_FIELDS,
       ...SYSLOG_OP_FIELDS,
       "device",
+      "entPhysicalIndex",
       "entPhysicalName",
       "entPhysicalDescr",
       "entPhySensorValue",
@@ -836,6 +837,7 @@ export const LENS_FIELD_ALLOWLISTS: Record<ProtocolLensId, readonly string[]> =
       "public_ip",
       "org",
       "location",
+      "adm_session_key",
     ],
     wireless_rf: [
       ...BASE_FIELDS,

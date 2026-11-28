@@ -21,7 +21,9 @@ const INDEX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 /**
  * Strict allowlist of projected fields for `cisco:sfw:policy` queries.
  * Excludes raw event text, credentials, tokens, cookies, URL lists, and
- * user-identity fields.
+ * user-identity fields. Sensitive condition families (URLs, user/ISE identity)
+ * are reduced in SPL via `| eval` to boolean presence flags
+ * (`adm_has_url_condition`, `adm_has_user_condition`) prior to `| table`.
  */
 export const FMC_POLICY_PROJECTED_FIELDS = [
   "_time",
@@ -51,6 +53,18 @@ export const FMC_POLICY_PROJECTED_FIELDS = [
   "destination_networks",
   "source_ports",
   "destination_ports",
+  "applications",
+  "application_filters",
+  "vlan_tags",
+  "time_range",
+  "time_ranges",
+  "sgt",
+  "source_sgt",
+  "destination_sgt",
+  "security_group_tags",
+  "unmodelled_conditions",
+  "adm_has_url_condition",
+  "adm_has_user_condition",
   "log_begin",
   "log_end",
   "send_events_to_fmc",
@@ -70,9 +84,19 @@ export const FMC_POLICY_PROJECTED_FIELDS = [
   "destinationPorts.objects{}.name",
   "destinationPorts.literals{}.port",
   "destinationPorts.literals{}.protocol",
+  "applications.applications{}.name",
+  "applications.applicationFilters{}.name",
+  "applications.inlineApplicationFilters{}.name",
+  "vlanTags.objects{}.name",
+  "vlanTags.literals{}.startTag",
+  "vlanTags.literals{}.endTag",
+  "timeRangeObjects{}.name",
+  "sourceSecurityGroupTags.objects{}.name",
+  "destinationSecurityGroupTags.objects{}.name",
   "rules{}.id",
   "rules{}.name",
   "rules{}.ruleIndex",
+  "rules{}.rule_index",
   "rules{}.action",
   "rules{}.enabled",
   "rules{}.section",
@@ -82,10 +106,36 @@ export const FMC_POLICY_PROJECTED_FIELDS = [
   "rules{}.sourceNetworks.literals{}.value",
   "rules{}.destinationNetworks.objects{}.name",
   "rules{}.destinationNetworks.literals{}.value",
+  "rules{}.sourcePorts.objects{}.name",
+  "rules{}.sourcePorts.literals{}.port",
+  "rules{}.sourcePorts.literals{}.protocol",
   "rules{}.destinationPorts.objects{}.name",
   "rules{}.destinationPorts.literals{}.port",
   "rules{}.destinationPorts.literals{}.protocol",
+  "rules{}.applications.applications{}.name",
+  "rules{}.applications.applicationFilters{}.name",
+  "rules{}.applications.inlineApplicationFilters{}.name",
+  "rules{}.vlanTags.objects{}.name",
+  "rules{}.vlanTags.literals{}.startTag",
+  "rules{}.vlanTags.literals{}.endTag",
+  "rules{}.timeRangeObjects{}.name",
+  "rules{}.sourceSecurityGroupTags.objects{}.name",
+  "rules{}.destinationSecurityGroupTags.objects{}.name",
 ] as const;
+
+const URL_CONDITION_EVAL =
+  `if((isnotnull(urls) AND urls!="") OR (isnotnull(url_categories) AND url_categories!="") OR ` +
+  `isnotnull('urls.objects{}.name') OR isnotnull('urls.literals{}.url') OR isnotnull('urls.urlCategoriesWithReputation{}.category.name') OR ` +
+  `isnotnull('rules{}.urls.objects{}.name') OR isnotnull('rules{}.urls.literals{}.url') OR isnotnull('rules{}.urls.urlCategoriesWithReputation{}.category.name'), 1, 0)`;
+
+const USER_CONDITION_EVAL =
+  `if((isnotnull(users) AND users!="") OR (isnotnull(user) AND user!="") OR (isnotnull(src_user) AND src_user!="") OR (isnotnull(dest_user) AND dest_user!="") OR ` +
+  `(isnotnull(sourceUsers) AND sourceUsers!="") OR (isnotnull(destinationUsers) AND destinationUsers!="") OR ` +
+  `(isnotnull(iseAttributes) AND iseAttributes!="") OR (isnotnull(ise_attributes) AND ise_attributes!="") OR ` +
+  `isnotnull('users.objects{}.name') OR isnotnull('users.users{}.name') OR isnotnull('users.groups{}.name') OR ` +
+  `isnotnull('sourceUsers.users{}.name') OR isnotnull('destinationUsers.users{}.name') OR ` +
+  `isnotnull('rules{}.users.objects{}.name') OR isnotnull('rules{}.users.users{}.name') OR isnotnull('rules{}.sourceUsers.users{}.name') OR isnotnull('rules{}.destinationUsers.users{}.name') OR ` +
+  `isnotnull('rules{}.iseAttributes.objects{}.name'), 1, 0)`;
 
 const COLLECTION_CAVEAT =
   "Cisco Security Cloud sbg_sfw_api_input deletes prior events before polling and omits explicit event timestamps, so _time reflects Splunk receipt time rather than an immutable policy archive or FTD packet enforcement.";
@@ -182,6 +232,7 @@ export function buildFmcPolicySearch(options: FmcPolicySearchOptions): string {
     `search ${filters.join(" ")} ` +
     `| head ${headLimit} ` +
     `| spath ` +
+    `| eval adm_has_url_condition=${URL_CONDITION_EVAL}, adm_has_user_condition=${USER_CONDITION_EVAL} ` +
     `| table ${FMC_POLICY_PROJECTED_FIELDS.join(" ")}`
   );
 }
@@ -210,40 +261,41 @@ function asArray(value: unknown): string[] {
 function normalizeAction(raw: unknown): {
   action: FmcRuleAction;
   rawAction: string;
+  missing: boolean;
 } {
-  const rawAction =
-    typeof raw === "string" && raw.trim()
-      ? raw.trim().toUpperCase()
-      : "UNKNOWN";
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { action: "other", rawAction: "MISSING", missing: true };
+  }
+  const rawAction = raw.trim().toUpperCase();
   switch (rawAction) {
     case "ALLOW":
-      return { action: "allow", rawAction };
+      return { action: "allow", rawAction, missing: false };
     case "TRUST":
-      return { action: "trust", rawAction };
+      return { action: "trust", rawAction, missing: false };
     case "BLOCK":
     case "BLOCK_RESET":
     case "BLOCK_INTERACTIVE":
     case "BLOCK_RESET_INTERACTIVE":
     case "DENY":
-      return { action: "deny", rawAction };
+      return { action: "deny", rawAction, missing: false };
     case "MONITOR":
-      return { action: "monitor", rawAction };
+      return { action: "monitor", rawAction, missing: false };
     default:
-      return { action: "other", rawAction };
+      return { action: "other", rawAction, missing: false };
   }
 }
 
 function parseNetworkToken(token: string): FmcNetworkSelector {
   const trimmed = token.trim();
   const lower = trimmed.toLowerCase();
-  if (
-    lower === "any" ||
-    lower === "any-ipv4" ||
-    lower === "any-ipv6" ||
-    trimmed === "0.0.0.0/0" ||
-    trimmed === "::/0"
-  ) {
-    return { kind: "any", label: trimmed };
+  if (lower === "any") {
+    return { kind: "any", label: trimmed, family: "all" };
+  }
+  if (lower === "any-ipv4" || trimmed === "0.0.0.0/0") {
+    return { kind: "any", label: trimmed, family: "ipv4" };
+  }
+  if (lower === "any-ipv6" || trimmed === "::/0") {
+    return { kind: "any", label: trimmed, family: "ipv6" };
   }
   if (trimmed.includes("/")) {
     const parsed = parseCidr(trimmed);
@@ -440,10 +492,187 @@ function firstMatchingText(value: unknown, max: number): string | undefined {
   return texts.length === 1 ? texts[0] : undefined;
 }
 
+function parseEpochSeconds(value: unknown): number | undefined {
+  const num = parseNumber(value);
+  if (num !== undefined) return num;
+  if (typeof value === "string" && value.trim().length >= 10) {
+    const ms = Date.parse(value.trim());
+    if (Number.isFinite(ms)) return ms / 1000;
+  }
+  return undefined;
+}
+
+function hasNonEmptyEntries(value: unknown): boolean {
+  if (
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    value === false ||
+    value === 0 ||
+    value === "0" ||
+    value === "false"
+  ) {
+    return false;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed.length > 0 && trimmed !== "any" && trimmed !== "none";
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.some(hasNonEmptyEntries);
+  }
+  if (isObject(value)) {
+    return Object.values(value).some(hasNonEmptyEntries);
+  }
+  return false;
+}
+
+function hasRestrictedSourcePorts(raw: Record<string, unknown>): boolean {
+  const tokens = [
+    ...asArray(raw.source_ports),
+    ...asArray(raw["sourcePorts.objects{}.name"]),
+    ...extractNestedNames(raw.sourcePorts),
+  ];
+  if (tokens.some((t) => t.trim().toLowerCase() !== "any")) {
+    return true;
+  }
+  const nestedPorts = extractNestedPortLiterals(raw.sourcePorts);
+  const litPorts = [
+    ...asArray(raw["sourcePorts.literals{}.port"]),
+    ...nestedPorts.ports,
+  ];
+  const litProtos = [
+    ...asArray(raw["sourcePorts.literals{}.protocol"]),
+    ...nestedPorts.protocols,
+  ];
+  if (
+    litPorts.some((p) => {
+      const lower = p.trim().toLowerCase();
+      return lower !== "any" && lower !== "1-65535";
+    })
+  ) {
+    return true;
+  }
+  if (
+    litProtos.some((p) => p.trim().toLowerCase() !== "any") &&
+    (litPorts.length > 0 || tokens.length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detect match conditions present on the rule that Atlas does not evaluate
+ * (applications, URLs, users/ISE, SGTs, VLAN tags, source ports, time ranges).
+ * Intrusion and file policies (`ipsPolicy`, `filePolicy`) do not alter packet
+ * match selection and are intentionally excluded.
+ */
+function detectUnmodelledConditions(raw: Record<string, unknown>): string[] {
+  const conditions = new Set<string>();
+
+  if (
+    hasNonEmptyEntries(raw.applications) ||
+    hasNonEmptyEntries(raw.application_filters) ||
+    hasNonEmptyEntries(raw["applications.applications{}.name"]) ||
+    hasNonEmptyEntries(raw["applications.applicationFilters{}.name"]) ||
+    hasNonEmptyEntries(raw["applications.inlineApplicationFilters{}.name"])
+  ) {
+    conditions.add("applications");
+  }
+
+  if (
+    parseBool(raw.adm_has_url_condition, false) ||
+    hasNonEmptyEntries(raw.urls) ||
+    hasNonEmptyEntries(raw.url_categories) ||
+    hasNonEmptyEntries(raw["urls.objects{}.name"]) ||
+    hasNonEmptyEntries(raw["urls.literals{}.url"]) ||
+    hasNonEmptyEntries(raw["urls.urlCategoriesWithReputation{}.category.name"])
+  ) {
+    conditions.add("urls");
+  }
+
+  if (
+    parseBool(raw.adm_has_user_condition, false) ||
+    hasNonEmptyEntries(raw.users) ||
+    hasNonEmptyEntries(raw.user) ||
+    hasNonEmptyEntries(raw.src_user) ||
+    hasNonEmptyEntries(raw.dest_user) ||
+    hasNonEmptyEntries(raw.sourceUsers) ||
+    hasNonEmptyEntries(raw.destinationUsers) ||
+    hasNonEmptyEntries(raw.iseAttributes) ||
+    hasNonEmptyEntries(raw.ise_attributes) ||
+    hasNonEmptyEntries(raw["users.objects{}.name"]) ||
+    hasNonEmptyEntries(raw["users.users{}.name"]) ||
+    hasNonEmptyEntries(raw["users.groups{}.name"]) ||
+    hasNonEmptyEntries(raw["sourceUsers.users{}.name"]) ||
+    hasNonEmptyEntries(raw["destinationUsers.users{}.name"]) ||
+    hasNonEmptyEntries(raw["iseAttributes.objects{}.name"])
+  ) {
+    conditions.add("users_ise");
+  }
+
+  if (
+    hasNonEmptyEntries(raw.sgt) ||
+    hasNonEmptyEntries(raw.source_sgt) ||
+    hasNonEmptyEntries(raw.destination_sgt) ||
+    hasNonEmptyEntries(raw.security_group_tags) ||
+    hasNonEmptyEntries(raw.sourceSecurityGroupTags) ||
+    hasNonEmptyEntries(raw.destinationSecurityGroupTags) ||
+    hasNonEmptyEntries(raw["sourceSecurityGroupTags.objects{}.name"]) ||
+    hasNonEmptyEntries(raw["destinationSecurityGroupTags.objects{}.name"])
+  ) {
+    conditions.add("sgt");
+  }
+
+  if (
+    hasNonEmptyEntries(raw.vlan_tags) ||
+    hasNonEmptyEntries(raw.vlanTags) ||
+    hasNonEmptyEntries(raw["vlanTags.objects{}.name"]) ||
+    hasNonEmptyEntries(raw["vlanTags.literals{}.startTag"]) ||
+    hasNonEmptyEntries(raw["vlanTags.literals{}.endTag"])
+  ) {
+    conditions.add("vlan_tags");
+  }
+
+  if (hasRestrictedSourcePorts(raw)) {
+    conditions.add("source_ports");
+  }
+
+  if (
+    hasNonEmptyEntries(raw.time_range) ||
+    hasNonEmptyEntries(raw.time_ranges) ||
+    hasNonEmptyEntries(raw.timeRangeObjects) ||
+    hasNonEmptyEntries(raw["timeRangeObjects{}.name"])
+  ) {
+    conditions.add("time_ranges");
+  }
+
+  for (const extra of [
+    ...asArray(raw.unmodelled_conditions),
+    ...asArray(raw.unmodelledConditions),
+  ]) {
+    if (validText(extra, 64)) {
+      conditions.add(extra);
+    }
+  }
+
+  return [...conditions];
+}
+
 function normalizeSingleRuleRow(
   raw: Record<string, unknown>,
   fallbackIndex: number,
-): FmcPolicyRule | undefined {
+  options: { fromOrderedArray?: boolean } = {},
+): {
+  rule?: FmcPolicyRule;
+  warnings: string[];
+  rejectedReason?: string;
+} {
+  const warnings: string[] = [];
   const policyId =
     firstMatchingText(raw.policy_id, 255) ?? firstMatchingText(raw.id, 255);
   const policyName =
@@ -453,95 +682,209 @@ function normalizeSingleRuleRow(
   const ruleName =
     firstMatchingText(raw.rule_name, 255) ?? firstMatchingText(raw.name, 255);
 
-  const { action, rawAction } = normalizeAction(
-    raw.action ??
-      (isObject(raw.defaultAction) ? raw.defaultAction.action : undefined) ??
-      raw["defaultAction.action"],
-  );
+  const hasExplicitRuleIdentity =
+    raw.rule_id !== undefined ||
+    raw.rule_name !== undefined ||
+    raw.action !== undefined;
+  if (!hasExplicitRuleIdentity) {
+    return {
+      warnings,
+      rejectedReason:
+        "Policy row lacked rule_id, rule_name, and rule action (not a rule record).",
+    };
+  }
 
-  if (!policyName && !ruleName) return undefined;
-  if (rawAction === "UNKNOWN" && !ruleName) return undefined;
+  if (!policyName && !ruleName) {
+    return {
+      warnings,
+      rejectedReason: "FMC policy row lacked both policy_name and rule_name.",
+    };
+  }
 
-  const ruleIndex =
-    parseNumber(raw.rule_index ?? raw.ruleIndex) ?? fallbackIndex;
+  const { action, rawAction, missing } = normalizeAction(raw.action);
+  if (missing && !ruleName && !ruleId) {
+    return {
+      warnings,
+      rejectedReason: "FMC policy row lacked both rule name/id and action.",
+    };
+  }
+
+  let actionReason: string | undefined;
+  if (missing) {
+    actionReason = `Rule "${ruleName ?? ruleId ?? `rule-${fallbackIndex}`}" is missing an action; marked action="other" (fail-closed).`;
+    warnings.push(actionReason);
+  } else if (action === "other") {
+    actionReason = `Rule "${ruleName ?? ruleId ?? `rule-${fallbackIndex}`}" has unrecognized action "${rawAction}"; marked action="other" (fail-closed).`;
+    warnings.push(actionReason);
+  }
+
+  const explicitRuleIndex = parseNumber(raw.rule_index ?? raw.ruleIndex);
+  const unordered =
+    explicitRuleIndex === undefined && options.fromOrderedArray !== true;
+  const ruleIndex = explicitRuleIndex ?? fallbackIndex;
+  if (unordered) {
+    warnings.push(
+      `Rule "${ruleName ?? ruleId ?? `rule-${fallbackIndex}`}" in policy "${policyName ?? policyId ?? "unnamed-policy"}" is missing rule_index; marked unordered (policy evaluation fails closed to unknown_placement).`,
+    );
+  }
+
   const nestedDestPorts = extractNestedPortLiterals(raw.destinationPorts);
+  const unmodelledConditions = detectUnmodelledConditions(raw);
+  const section = firstMatchingText(raw.section, 64);
+  const authority = firstMatchingText(raw.host, 255);
+  const receiptTime = parseEpochSeconds(raw._time);
+  const indexedTime = parseEpochSeconds(raw._indextime);
 
   return {
-    policyId: policyId ?? policyName ?? `policy-${fallbackIndex}`,
-    policyName: policyName ?? policyId ?? "unnamed-policy",
-    ruleId: ruleId ?? ruleName ?? `rule-${ruleIndex}`,
-    ruleName: ruleName ?? ruleId ?? `rule-${ruleIndex}`,
-    ruleIndex,
-    ...(validText(raw.section, 64) ? { section: raw.section } : {}),
-    enabled: parseBool(raw.enabled, true),
-    action,
-    rawAction,
-    sourceZones: [
-      ...asArray(raw.source_zones),
-      ...asArray(raw["sourceZones.objects{}.name"]),
-      ...extractNestedNames(raw.sourceZones),
-    ],
-    destinationZones: [
-      ...asArray(raw.destination_zones),
-      ...asArray(raw["destinationZones.objects{}.name"]),
-      ...extractNestedNames(raw.destinationZones),
-    ],
-    source: parseNetworkField(
-      raw.source_networks,
-      [
-        ...asArray(raw["sourceNetworks.literals{}.value"]),
-        ...extractNestedLiterals(raw.sourceNetworks),
+    warnings,
+    rule: {
+      policyId: policyId ?? policyName ?? `policy-${fallbackIndex}`,
+      policyName: policyName ?? policyId ?? "unnamed-policy",
+      ruleId: ruleId ?? ruleName ?? `rule-${ruleIndex}`,
+      ruleName: ruleName ?? ruleId ?? `rule-${ruleIndex}`,
+      ruleIndex,
+      ...(unordered ? { unordered: true } : {}),
+      ...(section ? { section } : {}),
+      enabled: parseBool(raw.enabled, true),
+      action,
+      rawAction,
+      ...(actionReason ? { actionReason } : {}),
+      sourceZones: [
+        ...asArray(raw.source_zones),
+        ...asArray(raw["sourceZones.objects{}.name"]),
+        ...extractNestedNames(raw.sourceZones),
       ],
-      [
-        ...asArray(raw["sourceNetworks.objects{}.name"]),
-        ...extractNestedNames(raw.sourceNetworks),
+      destinationZones: [
+        ...asArray(raw.destination_zones),
+        ...asArray(raw["destinationZones.objects{}.name"]),
+        ...extractNestedNames(raw.destinationZones),
       ],
-    ),
-    destination: parseNetworkField(
-      raw.destination_networks,
-      [
-        ...asArray(raw["destinationNetworks.literals{}.value"]),
-        ...extractNestedLiterals(raw.destinationNetworks),
-      ],
-      [
-        ...asArray(raw["destinationNetworks.objects{}.name"]),
-        ...extractNestedNames(raw.destinationNetworks),
-      ],
-    ),
-    ports: parsePortField(
-      raw.destination_ports,
-      [
-        ...asArray(raw["destinationPorts.literals{}.port"]),
-        ...nestedDestPorts.ports,
-      ],
-      [
-        ...asArray(raw["destinationPorts.literals{}.protocol"]),
-        ...nestedDestPorts.protocols,
-      ],
-      [
-        ...asArray(raw["destinationPorts.objects{}.name"]),
-        ...extractNestedNames(raw.destinationPorts),
-      ],
-      raw.protocol,
-    ),
-    ...(raw.log_begin !== undefined
-      ? { logBegin: parseBool(raw.log_begin, false) }
-      : {}),
-    ...(raw.log_end !== undefined
-      ? { logEnd: parseBool(raw.log_end, false) }
-      : {}),
-    basis: FMC_POLICY_BASIS,
-    isObservedEnforcement: false,
-    runtimeEnforcementSource: FMC_ESTREAMER_SOURCETYPE,
-    intentLabel: FMC_POLICY_INTENT_LABEL,
-    ...(validText(raw.host, 255) ? { authority: raw.host } : {}),
-    ...(parseNumber(raw._time) !== undefined
-      ? { receiptTime: parseNumber(raw._time) }
-      : {}),
-    ...(parseNumber(raw._indextime) !== undefined
-      ? { indexedTime: parseNumber(raw._indextime) }
-      : {}),
+      source: parseNetworkField(
+        raw.source_networks,
+        [
+          ...asArray(raw["sourceNetworks.literals{}.value"]),
+          ...extractNestedLiterals(raw.sourceNetworks),
+        ],
+        [
+          ...asArray(raw["sourceNetworks.objects{}.name"]),
+          ...extractNestedNames(raw.sourceNetworks),
+        ],
+      ),
+      destination: parseNetworkField(
+        raw.destination_networks,
+        [
+          ...asArray(raw["destinationNetworks.literals{}.value"]),
+          ...extractNestedLiterals(raw.destinationNetworks),
+        ],
+        [
+          ...asArray(raw["destinationNetworks.objects{}.name"]),
+          ...extractNestedNames(raw.destinationNetworks),
+        ],
+      ),
+      ports: parsePortField(
+        raw.destination_ports,
+        [
+          ...asArray(raw["destinationPorts.literals{}.port"]),
+          ...nestedDestPorts.ports,
+        ],
+        [
+          ...asArray(raw["destinationPorts.literals{}.protocol"]),
+          ...nestedDestPorts.protocols,
+        ],
+        [
+          ...asArray(raw["destinationPorts.objects{}.name"]),
+          ...extractNestedNames(raw.destinationPorts),
+        ],
+        raw.protocol,
+      ),
+      ...(unmodelledConditions.length > 0 ? { unmodelledConditions } : {}),
+      ...(raw.log_begin !== undefined
+        ? { logBegin: parseBool(raw.log_begin, false) }
+        : {}),
+      ...(raw.log_end !== undefined
+        ? { logEnd: parseBool(raw.log_end, false) }
+        : {}),
+      basis: FMC_POLICY_BASIS,
+      isObservedEnforcement: false,
+      runtimeEnforcementSource: FMC_ESTREAMER_SOURCETYPE,
+      intentLabel: FMC_POLICY_INTENT_LABEL,
+      ...(authority ? { authority } : {}),
+      ...(receiptTime !== undefined ? { receiptTime } : {}),
+      ...(indexedTime !== undefined ? { indexedTime } : {}),
+    },
   };
+}
+
+const RULES_MV_PREFIX = "rules{}.";
+const CORE_RULE_MV_SUFFIXES = new Set([
+  "id",
+  "name",
+  "ruleIndex",
+  "rule_index",
+  "action",
+  "enabled",
+  "section",
+]);
+
+function hasFlattenedRulesColumns(row: Record<string, unknown>): boolean {
+  return Object.keys(row).some((key) => {
+    if (!key.startsWith(RULES_MV_PREFIX)) return false;
+    const val = row[key];
+    return val !== undefined && val !== null && val !== "";
+  });
+}
+
+function toFlattenedColumnArray(
+  value: unknown,
+  isCore: boolean,
+): string[] | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0 && !isCore) return undefined;
+    return value.map((item) =>
+      item === undefined || item === null ? "" : String(item).trim(),
+    );
+  }
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return [String(value).trim()];
+  }
+  return undefined;
+}
+
+function ruleSignature(rule: FmcPolicyRule): string {
+  return JSON.stringify({
+    ruleIndex: rule.ruleIndex,
+    unordered: Boolean(rule.unordered),
+    section: rule.section ?? "",
+    enabled: rule.enabled,
+    action: rule.action,
+    rawAction: rule.rawAction,
+    sourceZones: rule.sourceZones,
+    destinationZones: rule.destinationZones,
+    source: rule.source,
+    destination: rule.destination,
+    ports: rule.ports,
+    unmodelledConditions: rule.unmodelledConditions ?? [],
+  });
+}
+
+function snapshotSortOrder(
+  a: { receiptTime?: number; indexedTime?: number; rowOrder: number },
+  b: { receiptTime?: number; indexedTime?: number; rowOrder: number },
+): number {
+  const ta = a.receiptTime ?? a.indexedTime ?? -Infinity;
+  const tb = b.receiptTime ?? b.indexedTime ?? -Infinity;
+  if (ta !== tb) return ta - tb;
+  const ia = a.indexedTime ?? -Infinity;
+  const ib = b.indexedTime ?? -Infinity;
+  if (ia !== ib) return ia - ib;
+  return a.rowOrder - b.rowOrder;
 }
 
 /**
@@ -560,25 +903,50 @@ export function parseFmcPolicyRows(
   const maxRows = options.maxRows ?? FMC_POLICY_DEFAULT_MAX_ROWS;
   const truncated = rows.length > maxRows;
   const bounded = rows.slice(0, maxRows);
-  const rules: FmcPolicyRule[] = [];
+  const warnings: string[] = [];
   let rejected = 0;
+
+  interface SnapshotBatch {
+    snapshotKey: string;
+    policyName: string;
+    authority?: string;
+    receiptTime?: number;
+    indexedTime?: number;
+    rowOrder: number;
+    rules: FmcPolicyRule[];
+    warnings: string[];
+  }
+
+  interface RuleCandidate {
+    rule: FmcPolicyRule;
+    rowOrder: number;
+    warnings: string[];
+  }
+
+  const snapshotBatches: SnapshotBatch[] = [];
+  const flatCandidates: RuleCandidate[] = [];
 
   bounded.forEach((row, index) => {
     if (!isObject(row)) {
       rejected += 1;
       return;
     }
+
+    const rowAuthority = firstMatchingText(row.host, 255);
+    const rowReceiptTime = parseEpochSeconds(row._time);
+    const rowIndexedTime = parseEpochSeconds(row._indextime);
+
     if (Array.isArray(row.rules)) {
-      const policyId = validText(row.id, 255)
-        ? row.id
-        : validText(row.policy_id, 255)
-          ? row.policy_id
-          : `policy-${index + 1}`;
-      const policyName = validText(row.name, 255)
-        ? row.name
-        : validText(row.policy_name, 255)
-          ? row.policy_name
-          : policyId;
+      const policyId =
+        firstMatchingText(row.id, 255) ??
+        firstMatchingText(row.policy_id, 255) ??
+        `policy-${index + 1}`;
+      const policyName =
+        firstMatchingText(row.name, 255) ??
+        firstMatchingText(row.policy_name, 255) ??
+        policyId;
+      const batchRules: FmcPolicyRule[] = [];
+      const batchWarnings: string[] = [];
       for (let i = 0; i < row.rules.length; i++) {
         const nested = row.rules[i];
         if (!isObject(nested)) {
@@ -594,19 +962,238 @@ export function parseFmcPolicyRows(
           host: row.host,
           _time: row._time,
           _indextime: row._indextime,
+          ...(nested.adm_has_url_condition === undefined &&
+          row.adm_has_url_condition !== undefined
+            ? { adm_has_url_condition: row.adm_has_url_condition }
+            : {}),
+          ...(nested.adm_has_user_condition === undefined &&
+          row.adm_has_user_condition !== undefined
+            ? { adm_has_user_condition: row.adm_has_user_condition }
+            : {}),
         };
-        const parsed = normalizeSingleRuleRow(merged, i + 1);
-        if (parsed) rules.push(parsed);
+        const normalized = normalizeSingleRuleRow(merged, i + 1, {
+          fromOrderedArray: true,
+        });
+        batchWarnings.push(...normalized.warnings);
+        if (normalized.rule) batchRules.push(normalized.rule);
         else rejected += 1;
       }
+      snapshotBatches.push({
+        snapshotKey: `${rowAuthority ?? ""}\u0000${policyId}`,
+        policyName,
+        authority: rowAuthority,
+        receiptTime: rowReceiptTime,
+        indexedTime: rowIndexedTime,
+        rowOrder: index,
+        rules: batchRules,
+        warnings: batchWarnings,
+      });
       return;
     }
-    const parsed = normalizeSingleRuleRow(row, index + 1);
-    if (parsed) rules.push(parsed);
-    else rejected += 1;
+
+    if (hasFlattenedRulesColumns(row)) {
+      const policyId =
+        firstMatchingText(row.id, 255) ??
+        firstMatchingText(row.policy_id, 255) ??
+        `policy-${index + 1}`;
+      const policyName =
+        firstMatchingText(row.name, 255) ??
+        firstMatchingText(row.policy_name, 255) ??
+        policyId;
+
+      const columns: Array<{ suffix: string; values: string[] }> = [];
+      for (const [key, val] of Object.entries(row)) {
+        if (!key.startsWith(RULES_MV_PREFIX)) continue;
+        const suffix = key.slice(RULES_MV_PREFIX.length);
+        const arr = toFlattenedColumnArray(
+          val,
+          CORE_RULE_MV_SUFFIXES.has(suffix),
+        );
+        if (arr !== undefined) {
+          columns.push({ suffix, values: arr });
+        }
+      }
+
+      if (!columns.length) {
+        rejected += 1;
+        warnings.push(
+          `Rejected FMC policy event "${policyName}": flattened rules{}.* columns were empty.`,
+        );
+        return;
+      }
+
+      const coreCol =
+        columns.find((c) => CORE_RULE_MV_SUFFIXES.has(c.suffix)) ?? columns[0];
+      const expectedCount = coreCol.values.length;
+      const mismatched = columns.find((c) => c.values.length !== expectedCount);
+      if (expectedCount === 0 || mismatched) {
+        rejected += 1;
+        const detail = mismatched
+          ? `column "rules{}.${mismatched.suffix}" length (${mismatched.values.length}) disagrees with "rules{}.${coreCol.suffix}" (${expectedCount})`
+          : `rule count is 0`;
+        warnings.push(
+          `Rejected FMC policy event "${policyName}": flattened rules{}.* arrays are misaligned (${detail}).`,
+        );
+        return;
+      }
+
+      const batchRules: FmcPolicyRule[] = [];
+      const batchWarnings: string[] = [];
+      for (let i = 0; i < expectedCount; i++) {
+        const merged: Record<string, unknown> = {
+          policy_id: policyId,
+          policy_name: policyName,
+          host: row.host,
+          _time: row._time,
+          _indextime: row._indextime,
+          ...(row.adm_has_url_condition !== undefined
+            ? { adm_has_url_condition: row.adm_has_url_condition }
+            : {}),
+          ...(row.adm_has_user_condition !== undefined
+            ? { adm_has_user_condition: row.adm_has_user_condition }
+            : {}),
+        };
+        for (const col of columns) {
+          const val = col.values[i];
+          if (col.suffix === "id") merged.rule_id = val;
+          else if (col.suffix === "name") merged.rule_name = val;
+          else merged[col.suffix] = val;
+        }
+        const normalized = normalizeSingleRuleRow(merged, i + 1, {
+          fromOrderedArray: false,
+        });
+        batchWarnings.push(...normalized.warnings);
+        if (normalized.rule) batchRules.push(normalized.rule);
+        else rejected += 1;
+      }
+
+      snapshotBatches.push({
+        snapshotKey: `${rowAuthority ?? ""}\u0000${policyId}`,
+        policyName,
+        authority: rowAuthority,
+        receiptTime: rowReceiptTime,
+        indexedTime: rowIndexedTime,
+        rowOrder: index,
+        rules: batchRules,
+        warnings: batchWarnings,
+      });
+      return;
+    }
+
+    const normalized = normalizeSingleRuleRow(row, index + 1, {
+      fromOrderedArray: false,
+    });
+    if (normalized.rule) {
+      flatCandidates.push({
+        rule: normalized.rule,
+        rowOrder: index,
+        warnings: normalized.warnings,
+      });
+    } else {
+      rejected += 1;
+      if (normalized.rejectedReason) {
+        warnings.push(...normalized.warnings);
+      }
+    }
   });
 
-  const warnings: string[] = [];
+  // Deduplicate policy-level snapshots per (authority, policyId) by event time.
+  const batchesByPolicy = new Map<string, SnapshotBatch[]>();
+  for (const batch of snapshotBatches) {
+    const list = batchesByPolicy.get(batch.snapshotKey) ?? [];
+    list.push(batch);
+    batchesByPolicy.set(batch.snapshotKey, list);
+  }
+
+  const differingSnapshotWarnings = new Set<string>();
+  const keptSnapshotCandidates: RuleCandidate[] = [];
+
+  for (const group of batchesByPolicy.values()) {
+    group.sort(snapshotSortOrder);
+    const latest = group[group.length - 1];
+    const latestSig = JSON.stringify(
+      latest.rules.map((r) => [r.ruleId, ruleSignature(r)]),
+    );
+    if (group.length > 1) {
+      const differs = group.some(
+        (other) =>
+          JSON.stringify(
+            other.rules.map((r) => [r.ruleId, ruleSignature(r)]),
+          ) !== latestSig,
+      );
+      if (differs) {
+        const authLabel = latest.authority ? `${latest.authority} / ` : "";
+        differingSnapshotWarnings.add(
+          `Multiple differing FMC policy snapshots were present for ${authLabel}"${latest.policyName}" in the window; kept only the latest snapshot.`,
+        );
+      }
+    }
+    for (const rule of latest.rules) {
+      keptSnapshotCandidates.push({
+        rule,
+        rowOrder: latest.rowOrder,
+        warnings: latest.warnings,
+      });
+    }
+    if (latest.warnings.length) {
+      for (const w of latest.warnings) {
+        if (!warnings.includes(w)) warnings.push(w);
+      }
+    }
+  }
+
+  // Deduplicate all rules by (authority, policyId, ruleId) keeping latest by event time.
+  const dedupedByRuleKey = new Map<
+    string,
+    { best: RuleCandidate; differing: boolean }
+  >();
+  for (const cand of [...keptSnapshotCandidates, ...flatCandidates]) {
+    const r = cand.rule;
+    const key = `${r.authority ?? ""}\u0000${r.policyId}\u0000${r.ruleId}`;
+    const existing = dedupedByRuleKey.get(key);
+    if (!existing) {
+      dedupedByRuleKey.set(key, { best: cand, differing: false });
+      continue;
+    }
+    const prevSig = ruleSignature(existing.best.rule);
+    const nextSig = ruleSignature(r);
+    const differing = existing.differing || prevSig !== nextSig;
+    const order = snapshotSortOrder(
+      {
+        receiptTime: existing.best.rule.receiptTime,
+        indexedTime: existing.best.rule.indexedTime,
+        rowOrder: existing.best.rowOrder,
+      },
+      {
+        receiptTime: r.receiptTime,
+        indexedTime: r.indexedTime,
+        rowOrder: cand.rowOrder,
+      },
+    );
+    dedupedByRuleKey.set(key, {
+      best: order <= 0 ? cand : existing.best,
+      differing,
+    });
+  }
+
+  const rules: FmcPolicyRule[] = [];
+  for (const { best, differing } of dedupedByRuleKey.values()) {
+    rules.push(best.rule);
+    for (const w of best.warnings) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    if (differing) {
+      const authLabel = best.rule.authority ? `${best.rule.authority} / ` : "";
+      differingSnapshotWarnings.add(
+        `Multiple differing FMC policy snapshots were present for ${authLabel}"${best.rule.policyName}" in the window; kept only the latest rules by event time.`,
+      );
+    }
+  }
+
+  for (const w of differingSnapshotWarnings) {
+    warnings.push(w);
+  }
+
   if (truncated) {
     warnings.push(
       `FMC policy snapshot exceeded ${maxRows} rows; results are truncated and incomplete.`,

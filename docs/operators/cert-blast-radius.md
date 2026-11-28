@@ -6,10 +6,10 @@ This module (`frontend/src/impact/certBlastRadius/`) correlates expiring or expi
 
 ## Evidence Semantics
 
-- Certificate expiration is a **clock fact** derived from observed validity timestamps (`ssl_validity_end`, `ssl_cert_not_after`, `ssl_cert_days_remaining`, or explicit ISE expiry failure messages).
+- Certificate expiration is a **clock fact** derived from observed validity timestamps (`ssl_validity_end`, `ssl_cert_not_after`, `ssl_cert_days_remaining` aged against wall-clock `nowEpoch`, or explicit ISE expiry failure messages).
 - Blast radius is **graph membership** of the presenting identity (VIP, SNI, destination IP:port, or 802.1X NAS).
 - Statements never claim a proven outage or that an application _will_ fail; they report the observed remaining validity window and the dependent applications present on the map.
-- When certificate telemetry is missing, unconfigured, or unqualified, the result fails closed as `not_covered` (never reported as "0 expiring certificates" or healthy).
+- When certificate telemetry is missing, unconfigured, or unqualified, the result fails closed as `not_covered` (never reported as "0 expiring certificates" or healthy). Overview SPL deduplicates repeated handshakes/authentications (`stats latest(...)`) before `| head`, and capped searches downgrade overall coverage to `partial`.
 
 ## Supported Sources & Onboarding
 

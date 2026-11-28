@@ -106,19 +106,39 @@ function projectFixtureRows(
           spath(body, "MetricName") ??
           (shape === "aws_dx_event" ? "VirtualInterfaceBgpEvent" : undefined);
         const bgpState = ebBgp?.toLowerCase();
-        const metricValue =
-          spath(body, "Average") ??
-          spath(body, "Sum") ??
-          spath(body, "Maximum") ??
-          spath(body, "Minimum") ??
-          spath(body, "SampleCount") ??
-          (bgpState === "up" ? "1" : bgpState === "down" ? "0" : undefined);
+        const preferMinState =
+          shape === "aws_cw_metric" &&
+          (metricName === "ConnectionState" ||
+            metricName === "VirtualInterfaceBgpStatus");
+        const metricValue = preferMinState
+          ? (spath(body, "Minimum") ??
+            spath(body, "Average") ??
+            spath(body, "Maximum") ??
+            spath(body, "Sum") ??
+            spath(body, "SampleCount"))
+          : (spath(body, "Average") ??
+            spath(body, "Sum") ??
+            spath(body, "Maximum") ??
+            spath(body, "Minimum") ??
+            spath(body, "SampleCount") ??
+            (bgpState === "up" ? "1" : bgpState === "down" ? "0" : undefined));
         const metricUnit =
           spath(body, "unit") ??
           spath(body, "Unit") ??
           (shape === "aws_dx_event" ? "State" : undefined);
-        const statistic =
-          spath(body, "Average") !== undefined
+        const statistic = preferMinState
+          ? spath(body, "Minimum") !== undefined
+            ? "Minimum"
+            : spath(body, "Average") !== undefined
+              ? "Average"
+              : spath(body, "Maximum") !== undefined
+                ? "Maximum"
+                : spath(body, "Sum") !== undefined
+                  ? "Sum"
+                  : spath(body, "SampleCount") !== undefined
+                    ? "SampleCount"
+                    : undefined
+          : spath(body, "Average") !== undefined
             ? "Average"
             : spath(body, "Sum") !== undefined
               ? "Sum"
@@ -325,7 +345,9 @@ function projectFixtureRows(
                 : undefined
             : undefined,
         ct_status_detail:
-          spath(body, "resource.type") ?? spath(body, "metricKind"),
+          spath(body, "metric.labels.reason") ??
+          spath(body, "resource.type") ??
+          spath(body, "metricKind"),
         ct_parse_ok: parseOk,
         ct_source_match: sourceMatch,
       };
@@ -661,103 +683,56 @@ describe("cloud transit normalization and honesty", () => {
       config,
     );
     expect(cr.rejected).toBe(0);
-    expect(cr.records).toHaveLength(3);
+    expect(cr.records).toHaveLength(4);
     expect(cr.records[0]).toMatchObject({
       transitSource: "gcp_cloud_router",
       provider: "gcp",
       bgpState: "up",
       metricUnit: "Boolean",
     });
+    // F3: port_usage is per-VM max to one endpoint; never divided by allocated_ports -> always unknown
     expect(cr.records[2]).toMatchObject({
       signalKind: "port_exhaustion",
-      status: "attention",
+      status: "unknown",
       metricName: "router.googleapis.com/nat/port_usage",
       metricValue: 896,
       metricUnit: "Ports",
-      allocatedPorts: 1024,
-      utilizationPct: 87.5,
       resource: {
         id: "atlas-cr-us-central1",
         subResourceId: "atlas-nat-us-central1",
       },
     });
-    expect(cr.records[2].honestMeaning).toContain("87.5% of 1024");
+    expect(cr.records[2].limitations).toContain(
+      "gcp_nat_port_usage_has_no_per_vm_denominator",
+    );
+    expect(cr.records[2].honestMeaning).toContain(
+      "no per-VM port allocation denominator",
+    );
     expect(cr.records[0].observerContext).toContainEqual({
       label: "GCP project ID",
       value: "atlas-demo-project",
     });
 
-    // Under 80% utilization when paired with allocated_ports -> status ok
-    const lowUsageRows = projectFixtureRows("gcp_cloud_router", gcpItems).map(
-      (row) =>
-        row.ct_metric_name === "router.googleapis.com/nat/port_usage"
-          ? { ...row, ct_metric_value: "512" }
-          : row,
-    );
-    const lowCr = normalizeCloudTransitEvidence(
-      GCP_CLOUD_ROUTER_CONTRACT,
-      lowUsageRows,
-      selection,
-      config,
-    );
-    expect(lowCr.records[2]).toMatchObject({
-      metricValue: 512,
-      metricUnit: "Ports",
-      allocatedPorts: 1024,
-      utilizationPct: 50,
-      status: "ok",
+    // F3: dropped_sent_packets_count with reason=OUT_OF_RESOURCES is classified as port_exhaustion attention
+    expect(cr.records[3]).toMatchObject({
+      signalKind: "port_exhaustion",
+      status: "attention",
+      metricName: "router.googleapis.com/nat/dropped_sent_packets_count",
+      metricValue: 14,
+      metricUnit: "Count",
     });
+    expect(cr.records[3].honestMeaning).toContain("OUT_OF_RESOURCES");
 
-    // Without matching nat/allocated_ports -> raw port count, NO percent threshold, status unknown (not ok/attention)
-    const usageOnlyRows = projectFixtureRows(
-      "gcp_cloud_router",
-      gcpItems,
-    ).filter(
-      (row) => row.ct_metric_name === "router.googleapis.com/nat/port_usage",
-    );
-    const usageOnly = normalizeCloudTransitEvidence(
+    // dropped_sent_packets_count without OUT_OF_RESOURCES stays blackhole_drop
+    const nonOorDrop = normalizeCloudTransitEvidence(
       GCP_CLOUD_ROUTER_CONTRACT,
-      usageOnlyRows,
+      [{ ...crRows[3], ct_status_detail: "nat_gateway" }],
       selection,
       config,
     );
-    expect(usageOnly.rejected).toBe(0);
-    expect(usageOnly.records[0]).toMatchObject({
-      metricName: "router.googleapis.com/nat/port_usage",
-      metricValue: 896,
-      metricUnit: "Ports",
-      status: "unknown",
-    });
-    expect(usageOnly.records[0].utilizationPct).toBeUndefined();
-    expect(usageOnly.records[0].allocatedPorts).toBeUndefined();
-    expect(usageOnly.records[0].limitations).toContain(
-      "gcp_nat_port_usage_without_allocated_ports_denominator",
-    );
-
-    // Mismatched interval or gateway does not pair with allocated_ports
-    const mismatchedIntervalRows = projectFixtureRows(
-      "gcp_cloud_router",
-      gcpItems,
-    )
-      .filter((row) =>
-        String(row.ct_metric_name ?? "").startsWith(
-          "router.googleapis.com/nat/",
-        ),
-      )
-      .map((row) =>
-        row.ct_metric_name === "router.googleapis.com/nat/allocated_ports"
-          ? { ...row, ct_sub_resource_id: "other-nat-gw" }
-          : row,
-      );
-    const mismatched = normalizeCloudTransitEvidence(
-      GCP_CLOUD_ROUTER_CONTRACT,
-      mismatchedIntervalRows,
-      selection,
-      config,
-    );
-    expect(mismatched.records[1]).toMatchObject({
-      metricName: "router.googleapis.com/nat/port_usage",
-      status: "unknown",
+    expect(nonOorDrop.records[0]).toMatchObject({
+      signalKind: "blackhole_drop",
+      status: "attention",
     });
 
     const icRows = projectFixtureRows("gcp_interconnect", gcpItems);
@@ -1055,5 +1030,58 @@ describe("cloud transit loader, isolated investigation, and panel", () => {
     );
     expect(html).toContain('data-status-chip="unknown"');
     expect(html).toContain("Unknown");
+  });
+
+  it("F5: Direct Connect ConnectionState prefers Minimum and marks fractional values attention/unknown, never ok", () => {
+    const config = makeConfig();
+    const dxSpl = buildCloudTransitSearch("aws_dx", config, selection);
+    expect(dxSpl).toContain(
+      'in(ct_metric_name,"ConnectionState","VirtualInterfaceBgpStatus"),coalesce(spath(_raw,"Minimum")',
+    );
+
+    const [baseDx] = projectFixtureRows(
+      "aws_dx",
+      envelopes("aws_transit.ndjson"),
+    );
+    const connStateRows = [
+      {
+        ...baseDx,
+        ct_metric_name: "ConnectionState",
+        ct_metric_value: "0.5",
+        ct_statistic: "Average",
+      },
+      {
+        ...baseDx,
+        ct_metric_name: "ConnectionState",
+        ct_metric_value: "1.5",
+        ct_statistic: "Average",
+      },
+      {
+        ...baseDx,
+        ct_metric_name: "ConnectionState",
+        ct_metric_value: "1",
+        ct_statistic: "Minimum",
+      },
+    ];
+    const normalized = normalizeCloudTransitEvidence(
+      AWS_DX_CONTRACT,
+      connStateRows,
+      selection,
+      config,
+    );
+    expect(normalized.rejected).toBe(0);
+    expect(normalized.records[0]).toMatchObject({
+      signalKind: "link_state",
+      status: "attention",
+    });
+    expect(normalized.records[0].honestMeaning).toContain("flapped");
+    expect(normalized.records[1]).toMatchObject({
+      signalKind: "link_state",
+      status: "unknown",
+    });
+    expect(normalized.records[2]).toMatchObject({
+      signalKind: "link_state",
+      status: "ok",
+    });
   });
 });

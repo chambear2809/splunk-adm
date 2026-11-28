@@ -431,6 +431,7 @@ export function planObiMetricsMstats(
     mergeableWithHubbleOrNetflow: false,
     limitations: [
       ...decision.warnings,
+      "OTel SemConv *.duration metrics are emitted in seconds (s) and converted x1000 to latencyMs during normalization.",
       `Metrics summary capped at ${maxRows} service-node tuples.`,
     ],
   };
@@ -615,23 +616,37 @@ export function normalizeObiObservation(
       ? statusVal
       : undefined;
 
-  const latencyMs =
-    nonNegativeNumber(
+  const latencyMs = (() => {
+    const directMs = nonNegativeNumber(clean.duration_ms);
+    if (directMs !== undefined) return directMs;
+
+    const semconvSeconds = nonNegativeNumber(
       pickFirst(
         clean,
-        "duration_ms",
         "http_server_latency",
         "http_client_latency",
         "rpc_server_latency",
         "db_client_latency",
+        "http.server.request.duration",
+        "http.client.request.duration",
+        "rpc.server.duration",
+        "db.client.operation.duration",
       ),
-    ) ??
-    (() => {
-      const ns = nonNegativeNumber(clean.duration_ns);
-      return ns !== undefined
-        ? Math.round((ns / 1e6) * 1000) / 1000
-        : undefined;
-    })();
+    );
+    if (semconvSeconds !== undefined) {
+      const unit = scalarString(
+        pickFirst(clean, "unit", "metric_unit"),
+        16,
+      )?.toLowerCase();
+      if (unit === "ms") return semconvSeconds;
+      if (unit === "ns")
+        return Math.round((semconvSeconds / 1e6) * 1000) / 1000;
+      return Math.round(semconvSeconds * 1000 * 1000) / 1000;
+    }
+
+    const ns = nonNegativeNumber(clean.duration_ns);
+    return ns !== undefined ? Math.round((ns / 1e6) * 1000) / 1000 : undefined;
+  })();
 
   const observedSamples = nonNegativeNumber(clean.http_server_count) ?? 1;
 

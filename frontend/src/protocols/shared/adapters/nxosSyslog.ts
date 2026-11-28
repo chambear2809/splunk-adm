@@ -49,6 +49,8 @@ export interface NormalizedStateEvent {
   domain: SyslogOperationalDomain;
   category: string;
   severity: number;
+  /** False when the source row and raw text did not provide a grounded 0-7 severity. */
+  severityKnown?: boolean;
   mnemonic: string;
   /** True only for TA-extracted or lab-qualified operational mnemonics. */
   mnemonicQualified: boolean;
@@ -164,25 +166,37 @@ const SYSLOG_SEVERITY_NAMES: Record<string, number> = {
   err: 3,
   error: 3,
   errors: 3,
+  major: 3,
   warn: 4,
   warning: 4,
   warnings: 4,
+  minor: 4,
   notice: 5,
   notification: 5,
   notifications: 5,
   info: 6,
+  information: 6,
   informational: 6,
+  cleared: 6,
   debug: 7,
   debugging: 7,
 };
 
-/** Numeric 0-7 or RFC 5424 / Cisco IOS severity keywords; NaN when unknown. */
+function parseNumericSyslogSeverity(value: unknown): number {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 0 && value <= 7 ? value : NaN;
+  }
+  if (typeof value !== "string") return NaN;
+  const text = value.trim();
+  return /^[0-7]$/.test(text) ? Number(text) : NaN;
+}
+
+/** Numeric 0-7 or RFC 5424 / Cisco IOS / ACI severity keywords; NaN when unknown. */
 export function parseSyslogSeverity(value: unknown): number {
-  if (typeof value === "number") return value;
+  const numeric = parseNumericSyslogSeverity(value);
+  if (Number.isFinite(numeric)) return numeric;
   if (typeof value !== "string" || !value.trim()) return NaN;
-  const text = value.trim().toLowerCase();
-  if (/^[0-7]$/.test(text)) return Number(text);
-  return SYSLOG_SEVERITY_NAMES[text] ?? NaN;
+  return SYSLOG_SEVERITY_NAMES[value.trim().toLowerCase()] ?? NaN;
 }
 
 export function normalizeSyslogRow(
@@ -200,8 +214,11 @@ export function normalizeSyslogRow(
   let mnemonic = asString(
     row.mnemonics || row.mnemonic || row.code,
   ).toUpperCase();
-  let severity = parseSyslogSeverity(row.severity_id ?? row.severity);
   let summary = asString(row.syslog_msg || row.descr);
+  let severity = parseNumericSyslogSeverity(row.severity_id);
+  if (!Number.isFinite(severity)) {
+    severity = parseNumericSyslogSeverity(row.severity);
+  }
 
   if ((!category || !mnemonic || !Number.isFinite(severity)) && summary) {
     const match = CISCO_SYSLOG_RE.exec(summary);
@@ -212,10 +229,15 @@ export function normalizeSyslogRow(
       summary = match[4].trim();
     }
   }
+  if (!Number.isFinite(severity)) {
+    severity = parseSyslogSeverity(row.severity_id ?? row.severity);
+  }
   if (!mnemonic) return undefined;
   if (CONFIG_CHANGE_SET.has(mnemonic)) return undefined;
   if (category && EXCLUDED_AUTH_SET.has(category)) return undefined;
-  if (!Number.isFinite(severity) || severity < 0 || severity > 7) severity = 5;
+  const severityKnown =
+    Number.isFinite(severity) && severity >= 0 && severity <= 7;
+  if (!severityKnown) severity = 5;
 
   const domain = classifySyslogDomain(category, mnemonic);
   const iface = asString(row.interface || row.dn) || undefined;
@@ -234,9 +256,14 @@ export function normalizeSyslogRow(
     domain,
     category: category || (isAci ? "ACI" : "NXOS"),
     severity,
+    severityKnown,
     mnemonic,
     mnemonicQualified: QUALIFIED_CATEGORIES.has(category),
-    summary: summary.slice(0, 240) || `${category}-${severity}-${mnemonic}`,
+    summary:
+      summary.slice(0, 240) ||
+      (severityKnown
+        ? `${category}-${severity}-${mnemonic}`
+        : `${category}-${mnemonic}`),
     ...(iface ? { interface: iface } : {}),
     ...(neighborIp ? { neighborIp } : {}),
     ...(vrf ? { vrf } : {}),
@@ -301,7 +328,7 @@ export function buildSyslogStateSearch(options: {
   return (
     `search index=${options.index} ${stClause}${hostClause}${rawClause} ` +
     `| rex "%(?<sc4s_cat>[A-Za-z0-9_]+)(?:-[A-Za-z0-9_]+)?-(?<sc4s_sev>[0-7])-(?<sc4s_mnem>[A-Za-z0-9_]+):\\s*(?<sc4s_msg>.+)" ` +
-    `| eval category=coalesce(category, facility, sc4s_cat), severity_id=coalesce(severity_id, severity, sc4s_sev), mnemonics=coalesce(mnemonics, mnemonic, code, sc4s_mnem), syslog_msg=coalesce(syslog_msg, descr, sc4s_msg) ` +
+    `| eval category=coalesce(category, facility, sc4s_cat), _sev_candidate=coalesce(if(match(tostring(severity_id), "^[0-7]$"), severity_id, null()), sc4s_sev, if(match(tostring(severity), "^[0-7]$"), severity, null()), severity_id, severity), severity_id=case(match(tostring(_sev_candidate), "^[0-7]$"), _sev_candidate, in(lower(_sev_candidate), "emerg", "emergency", "emergencies"), "0", in(lower(_sev_candidate), "alert", "alerts"), "1", in(lower(_sev_candidate), "crit", "critical"), "2", in(lower(_sev_candidate), "err", "error", "errors", "major"), "3", in(lower(_sev_candidate), "warn", "warning", "warnings", "minor"), "4", in(lower(_sev_candidate), "notice", "notification", "notifications"), "5", in(lower(_sev_candidate), "info", "information", "informational", "cleared"), "6", in(lower(_sev_candidate), "debug", "debugging"), "7", true(), _sev_candidate), mnemonics=coalesce(mnemonics, mnemonic, code, sc4s_mnem), syslog_msg=coalesce(syslog_msg, descr, sc4s_msg) ` +
     `| where isnotnull(mnemonics) AND NOT in(upper(mnemonics), ${excludedMnemonics}) AND (isnull(category) OR NOT in(upper(category), ${excludedCategories}))${catFilter} ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id mnemonics dn descr syslog_msg interface neighbor_ip vrf`

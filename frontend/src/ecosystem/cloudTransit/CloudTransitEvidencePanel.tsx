@@ -238,10 +238,6 @@ function TransitSourceSection({
                   <td>
                     {record.metricName}: {record.metricValue}{" "}
                     {record.metricUnit}
-                    {record.utilizationPct !== undefined &&
-                    record.allocatedPorts !== undefined
-                      ? ` (${record.utilizationPct}% of ${record.allocatedPorts} allocated)`
-                      : ""}
                     {record.statistic && (
                       <small>
                         {record.statistic}
