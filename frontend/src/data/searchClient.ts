@@ -51,6 +51,12 @@ export interface RunResult {
 }
 export interface SearchClient {
   search(request: SearchRequest): Promise<RunResult>;
+  /**
+   * Set by clients backed by live Splunk role permissions. Optional readers
+   * then probe whether an index is searchable before reporting zero events
+   * as "none observed".
+   */
+  readonly verifiesIndexVisibility?: boolean;
 }
 
 export class SearchAccessDeniedError extends Error {
@@ -151,6 +157,7 @@ export const incompleteSearchError = (value: unknown) => {
 };
 
 export class ToolkitSearchClient implements SearchClient {
+  readonly verifiesIndexVisibility = true;
   search(request: SearchRequest): Promise<RunResult> {
     if (
       request.budget &&

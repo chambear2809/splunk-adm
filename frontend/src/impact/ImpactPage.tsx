@@ -548,10 +548,11 @@ export function ImpactPage({
     task
       .then((data) => {
         if (controller.signal.aborted) return;
-        setElementOptions(impactElementSuggestions(data));
-        if (client && data.observed)
-          qualified.current = { key, client, cohort: data.observed };
-        setLoad({ status: "done", data });
+        const next = data;
+        setElementOptions(impactElementSuggestions(next));
+        if (client && next.observed)
+          qualified.current = { key, client, cohort: next.observed };
+        setLoad({ status: "done", data: next });
       })
       .catch(
         (e: unknown) =>

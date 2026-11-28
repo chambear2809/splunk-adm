@@ -8,7 +8,8 @@ import type {
   ProtocolTimelineEvent,
 } from "../../shared/contract";
 import { collectFilterSuggestions } from "../../shared/filterSpl";
-import { formatCount, formatBytes } from "../../shared/format";
+import { formatBytes, formatCount } from "../../shared/format";
+import { selectActiveProfiles } from "../../shared/runner";
 import { checkStreamEstimateMode } from "../../shared/streamReadiness";
 import {
   CopyableIp,
@@ -23,8 +24,10 @@ import {
   buildQosIcmpRawEventsUrl,
   formatDscpLabel,
   formatEcnLabel,
+  formatSubMsRtt,
   investigateQosIcmp,
   resolveQosIcmpThresholds,
+  shortenDeviceLabel,
   type QosIcmpFlowRow,
   type QosIcmpInvestigationResult,
   type QosIcmpSourcetype,
@@ -58,6 +61,8 @@ function safeRawEventsUrl(options: {
   srcIp: string;
   dstIp: string;
   sourcetypes: readonly QosIcmpSourcetype[];
+  sourceKind?: "icmp_check" | "oc_qos";
+  interfaceName?: string;
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -81,6 +86,11 @@ const QOS_ICMP_FILTER_FIELDS: readonly ProtocolFilterFieldSpec[] = [
     key: "device",
     label: "Exporter or switch",
     placeholder: "Exporter / Switch",
+  },
+  {
+    key: "iface",
+    label: "Interface",
+    placeholder: "Interface",
   },
 ];
 
@@ -173,11 +183,26 @@ export function QosIcmpLensPage({
 
   const scopedProfiles = useMemo(
     () =>
-      configuration.profiles.filter(
-        (p) => p.lens === "qos_icmp" && p.scope === scope,
+      selectActiveProfiles(
+        configuration.profiles,
+        "qos_icmp",
+        scope,
+        earliest,
+        latest,
       ),
-    [configuration.profiles, scope],
+    [configuration.profiles, scope, earliest, latest],
   );
+
+  const isMetricsOnlyScope = useMemo(
+    () =>
+      scopedProfiles.length > 0 &&
+      scopedProfiles.every((p) => {
+        const sk = resolveQosIcmpThresholds(p).sourceKind;
+        return sk === "icmp_check" || sk === "oc_qos";
+      }),
+    [scopedProfiles],
+  );
+
   const hasStreamIcmpProfile = useMemo(
     () =>
       scopedProfiles.some((p) => {
@@ -211,6 +236,18 @@ export function QosIcmpLensPage({
           col: "ND Drops",
         };
       }
+      if (selectedRow.isSyntheticProbe) {
+        return {
+          row: shortenDeviceLabel(selectedRow.srcIp),
+          col: "Synthetic Probe",
+        };
+      }
+      if (selectedRow.hasOcQosData) {
+        return {
+          row: shortenDeviceLabel(selectedRow.srcIp),
+          col: selectedRow.queueName ?? "QoS Queue",
+        };
+      }
     }
     return missingCell
       ? { row: missingCell.row, col: missingCell.col }
@@ -236,6 +273,7 @@ export function QosIcmpLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -262,6 +300,8 @@ export function QosIcmpLensPage({
             netflowDegraded: false,
             hasActiveIcmp: false,
             hasActiveNd: false,
+            hasActiveIcmpCheck: false,
+            hasActiveOcQos: false,
             kpis: [],
             rows: [],
             matrixRows: [],
@@ -376,6 +416,28 @@ export function QosIcmpLensPage({
     setBusy(false);
   };
 
+  const showNetflowCol =
+    !result ||
+    result.hasActiveNetflow ||
+    (!result.hasActiveIcmpCheck && !result.hasActiveOcQos);
+  const showIcmpCol =
+    !result ||
+    result.hasActiveIcmp ||
+    (!result.hasActiveIcmpCheck && !result.hasActiveOcQos);
+  const showProbeCol = Boolean(result?.hasActiveIcmpCheck);
+  const showDropsCol =
+    !result ||
+    result.hasActiveNd ||
+    result.hasActiveOcQos ||
+    (!result.hasActiveIcmpCheck && !result.hasActiveOcQos);
+
+  const dropsColHeader =
+    result?.hasActiveOcQos && !result?.hasActiveNd
+      ? "Queue Drops"
+      : result?.hasActiveOcQos && result?.hasActiveNd
+        ? "Drops"
+        : "Fabric Drops";
+
   const columns: ProtocolTableColumn<QosIcmpFlowRow>[] = [
     {
       key: "src",
@@ -385,59 +447,106 @@ export function QosIcmpLensPage({
     {
       key: "dst",
       header: "Destination",
-      render: (r) => <CopyableIp value={r.dstIp} label="destination" />,
+      render: (r) =>
+        r.hasOcQosData ? (
+          <span className="pl-mono">{r.interfaceName ?? r.dstIp}</span>
+        ) : (
+          <CopyableIp value={r.dstIp} label="destination" />
+        ),
     },
     {
       key: "flow",
       header: "Flow",
-      render: (r) => <span className="pl-mono">{r.flowLabel}</span>,
-    },
-    {
-      key: "dscp",
-      header: "DSCP / ECN",
       render: (r) =>
-        r.hasNetflowData ? (
-          <span className="pl-mono">{r.dscpSummary}</span>
-        ) : result?.netflowDegraded ? (
-          <StatusChip
-            status="unknown"
-            title={result.netflowDegradedReason ?? "NetFlow sample capped"}
-          />
-        ) : result?.hasActiveNetflow ? (
-          <StatusChip status="none_observed" />
+        r.isSyntheticProbe ? (
+          <span className="pl-neutral-tag">Synthetic Probe</span>
         ) : (
-          <StatusChip status="not_covered" />
+          <span className="pl-mono">{r.flowLabel}</span>
         ),
     },
-    {
-      key: "icmp",
-      header: "ICMP / PMTUD",
-      render: (r) =>
-        result?.hasActiveIcmp || r.hasIcmpData ? (
-          <span className="pl-mono">
-            {r.icmpSummary === "0" ? "0 events" : r.icmpSummary}
-          </span>
-        ) : (
-          <StatusChip status="not_covered" />
-        ),
-    },
-    {
-      key: "drops",
-      header: "Fabric Drops",
-      align: "right",
-      render: (r) =>
-        result?.hasActiveNd || r.hasNdData ? (
-          <span className="pl-mono">
-            {r.dropPktCount > 0
-              ? `${formatCount(r.dropPktCount)} pkts`
-              : r.dropReasons.length > 0
-                ? r.dropReasons[0]
-                : "0 pkts"}
-          </span>
-        ) : (
-          <StatusChip status="not_covered" />
-        ),
-    },
+    ...(showNetflowCol
+      ? [
+          {
+            key: "dscp",
+            header: "DSCP / ECN",
+            render: (r: QosIcmpFlowRow) =>
+              r.hasNetflowData ? (
+                <span className="pl-mono">{r.dscpSummary}</span>
+              ) : result?.netflowDegraded ? (
+                <StatusChip
+                  status="unknown"
+                  title={
+                    result.netflowDegradedReason ?? "NetFlow sample capped"
+                  }
+                />
+              ) : result?.hasActiveNetflow ? (
+                <StatusChip status="none_observed" />
+              ) : (
+                <StatusChip status="not_covered" />
+              ),
+          },
+        ]
+      : []),
+    ...(showIcmpCol
+      ? [
+          {
+            key: "icmp",
+            header: "ICMP / PMTUD",
+            render: (r: QosIcmpFlowRow) =>
+              r.isSyntheticProbe || r.hasOcQosData ? (
+                <StatusChip status="not_covered" />
+              ) : result?.hasActiveIcmp || r.hasIcmpData ? (
+                <span className="pl-mono">
+                  {r.icmpSummary === "0" ? "0 events" : r.icmpSummary}
+                </span>
+              ) : (
+                <StatusChip status="not_covered" />
+              ),
+          },
+        ]
+      : []),
+    ...(showProbeCol
+      ? [
+          {
+            key: "probe",
+            header: "Probe RTT / Loss",
+            align: "right" as const,
+            render: (r: QosIcmpFlowRow) =>
+              r.isSyntheticProbe ? (
+                <span className="pl-mono">
+                  {`${r.probeRttMs !== undefined ? formatSubMsRtt(r.probeRttMs) : "—"} · ${r.probeLossPct !== undefined ? `${r.probeLossPct}%` : "—"}`}
+                </span>
+              ) : (
+                <StatusChip status="not_covered" />
+              ),
+          },
+        ]
+      : []),
+    ...(showDropsCol
+      ? [
+          {
+            key: "drops",
+            header: dropsColHeader,
+            align: "right" as const,
+            render: (r: QosIcmpFlowRow) =>
+              r.hasOcQosData ? (
+                <span className="pl-mono">
+                  {`${formatCount(r.ocQosQueueDrops)} pkts`}
+                </span>
+              ) : result?.hasActiveNd || r.hasNdData ? (
+                <span className="pl-mono">
+                  {r.dropPktCount > 0
+                    ? `${formatCount(r.dropPktCount)} pkts`
+                    : r.dropReasons.length > 0
+                      ? r.dropReasons[0]
+                      : "0 pkts"}
+                </span>
+              ) : (
+                <StatusChip status="not_covered" />
+              ),
+          },
+        ]
+      : []),
     {
       key: "status",
       header: "Status",
@@ -531,7 +640,9 @@ export function QosIcmpLensPage({
     : streamModeNotice?.verdict
       ? streamModeNotice.verdict
       : scopedProfiles.length > 0
-        ? "Click Investigate to inspect DSCP remarking, PMTUD candidates, and fabric drops."
+        ? isMetricsOnlyScope
+          ? "Click Investigate to inspect synthetic probes and QoS queue drops."
+          : "Click Investigate to inspect DSCP remarking, PMTUD candidates, and fabric drops."
         : "No active source profile covers this scope.";
   const verdictStatus: ProtocolStatus = result
     ? result.verdictStatus
@@ -549,14 +660,21 @@ export function QosIcmpLensPage({
         srcIp: selectedRow.srcIp,
         dstIp: selectedRow.dstIp,
         sourcetypes: selectedRow.sourcetypes,
+        sourceKind: selectedRow.isSyntheticProbe
+          ? "icmp_check"
+          : selectedRow.hasOcQosData
+            ? "oc_qos"
+            : undefined,
+        interfaceName: selectedRow.interfaceName,
         earliest,
         latest,
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   const handleSelectTimelineEvent = (ev: ProtocolTimelineEvent) => {
     if (!result) return;
@@ -574,6 +692,7 @@ export function QosIcmpLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -587,7 +706,11 @@ export function QosIcmpLensPage({
       matrixView={
         result ? (
           <HeatMatrix
-            title="Exporter × DSCP class matrix"
+            title={
+              result.hasActiveOcQos || result.hasActiveIcmpCheck
+                ? "Exporter × DSCP / probe / queue matrix"
+                : "Exporter × DSCP class matrix"
+            }
             rowHeader="Exporter"
             rows={result.matrixRows}
             columns={result.matrixCols}
@@ -623,17 +746,26 @@ export function QosIcmpLensPage({
       }
       drawerTitle={
         selectedRow
-          ? `${selectedRow.srcIp} → ${selectedRow.dstIp}`
+          ? selectedRow.hasOcQosData
+            ? `${selectedRow.srcIp} · ${selectedRow.interfaceName}`
+            : `${selectedRow.srcIp} → ${selectedRow.dstIp}`
           : missingCell
             ? `${missingCell.row} · ${missingCell.col}`
             : undefined
       }
       drawerTitleNode={
         selectedRow ? (
-          <span>
-            <CopyableIp value={selectedRow.srcIp} label="source" /> →{" "}
-            <CopyableIp value={selectedRow.dstIp} label="destination" />
-          </span>
+          selectedRow.hasOcQosData ? (
+            <span>
+              <CopyableIp value={selectedRow.srcIp} label="device" /> ·{" "}
+              <span className="pl-mono">{selectedRow.interfaceName}</span>
+            </span>
+          ) : (
+            <span>
+              <CopyableIp value={selectedRow.srcIp} label="source" /> →{" "}
+              <CopyableIp value={selectedRow.dstIp} label="destination" />
+            </span>
+          )
         ) : missingCell ? (
           <span>
             <CopyableIp value={missingCell.row} label="exporter" /> ·{" "}
@@ -644,126 +776,232 @@ export function QosIcmpLensPage({
       drawerOpen={drawerOpen}
       drawerBody={
         selectedRow ? (
-          <dl className="pl-kv">
-            <dt>Status</dt>
-            <dd>
-              <StatusChip status={selectedRow.status} />
-            </dd>
-            <dt>Source IP</dt>
-            <dd>
-              <CopyableIp value={selectedRow.srcIp} label="source" />
-            </dd>
-            <dt>Destination IP</dt>
-            <dd>
-              <CopyableIp value={selectedRow.dstIp} label="destination" />
-            </dd>
-            <dt>Flow</dt>
-            <dd className="pl-mono">{selectedRow.flowLabel}</dd>
-            <dt>DSCP / ECN</dt>
-            <dd className="pl-mono">
-              {selectedRow.hasNetflowData ? (
-                selectedRow.dscpSummary
-              ) : result?.netflowDegraded ? (
+          selectedRow.isSyntheticProbe ? (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />
+              </dd>
+              <dt>Source</dt>
+              <dd>
+                <span className="pl-neutral-tag">Synthetic Probe</span>
+              </dd>
+              <dt>Probe host</dt>
+              <dd>
+                <CopyableIp value={selectedRow.srcIp} label="probe host" />
+              </dd>
+              <dt>Target IP</dt>
+              <dd>
+                <CopyableIp value={selectedRow.dstIp} label="destination" />
+              </dd>
+              <dt>Probe RTT</dt>
+              <dd className="pl-mono">
+                {selectedRow.probeRttMs !== undefined ? (
+                  formatSubMsRtt(selectedRow.probeRttMs)
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              <dt>Probe loss</dt>
+              <dd className="pl-mono">
+                {selectedRow.probeLossPct !== undefined ? (
+                  `${selectedRow.probeLossPct}%`
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              {selectedRow.checkStatus !== undefined ? (
+                <>
+                  <dt>Check status</dt>
+                  <dd className="pl-mono">{selectedRow.checkStatus}</dd>
+                </>
+              ) : null}
+              <dt>Passive ICMP</dt>
+              <dd>
                 <StatusChip
-                  status="unknown"
-                  title={
-                    result.netflowDegradedReason ?? "NetFlow sample capped"
-                  }
+                  status="not_covered"
+                  title="Synthetic probes are isolated from passive stream:icmp counts"
                 />
-              ) : result?.hasActiveNetflow ? (
-                <StatusChip status="none_observed" />
-              ) : (
-                <StatusChip status="not_covered" />
-              )}
-            </dd>
-            {selectedRow.minTtl !== undefined ? (
-              <>
-                <dt>Min TTL</dt>
-                <dd className="pl-mono">{selectedRow.minTtl}</dd>
-              </>
-            ) : null}
-            {selectedRow.totalBytes > 0 || selectedRow.totalPackets > 0 ? (
-              <>
-                <dt>Volume</dt>
-                <dd className="pl-mono">
-                  {`${formatBytes(selectedRow.totalBytes)} · ${formatCount(selectedRow.totalPackets)} pkts`}
-                </dd>
-              </>
-            ) : null}
-            {selectedRow.exporterObservations.length ? (
-              <>
-                <dt>Exporters</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {selectedRow.exporterObservations.map((exp) => {
-                      const dscpStr = exp.dscps.length
-                        ? exp.dscps.map((d) => formatDscpLabel(d)).join(", ")
-                        : "Unmarked";
-                      const ecnStr = exp.ecns.length
-                        ? exp.ecns.map((e) => formatEcnLabel(e)).join(", ")
-                        : "—";
-                      return (
-                        <li key={exp.exporterIp}>
-                          <CopyableIp value={exp.exporterIp} label="exporter" />{" "}
-                          <span className="pl-mono">
-                            {`${dscpStr} · ECN ${ecnStr} · ${exp.flowCount} ${exp.flowCount === 1 ? "flow" : "flows"}`}
-                            {exp.minTtl !== undefined
-                              ? ` · min TTL ${exp.minTtl}`
-                              : ""}
-                          </span>
+              </dd>
+              {selectedRow.findings.length || selectedRow.reasons.length ? (
+                <>
+                  <dt>Findings</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {(selectedRow.findings.length
+                        ? selectedRow.findings
+                        : selectedRow.reasons
+                      ).map((finding) => (
+                        <li key={finding}>{finding}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          ) : selectedRow.hasOcQosData ? (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />
+              </dd>
+              <dt>Device</dt>
+              <dd>
+                <CopyableIp value={selectedRow.srcIp} label="device" />
+              </dd>
+              <dt>Interface</dt>
+              <dd className="pl-mono">{selectedRow.interfaceName}</dd>
+              <dt>Queue</dt>
+              <dd className="pl-mono">{selectedRow.queueName}</dd>
+              <dt>Queue Drops</dt>
+              <dd className="pl-mono">
+                {selectedRow.ocQosQueueDrops !== undefined ? (
+                  `${formatCount(selectedRow.ocQosQueueDrops)} pkts`
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              {selectedRow.findings.length || selectedRow.reasons.length ? (
+                <>
+                  <dt>Findings</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {(selectedRow.findings.length
+                        ? selectedRow.findings
+                        : selectedRow.reasons
+                      ).map((finding) => (
+                        <li key={finding}>{finding}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          ) : (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />
+              </dd>
+              <dt>Source IP</dt>
+              <dd>
+                <CopyableIp value={selectedRow.srcIp} label="source" />
+              </dd>
+              <dt>Destination IP</dt>
+              <dd>
+                <CopyableIp value={selectedRow.dstIp} label="destination" />
+              </dd>
+              <dt>Flow</dt>
+              <dd className="pl-mono">{selectedRow.flowLabel}</dd>
+              <dt>DSCP / ECN</dt>
+              <dd className="pl-mono">
+                {selectedRow.hasNetflowData ? (
+                  selectedRow.dscpSummary
+                ) : result?.netflowDegraded ? (
+                  <StatusChip
+                    status="unknown"
+                    title={
+                      result.netflowDegradedReason ?? "NetFlow sample capped"
+                    }
+                  />
+                ) : result?.hasActiveNetflow ? (
+                  <StatusChip status="none_observed" />
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              {selectedRow.minTtl !== undefined ? (
+                <>
+                  <dt>Min TTL</dt>
+                  <dd className="pl-mono">{selectedRow.minTtl}</dd>
+                </>
+              ) : null}
+              {selectedRow.totalBytes > 0 || selectedRow.totalPackets > 0 ? (
+                <>
+                  <dt>Volume</dt>
+                  <dd className="pl-mono">
+                    {`${formatBytes(selectedRow.totalBytes)} · ${formatCount(selectedRow.totalPackets)} pkts`}
+                  </dd>
+                </>
+              ) : null}
+              {selectedRow.exporterObservations.length ? (
+                <>
+                  <dt>Exporters</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.exporterObservations.map((exp) => {
+                        const dscpStr = exp.dscps.length
+                          ? exp.dscps.map((d) => formatDscpLabel(d)).join(", ")
+                          : "Unmarked";
+                        const ecnStr = exp.ecns.length
+                          ? exp.ecns.map((e) => formatEcnLabel(e)).join(", ")
+                          : "—";
+                        return (
+                          <li key={exp.exporterIp}>
+                            <CopyableIp
+                              value={exp.exporterIp}
+                              label="exporter"
+                            />{" "}
+                            <span className="pl-mono">
+                              {`${dscpStr} · ECN ${ecnStr} · ${exp.flowCount} ${exp.flowCount === 1 ? "flow" : "flows"}`}
+                              {exp.minTtl !== undefined
+                                ? ` · min TTL ${exp.minTtl}`
+                                : ""}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+              <dt>ICMP / PMTUD</dt>
+              <dd className="pl-mono">
+                {result?.hasActiveIcmp || selectedRow.hasIcmpData ? (
+                  `${selectedRow.icmpSummary} (PMTUD: ${selectedRow.pmtudCount} · TTL: ${selectedRow.ttlExceededCount} · Unreach: ${selectedRow.unreachableCount})`
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              <dt>Fabric Drops</dt>
+              <dd className="pl-mono">
+                {result?.hasActiveNd || selectedRow.hasNdData ? (
+                  `${formatCount(selectedRow.dropPktCount)} pkts${selectedRow.fabricName ? ` · ${selectedRow.fabricName}` : ""}`
+                ) : (
+                  <StatusChip status="not_covered" />
+                )}
+              </dd>
+              {selectedRow.dropReasons.length ? (
+                <>
+                  <dt>Drop reasons</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.dropReasons.map((reason) => (
+                        <li key={reason} className="pl-mono">
+                          {reason}
                         </li>
-                      );
-                    })}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-            <dt>ICMP / PMTUD</dt>
-            <dd className="pl-mono">
-              {result?.hasActiveIcmp || selectedRow.hasIcmpData ? (
-                `${selectedRow.icmpSummary} (PMTUD: ${selectedRow.pmtudCount} · TTL: ${selectedRow.ttlExceededCount} · Unreach: ${selectedRow.unreachableCount})`
-              ) : (
-                <StatusChip status="not_covered" />
-              )}
-            </dd>
-            <dt>Fabric Drops</dt>
-            <dd className="pl-mono">
-              {result?.hasActiveNd || selectedRow.hasNdData ? (
-                `${formatCount(selectedRow.dropPktCount)} pkts${selectedRow.fabricName ? ` · ${selectedRow.fabricName}` : ""}`
-              ) : (
-                <StatusChip status="not_covered" />
-              )}
-            </dd>
-            {selectedRow.dropReasons.length ? (
-              <>
-                <dt>Drop reasons</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {selectedRow.dropReasons.map((reason) => (
-                      <li key={reason} className="pl-mono">
-                        {reason}
-                      </li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-            {selectedRow.findings.length || selectedRow.reasons.length ? (
-              <>
-                <dt>Findings</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {(selectedRow.findings.length
-                      ? selectedRow.findings
-                      : selectedRow.reasons
-                    ).map((finding) => (
-                      <li key={finding}>{finding}</li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-          </dl>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+              {selectedRow.findings.length || selectedRow.reasons.length ? (
+                <>
+                  <dt>Findings</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {(selectedRow.findings.length
+                        ? selectedRow.findings
+                        : selectedRow.reasons
+                      ).map((finding) => (
+                        <li key={finding}>{finding}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          )
         ) : missingCell ? (
           <dl className="pl-kv">
             <dt>Observation</dt>
@@ -789,6 +1027,9 @@ export function QosIcmpLensPage({
         port: collectFilterSuggestions(
           (result?.rows ?? []).map((r) => r.dstPort),
         ),
+        iface: collectFilterSuggestions(
+          (result?.rows ?? []).map((r) => r.interfaceName),
+        ),
       }}
       onApplyFilter={(next: ProtocolFilter | undefined) => {
         if (serializeFilter(next) !== filterKey) {
@@ -805,19 +1046,32 @@ export function QosIcmpLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
         selectedRow
           ? () => {
-              const next: ProtocolFilter = {
-                src: selectedRow.srcIp,
-                dst: selectedRow.dstIp,
-                ...(selectedRow.dstPort
-                  ? { port: String(selectedRow.dstPort) }
-                  : {}),
-                bidirectional: true,
-              };
+              const next: ProtocolFilter = selectedRow.hasOcQosData
+                ? {
+                    device: selectedRow.srcIp,
+                    ...(selectedRow.interfaceName
+                      ? { iface: selectedRow.interfaceName }
+                      : {}),
+                  }
+                : selectedRow.isSyntheticProbe
+                  ? {
+                      device: selectedRow.srcIp,
+                      dst: selectedRow.dstIp,
+                    }
+                  : {
+                      src: selectedRow.srcIp,
+                      dst: selectedRow.dstIp,
+                      ...(selectedRow.dstPort
+                        ? { port: String(selectedRow.dstPort) }
+                        : {}),
+                      bidirectional: true,
+                    };
               setMissingCell(undefined);
               if (serializeFilter(next) !== filterKey) {
                 pendingAutoInvestigateRef.current = Boolean(client);
@@ -837,7 +1091,24 @@ export function QosIcmpLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = selectActiveProfiles(
+          configuration.profiles,
+          "qos_icmp",
+          nextScope,
+          earliest,
+          latest,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every((p) => {
+            const sk = resolveQosIcmpThresholds(p).sourceKind;
+            return sk === "icmp_check" || sk === "oc_qos";
+          });
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

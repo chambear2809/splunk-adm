@@ -12,7 +12,7 @@ The **Enterprise L7** lens inspects enterprise file, directory, AAA, and VoIP pr
 | NFS | `stream:nfs` | Splunk Stream 8.1.6+ | Non-OK status rate (`status`), p95 latency (`time_taken` µs), NFS version (`version` -> `nfs_version`). |
 | LDAP | `stream:ldap` | Splunk Stream 8.1.6+ | Cleartext non-SASL simple binds (`contains_sasl` -> `auth_type`, `message_type`, `dest_port`), response latency, optional extracted `result_code`. |
 | RADIUS | `stream:radius` | Splunk Stream 8.1.6+ | Access-Reject spikes per NAS IP (`code`, `status`, `nas_ip` -> `nas_ip_address`), transaction latency. |
-| VoIP (SIP/RTP/RTCP) | `stream:sip`, `stream:rtp`, `stream:rtcp` | Splunk Stream 8.1.6+ | SIP signaling errors/latency (`reply_code` -> `response_code`), RTP MOS (`mos_session` -> `mos`) and loss (`lost`), RTCP jitter (`rr_jitter`/`sr_jitter`) and fraction lost (`rr_fcnlost`/`sr_fcnlost`). |
+| VoIP (SIP/RTP/RTCP) | `stream:sip`, `stream:rtp`, `stream:rtcp` | Splunk Stream 8.1.6+ | SIP signaling errors/latency (`reply_code` -> `response_code`), RTP MOS (`mos_session` -> `mos`) and loss (`lost`), RTCP fraction lost (`rr_fcnlost`/`sr_fcnlost` converted from RFC 3550 `x/256` to `%`); RTCP jitter (`rr_jitter`/`sr_jitter`) is in RTP timestamp units and marked **Not covered** unless an allowlisted `codec` clock rate is present. |
 
 ## 2. Enabling Splunk Stream (`smb`, `nfs`, `ldap`, `radius`, `sip`, `rtp`, `rtcp`)
 

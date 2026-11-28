@@ -10,6 +10,9 @@ import {
   RoutingLensPage,
   buildRoutingAnalysis,
   normalizeRoutingDmeRow,
+  normalizeRoutingSc4snmpMetricRow,
+  normalizeRoutingSc4snmpTrapRow,
+  normalizeRoutingSflowBgpRow,
   normalizeRoutingSyslogRow,
   resolveRoutingThresholds,
   type RoutingInvestigationResult,
@@ -252,5 +255,190 @@ describe("RoutingLensPage", () => {
       />,
     );
     expect(syslogDrawerHtml).toContain("Not covered");
+  });
+
+  it("enables 24h/7d metricsPresets ONLY when all active scoped profiles are sc4snmp_metrics", () => {
+    const metricsProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "routing-metrics",
+      scope: "dc:metrics",
+      index: "netmetrics",
+      extra: { sourceKind: "sc4snmp_metrics" },
+    };
+    const trapProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "routing-traps",
+      scope: "dc:traps",
+      index: "netops",
+      extra: { sourceKind: "sc4snmp_traps" },
+    };
+    const sflowProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "routing-sflow",
+      scope: "dc:sflow",
+      index: "sflow",
+      extra: { sourceKind: "sflow_bgp" },
+    };
+    const mixedConfig: ProtocolConfiguration = {
+      profiles: [
+        PROFILE,
+        metricsProfile,
+        trapProfile,
+        sflowProfile,
+        {
+          ...PROFILE,
+          id: "routing-mixed-dme",
+          scope: "dc:mixed",
+          extra: { sourceKind: "dme" },
+        },
+        {
+          ...metricsProfile,
+          id: "routing-mixed-metrics",
+          scope: "dc:mixed",
+        },
+      ],
+      fingerprint: "fp-routing-presets",
+    };
+
+    const metricsHtml = renderToStaticMarkup(
+      <RoutingLensPage
+        live
+        scope="dc:metrics"
+        scopes={["dc:metrics", "prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={mixedConfig}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(metricsHtml).toContain(">1d<");
+    expect(metricsHtml).toContain(">7d<");
+
+    for (const nonMetricsScope of [
+      "prod:dc1",
+      "dc:traps",
+      "dc:sflow",
+      "dc:mixed",
+    ]) {
+      const html = renderToStaticMarkup(
+        <RoutingLensPage
+          live
+          scope={nonMetricsScope}
+          scopes={["dc:metrics", nonMetricsScope]}
+          earliest={EARLIEST}
+          latest={NOW}
+          view="overview"
+          configuration={mixedConfig}
+          onChangeParams={noop}
+          onBackToHub={noop}
+          onRefreshConfig={noop}
+        />,
+      );
+      expect(html).not.toContain(">1d<");
+      expect(html).not.toContain(">7d<");
+      expect(html).toContain(">15m<");
+      expect(html).toContain(">60m<");
+    }
+  });
+
+  it("renders SNMP/trap source labels, Not covered prefixes/ASN, and sFlow AS-path context without marking BGP health OK", () => {
+    const metricEvent = normalizeRoutingSc4snmpMetricRow(
+      {
+        host: "edge-bgp-01.dc1",
+        peer_ip: "198.51.100.10",
+        bgpPeerState: 6,
+        bgpPeerRemoteAs: 65201,
+      },
+      0,
+    )!;
+    const trapEvent = normalizeRoutingSc4snmpTrapRow(
+      {
+        _time: EARLIEST + 120,
+        host: "edge-ospf-01.dc1",
+        sourcetype: "sc4snmp:traps",
+        trap_name: "ospfNbrStateChange",
+        neighbor_ip: "198.51.100.13",
+        ospfNbrState: 1,
+      },
+      1,
+    )!;
+    const snmpAndTrapResult = buildRoutingAnalysis({
+      events: [
+        { event: metricEvent, indexName: "netmetrics" },
+        { event: trapEvent, indexName: "netops" },
+      ],
+      thresholds: resolveRoutingThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_routing", state: "complete" }],
+      capped: false,
+    });
+    const snmpHtml = renderToStaticMarkup(
+      <RoutingLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={snmpAndTrapResult.rows[0].id}
+        configuration={CONFIG}
+        initialResult={snmpAndTrapResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(snmpHtml).toContain("SNMP trap");
+    expect(snmpHtml).toContain("Not covered");
+    expect(snmpHtml).toContain("Show all (2)");
+
+    const sflowEvent = normalizeRoutingSflowBgpRow(
+      {
+        _time: EARLIEST + 60,
+        host: "stream-fwd-01",
+        sourcetype: "stream:sflow",
+        exporter_ip: "192.0.2.21",
+        src_ip: "10.42.0.20",
+        dest_ip: "203.0.113.50",
+        as_path: "65200 65300",
+        next_hop_address: "192.0.2.1",
+        bytes: 1478,
+        packets: 1,
+      },
+      0,
+    )!;
+    const sflowResult = buildRoutingAnalysis({
+      events: [{ event: sflowEvent, indexName: "sflow" }],
+      thresholds: resolveRoutingThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_routing", state: "complete" }],
+      capped: false,
+    });
+    const sflowHtml = renderToStaticMarkup(
+      <RoutingLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={sflowResult.rows[0].id}
+        configuration={CONFIG}
+        initialResult={sflowResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(sflowHtml).toContain("sFlow BGP");
+    expect(sflowHtml).toContain("65200 65300");
+    expect(sflowHtml).toContain("192.0.2.1");
+    expect(sflowHtml).toContain("Not covered");
+    expect(sflowHtml).toContain("BGP session health is Not covered");
   });
 });

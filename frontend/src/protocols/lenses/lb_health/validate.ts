@@ -1,4 +1,15 @@
-export type LbHealthSourceKind = "auto" | "f5_ltm" | "aws_alb" | "aws_nlb";
+export type LbHealthSourceKind =
+  | "auto"
+  | "f5_ltm"
+  | "aws_alb"
+  | "aws_nlb"
+  | "haproxy"
+  | "netscaler"
+  | "f5_syslog"
+  | "f5_icontrol"
+  | "nginx"
+  | "cloudflare"
+  | "cisco_mcd";
 
 export interface LbHealthExtraConfig {
   sourceKind?: LbHealthSourceKind;
@@ -26,6 +37,13 @@ const ALLOWED_SOURCE_KINDS = new Set<string>([
   "f5_ltm",
   "aws_alb",
   "aws_nlb",
+  "haproxy",
+  "netscaler",
+  "f5_syslog",
+  "f5_icontrol",
+  "nginx",
+  "cloudflare",
+  "cisco_mcd",
 ]);
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
@@ -81,7 +99,7 @@ export function validateLbHealthExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
     ) {
       throw new Error(
-        'lb_health extra.sourceKind must be "auto", "f5_ltm", "aws_alb", or "aws_nlb".',
+        'lb_health extra.sourceKind must be "auto", "f5_ltm", "aws_alb", "aws_nlb", "haproxy", "netscaler", "f5_syslog", "f5_icontrol", "nginx", "cloudflare", or "cisco_mcd".',
       );
     }
     out.sourceKind = extra.sourceKind;

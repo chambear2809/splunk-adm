@@ -1,0 +1,3 @@
+{"host":"otel-probe-dc1-01","dest_ip":"10.42.0.1","probe_rtt_ms":0.425,"probe_loss_pct":0,"check_status":"1"}
+{"host":"otel-probe-dc1-01","dest_ip":"10.42.0.254","probe_rtt_ms":0.812,"probe_loss_pct":12.5,"check_status":"0"}
+{"host":"otel-probe-dc1-02","dest_ip":"192.0.2.1","probe_rtt_ms":4.35,"probe_loss_pct":0,"check_status":"1"}

@@ -107,3 +107,9 @@ level = DEBUG
 | `OFF` | Nothing |
 
 Running handlers reread the level within 30 seconds, so no restart is needed. Unrecognized values fall back to `INFO`. Set `DEBUG` only while you investigate, because every request then writes a line. The release gate (`tools/check_release.py`) rejects a package whose default level is not `INFO`.
+
+## Protocol lenses report Not covered
+
+On-demand protocol workbenches never search on page load. **Not covered** means the selected `sourceKind` is unconfigured, unqualified, or missing schema (for example opt-in OTel `cisco_os`, `gnmi`, `k8s_events`, `coredns` until live readback). That is not an outage and is not **None observed**. **None observed** requires a completed search with zero matching rows. **Unknown** is used for blocked or unavailable searches, never for a healthy empty result.
+
+Clock-sync offset on Admin → Data health is timing hygiene against `adm_handoff_window`, not a host-down signal. Open **Management-plane hygiene** with `sourceKind: "clock_sync"` to investigate PTP/NTP/chrony.

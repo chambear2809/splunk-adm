@@ -25,6 +25,7 @@ import {
   type ProtocolTableColumn,
 } from "../../shared/ui";
 import {
+  ATLAS_HANDOFF_WINDOW_MS,
   buildMgmtPlaneRawEventsUrl,
   investigateMgmtPlane,
   resolveMgmtPlaneThresholds,
@@ -199,6 +200,11 @@ export function MgmtPlaneLensPage({
   }, [scopedProfiles]);
 
   const hasStreamProfile = configuredStreamIds.length > 0;
+  const isClockSyncOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every(
+      (p) => resolveMgmtPlaneThresholds(p).sourceKind === "clock_sync",
+    );
 
   const selectedRow = useMemo(
     () =>
@@ -241,6 +247,7 @@ export function MgmtPlaneLensPage({
           scope,
           earliest,
           latest,
+          ...(isClockSyncOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -388,7 +395,15 @@ export function MgmtPlaneLensPage({
     {
       key: "finding",
       header: "Finding / Protocol",
-      render: (r) => <span className="pl-mono">{r.findingLabel}</span>,
+      render: (r) =>
+        r.isExperimentalPtp ? (
+          <span>
+            <span className="pl-mono">{r.findingLabel}</span>{" "}
+            <span className="pl-neutral-tag">Experimental PTP</span>
+          </span>
+        ) : (
+          <span className="pl-mono">{r.findingLabel}</span>
+        ),
     },
     {
       key: "source",
@@ -514,7 +529,9 @@ export function MgmtPlaneLensPage({
     : streamModeNotice?.verdict
       ? streamModeNotice.verdict
       : scopedProfiles.length > 0
-        ? "Click Investigate to inspect SNMPv1/v2c, cleartext management protocols, and syslog receipt gaps."
+        ? isClockSyncOnlyScope
+          ? "Click Investigate to inspect OTel PTP, NTP, and chrony clock-sync hygiene."
+          : "Click Investigate to inspect SNMPv1/v2c, cleartext management protocols, and syslog receipt gaps."
         : "No active source profile covers this scope.";
   const verdictStatus: ProtocolStatus = result
     ? result.verdictStatus
@@ -583,6 +600,7 @@ export function MgmtPlaneLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isClockSyncOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -630,7 +648,14 @@ export function MgmtPlaneLensPage({
       drawerTitleNode={
         selectedRow ? (
           <span>
-            <span>{selectedRow.findingLabel}</span> ·{" "}
+            <span>{selectedRow.findingLabel}</span>
+            {selectedRow.isExperimentalPtp ? (
+              <>
+                {" "}
+                <span className="pl-neutral-tag">Experimental PTP</span>
+              </>
+            ) : null}{" "}
+            ·{" "}
             {isIpLike(selectedRow.targetDevice) ? (
               <CopyableIp value={selectedRow.targetDevice} label="target" />
             ) : (
@@ -662,7 +687,14 @@ export function MgmtPlaneLensPage({
               <StatusChip status={selectedRow.status} />
             </dd>
             <dt>Finding</dt>
-            <dd className="pl-mono">{selectedRow.findingLabel}</dd>
+            {selectedRow.isExperimentalPtp ? (
+              <dd>
+                <span className="pl-mono">{selectedRow.findingLabel}</span>{" "}
+                <span className="pl-neutral-tag">Experimental PTP</span>
+              </dd>
+            ) : (
+              <dd className="pl-mono">{selectedRow.findingLabel}</dd>
+            )}
             <dt>Source / Manager</dt>
             <dd>
               {isIpLike(selectedRow.sourceManager) ? (
@@ -681,14 +713,78 @@ export function MgmtPlaneLensPage({
             </dd>
             <dt>Sources</dt>
             <dd className="pl-mono">{selectedRow.sourcetypes.join(", ")}</dd>
-            <dt>
-              {selectedRow.gapMinutes !== undefined ? "Gap / Events" : "Volume"}
-            </dt>
-            <dd className="pl-mono">
-              {selectedRow.gapMinutes !== undefined
-                ? `${selectedRow.gapMinutes} min gap · ${formatCount(selectedRow.eventCount)} ${selectedRow.eventCount === 1 ? "event" : "events"}`
-                : `${selectedRow.countOrGapLabel}${selectedRow.totalBytes > 0 ? ` · ${formatBytes(selectedRow.totalBytes)}` : ""}`}
-            </dd>
+            {selectedRow.isClockSync ? (
+              <>
+                <dt>Clock Offset</dt>
+                <dd className="pl-mono">
+                  {selectedRow.countOrGapLabel}
+                  {selectedRow.offsetNs !== undefined
+                    ? ` (${formatCount(Math.round(selectedRow.offsetNs))} ns)`
+                    : ""}
+                </dd>
+                {selectedRow.pathDelayNs !== undefined ? (
+                  <>
+                    <dt>Path Delay</dt>
+                    <dd className="pl-mono">
+                      {formatCount(Math.round(selectedRow.pathDelayNs))} ns
+                    </dd>
+                  </>
+                ) : null}
+                {selectedRow.ptpState ? (
+                  <>
+                    <dt>PTP State</dt>
+                    <dd className="pl-mono">{selectedRow.ptpState}</dd>
+                  </>
+                ) : null}
+                {selectedRow.grandmaster ? (
+                  <>
+                    <dt>Grandmaster</dt>
+                    <dd className="pl-mono">{selectedRow.grandmaster}</dd>
+                  </>
+                ) : null}
+                {selectedRow.clockClass !== undefined ? (
+                  <>
+                    <dt>Clock Class</dt>
+                    <dd className="pl-mono">{selectedRow.clockClass}</dd>
+                  </>
+                ) : null}
+                {selectedRow.stratum !== undefined ? (
+                  <>
+                    <dt>Stratum</dt>
+                    <dd className="pl-mono">{selectedRow.stratum}</dd>
+                  </>
+                ) : null}
+                {selectedRow.chronyReach !== undefined ? (
+                  <>
+                    <dt>Chrony Reach</dt>
+                    <dd className="pl-mono">{selectedRow.chronyReach}</dd>
+                  </>
+                ) : null}
+                <dt>Handoff Window</dt>
+                <dd className="pl-mono">
+                  {selectedRow.threatensHandoffWindow
+                    ? `Threatens ${formatCount(ATLAS_HANDOFF_WINDOW_MS)} ms adm_handoff_window`
+                    : `Within ${formatCount(ATLAS_HANDOFF_WINDOW_MS)} ms adm_handoff_window`}
+                </dd>
+                <dt>Hygiene Scope</dt>
+                <dd>
+                  Clock-sync skew is timing hygiene — never a host outage.
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt>
+                  {selectedRow.gapMinutes !== undefined
+                    ? "Gap / Events"
+                    : "Volume"}
+                </dt>
+                <dd className="pl-mono">
+                  {selectedRow.gapMinutes !== undefined
+                    ? `${selectedRow.gapMinutes} min gap · ${formatCount(selectedRow.eventCount)} ${selectedRow.eventCount === 1 ? "event" : "events"}`
+                    : `${selectedRow.countOrGapLabel}${selectedRow.totalBytes > 0 ? ` · ${formatBytes(selectedRow.totalBytes)}` : ""}`}
+                </dd>
+              </>
+            )}
             {selectedRow.firstSeen !== undefined ? (
               <>
                 <dt>Observed</dt>
@@ -718,7 +814,7 @@ export function MgmtPlaneLensPage({
             <dt>Privacy</dt>
             <dd>
               SNMP community strings and FTP credentials are never selected or
-              stored by this lens.
+              stored by this lens (nor _raw payloads).
             </dd>
           </dl>
         ) : missingCell ? (
@@ -770,26 +866,28 @@ export function MgmtPlaneLensPage({
         onChangeParams({
           earliest: nextEarliest,
           latest: nextLatest,
+          ...(isClockSyncOnlyScope ? { windowMode: "metrics" as const } : {}),
           item: undefined,
         });
       }}
       onFocusFlow={
         selectedRow
           ? () => {
-              const next: ProtocolFilter = selectedRow.isSyslog
-                ? {
-                    device:
-                      selectedRow.rawTargetHost ?? selectedRow.targetDevice,
-                  }
-                : {
-                    ...(selectedRow.sourceManager !== "Syslog peer baseline"
-                      ? { src: selectedRow.sourceManager }
-                      : {}),
-                    dst: selectedRow.targetDevice,
-                    ...(selectedRow.destPort
-                      ? { port: String(selectedRow.destPort) }
-                      : {}),
-                  };
+              const next: ProtocolFilter =
+                selectedRow.isSyslog || selectedRow.isClockSync
+                  ? {
+                      device:
+                        selectedRow.rawTargetHost ?? selectedRow.targetDevice,
+                    }
+                  : {
+                      ...(selectedRow.sourceManager !== "Syslog peer baseline"
+                        ? { src: selectedRow.sourceManager }
+                        : {}),
+                      dst: selectedRow.targetDevice,
+                      ...(selectedRow.destPort
+                        ? { port: String(selectedRow.destPort) }
+                        : {}),
+                    };
               setMissingCell(undefined);
               if (serializeFilter(next) !== filterKey) {
                 pendingAutoInvestigateRef.current = Boolean(client);
@@ -809,7 +907,19 @@ export function MgmtPlaneLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextProfiles = configuration.profiles.filter(
+          (p) => p.lens === "mgmt_plane" && p.scope === nextScope,
+        );
+        const nextIsClockSyncOnly =
+          nextProfiles.length > 0 &&
+          nextProfiles.every(
+            (p) => resolveMgmtPlaneThresholds(p).sourceKind === "clock_sync",
+          );
+        onChangeParams({
+          scope: nextScope,
+          windowMode: nextIsClockSyncOnly ? "metrics" : undefined,
+          item: undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

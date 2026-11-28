@@ -17,13 +17,19 @@ import {
 } from "../../shared/fields";
 import { readProtocolConfiguration } from "../../shared/runner";
 import {
+  L2_CONTROL_SOURCE_KINDS,
   L2_SUBSYSTEMS,
+  buildInfobloxDhcpSearch,
   buildL2ControlAnalysis,
   buildL2ControlRawEventsUrl,
   buildL2DmeSearch,
+  buildL2MultiVendorSyslogSearches,
+  buildL2Sc4snmpSummarySpl,
   buildL2StreamSearch,
+  buildWinDhcpSearch,
   investigateL2Control,
   normalizeL2ControlRow,
+  normalizeL2Sc4snmpRow,
   resolveL2ControlThresholds,
   summarizeL2Control,
   validateL2ControlExtra,
@@ -680,5 +686,428 @@ describe("investigateL2Control (runner, Estimate mode, degraded coverage, securi
       expect(spl).toContain(`"${cat}"`);
     }
     expect(spl).not.toContain('"CDP"');
+  });
+});
+
+describe("Wave 2A.4: SC4SNMP LLDP/BRIDGE, Multi-Vendor L2 Syslog, Infoblox & Windows DHCP (UNQUALIFIED)", () => {
+  it("validates all 8 sourceKinds fail-closed", () => {
+    expect(L2_CONTROL_SOURCE_KINDS).toEqual([
+      "stream_dhcp",
+      "syslog",
+      "dme",
+      "auto",
+      "sc4snmp_metrics",
+      "multi_vendor_syslog",
+      "infoblox_dhcp",
+      "win_dhcp",
+    ]);
+    for (const kind of L2_CONTROL_SOURCE_KINDS) {
+      expect(validateL2ControlExtra({ sourceKind: kind })).toEqual({
+        sourceKind: kind,
+      });
+    }
+    expect(() =>
+      validateL2ControlExtra({ sourceKind: "bad_l2_kind" as never }),
+    ).toThrow(/sc4snmp_metrics.*multi_vendor_syslog.*infoblox_dhcp.*win_dhcp/);
+  });
+
+  it("builds bounded allowlist-only SPL for SC4SNMP, multi-vendor syslog, Infoblox, and Windows DHCP with head-before-table and zero forbidden/invented fields", () => {
+    const snmpSpl = buildL2Sc4snmpSummarySpl({
+      index: "netmetrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { device: "access-sw-01.campus", iface: "GigabitEthernet1/0/48" },
+      maxRows: 256,
+    });
+    expect(snmpSpl).toContain("| mstats ");
+    expect(snmpSpl).toContain(
+      'latest("sc4snmp.BRIDGE-MIB.dot1dBasePort") AS dot1dBasePort',
+    );
+    expect(snmpSpl).toContain(
+      "BY host interface vlan dot1dBasePortIfIndex lldpRemSysName lldpRemPortId",
+    );
+    expect(snmpSpl).toContain(
+      'latest("sc4snmp.BRIDGE-MIB.dot1dBasePort") AS dot1dBasePort',
+    );
+    expect(snmpSpl).toContain("BY host interface vlan");
+    expect(snmpSpl).not.toContain("ifName");
+    expect(snmpSpl).not.toMatch(/\*/);
+    expect(snmpSpl).toContain("| head 257");
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("l2_control", snmpSpl),
+    ).not.toThrow();
+
+    const mvSearches = buildL2MultiVendorSyslogSearches({
+      index: "sc4s_net",
+      filter: { device: "arista-leaf1.dc1" },
+      maxRows: 100,
+    });
+    expect(mvSearches.map((s) => s.family)).toEqual([
+      "arista_eos",
+      "juniper_junos",
+    ]);
+    for (const item of mvSearches) {
+      expect(item.spl).toContain("| head 101");
+      expect(item.spl).toContain("| table ");
+      expect(item.spl.indexOf("| head 101")).toBeLessThan(
+        item.spl.indexOf("| table "),
+      );
+      expect(() =>
+        assertNoForbiddenFieldsInSpl("l2_control", item.spl),
+      ).not.toThrow();
+    }
+
+    const ibxSpl = buildInfobloxDhcpSearch({
+      index: "infoblox",
+      filter: { device: "ibx-grid-01.corp", src: "10.20.10.50" },
+      maxRows: 256,
+    });
+    expect(ibxSpl).toContain('sourcetype="infoblox:dhcp"');
+    expect(ibxSpl).toContain("| head 257");
+    expect(ibxSpl.indexOf("| head 257")).toBeLessThan(
+      ibxSpl.indexOf("| table "),
+    );
+    expect(ibxSpl).not.toMatch(/pool_pct|dhcp_pool_usage|_raw/);
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("l2_control", ibxSpl),
+    ).not.toThrow();
+
+    const winSpl = buildWinDhcpSearch({
+      index: "windows",
+      filter: { device: "win-dhcp-02.corp", src: "2001:db8:30::42" },
+      maxRows: 256,
+    });
+    expect(winSpl).toContain('sourcetype="DhcpSrvLog"');
+    expect(winSpl).toContain('sourcetype="Dhcpv6SrvLog"');
+    expect(winSpl).toContain("| head 257");
+    expect(winSpl.indexOf("| head 257")).toBeLessThan(
+      winSpl.indexOf("| table "),
+    );
+    expect(winSpl).not.toMatch(
+      /\b(src_user|dest_user|login|user|user_name|EventData|_raw)\b/i,
+    );
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("l2_control", winSpl),
+    ).not.toThrow();
+
+    for (const forbidden of FORBIDDEN_SENSITIVE_FIELDS) {
+      for (const s of [
+        snmpSpl,
+        ibxSpl,
+        winSpl,
+        ...mvSearches.map((m) => m.spl),
+      ]) {
+        expect(s.toLowerCase()).not.toMatch(new RegExp(`\\b${forbidden}\\b`));
+      }
+    }
+  });
+
+  it("isolates auto from opt-in UNQUALIFIED Infoblox/Windows and dispatches each sourceKind cleanly", async () => {
+    const autoSearch = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateL2Control(
+      { search: autoSearch },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    const autoSpls = autoSearch.mock.calls.map((c) => String(c[0].search));
+    expect(autoSpls.some((s) => s.includes('sourcetype="stream:dhcp"'))).toBe(
+      true,
+    );
+    expect(autoSpls.some((s) => s.includes('sourcetype="cisco:ios"'))).toBe(
+      true,
+    );
+    expect(
+      autoSpls.some((s) => s.includes('sourcetype="cisco:dc:nexus9k:dme"')),
+    ).toBe(true);
+    expect(autoSpls.some((s) => s.includes('sourcetype="arista:eos"'))).toBe(
+      true,
+    );
+    expect(
+      autoSpls.some((s) => s.includes('sourcetype="juniper:junos:structured"')),
+    ).toBe(true);
+    expect(
+      autoSpls.some((s) => s.includes("sc4snmp.BRIDGE-MIB.dot1dBasePort")),
+    ).toBe(true);
+    expect(autoSpls.some((s) => s.includes("infoblox:dhcp"))).toBe(false);
+    expect(autoSpls.some((s) => s.includes("DhcpSrvLog"))).toBe(false);
+    expect(autoSpls.some((s) => s.includes("Dhcpv6SrvLog"))).toBe(false);
+
+    const ibxSearch = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateL2Control(
+      { search: ibxSearch },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "ibx-1",
+          index: "infoblox",
+          extra: { sourceKind: "infoblox_dhcp" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(ibxSearch).toHaveBeenCalledTimes(1);
+    expect(String(ibxSearch.mock.calls[0][0].search)).toContain(
+      'sourcetype="infoblox:dhcp"',
+    );
+
+    const winSearch = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateL2Control(
+      { search: winSearch },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "win-1",
+          index: "windows",
+          extra: { sourceKind: "win_dhcp" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(winSearch).toHaveBeenCalledTimes(1);
+    expect(String(winSearch.mock.calls[0][0].search)).toContain("Dhcpv6SrvLog");
+  });
+
+  it("normalizes SC4SNMP LLDP fixtures with honest Not covered for STP and supports mstats raw URL", () => {
+    const lldpLines = readFileSync(
+      "fixtures/protocols/l2_control/sc4snmp_lldp.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const events = lldpLines.map((r, i) => ({
+      event: normalizeL2Sc4snmpRow(r, i, NOW)!,
+      indexName: "netmetrics",
+    }));
+    expect(events.every((e) => Boolean(e.event))).toBe(true);
+    expect(events[0].event).toMatchObject({
+      subsystem: "LLDP",
+      device: "access-sw-01.campus",
+      subject: "GigabitEthernet1/0/48",
+      anomaly: false,
+      lldpRemSysName: "dist-sw-01.campus",
+      lldpRemPortId: "TenGigabitEthernet1/1/1",
+      dot1dBasePort: "48",
+    });
+
+    const analysis = buildL2ControlAnalysis({
+      events,
+      thresholds: resolveL2ControlThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_l2_control", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["sc4snmp_metrics"],
+    });
+    expect(analysis.sourceMode).toBe("sc4snmp_metrics");
+    expect(analysis.verdictStatus).toBe("ok");
+    expect(analysis.kpis.find((k) => k.id === "stp-changes")?.status).toBe(
+      "not_covered",
+    );
+    expect(analysis.kpis.find((k) => k.id === "dhcp-naks")?.status).toBe(
+      "not_covered",
+    );
+    expect(analysis.kpis.find((k) => k.id === "lacp-drops")?.status).toBe(
+      "not_covered",
+    );
+    expect(
+      analysis.matrixCells.some(
+        (c) => c.col === "STP" && c.status === "not_covered",
+      ),
+    ).toBe(true);
+    expect(analysis.rows.every((r) => r.stpRoot === undefined)).toBe(true);
+    for (const row of analysis.rows) {
+      expect(row.id).not.toContain("->");
+      expect(
+        parseProtocolLink(
+          new URLSearchParams({ p_lens: "l2_control", p_item: row.id }),
+        ).item,
+      ).toBe(row.id);
+    }
+
+    const mstatsUrl = buildL2ControlRawEventsUrl({
+      index: "netmetrics",
+      sourcetypes: ["sc4snmp:metric"],
+      device: "access-sw-01.campus",
+      subsystem: "LLDP",
+      subject: "GigabitEthernet1/0/48",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    expect(mstatsUrl).toContain("mstats");
+  });
+
+  it("normalizes multi-vendor Arista MLAG/STP and Juniper l2ald L2 syslog while excluding CONFIG/AAA", () => {
+    const mvLines = readFileSync(
+      "fixtures/protocols/l2_control/multi_vendor_l2_syslog.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const events = mvLines.map((r, i) => ({
+      event: normalizeL2ControlRow(r, i)!,
+      indexName: "sc4s_net",
+    }));
+    expect(events).toHaveLength(4);
+    expect(events[0].event).toMatchObject({
+      subsystem: "LACP",
+      device: "arista-leaf1.dc1",
+      anomaly: true,
+      sourceFamily: "multi_vendor_syslog",
+    });
+    expect(events[1].event).toMatchObject({
+      subsystem: "STP",
+      device: "arista-leaf2.dc1",
+      anomaly: true,
+    });
+    expect(events[2].event).toMatchObject({
+      subsystem: "ARP",
+      device: "junos-qfx-01.dc1",
+      anomaly: true,
+    });
+    expect(events[3].event).toMatchObject({
+      subsystem: "LLDP",
+      device: "junos-qfx-02.dc1",
+      anomaly: false,
+    });
+
+    // Config-change & AAA events from Arista/Juniper must be dropped
+    expect(
+      normalizeL2ControlRow(
+        {
+          _time: EARLIEST + 10,
+          host: "arista-leaf1.dc1",
+          sourcetype: "arista:eos",
+          category: "SYS",
+          mnemonics: "CONFIG_E",
+          syslog_msg: "Configured from console by admin",
+        },
+        0,
+      ),
+    ).toBeUndefined();
+    expect(
+      normalizeL2ControlRow(
+        {
+          _time: EARLIEST + 20,
+          host: "junos-qfx-01.dc1",
+          sourcetype: "juniper:junos:structured",
+          category: "rpd",
+          mnemonics: "RPD_BGP_NEIGHBOR_STATE_CHANGED",
+          syslog_msg: "BGP peer 10.1.1.1 Idle",
+        },
+        1,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("normalizes UNQUALIFIED Infoblox and Windows DHCP/DHCPv6 fixtures with valid ITEM_IDs and no fake lease counters", () => {
+    const ibxLines = readFileSync(
+      "fixtures/protocols/l2_control/infoblox_dhcp_unverified.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const winLines = readFileSync(
+      "fixtures/protocols/l2_control/win_dhcp_unverified.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    const ibxEvents = ibxLines.map((r, i) => ({
+      event: normalizeL2ControlRow(r, i)!,
+      indexName: "infoblox",
+    }));
+    const winEvents = winLines.map((r, i) => ({
+      event: normalizeL2ControlRow(r, i)!,
+      indexName: "windows",
+    }));
+
+    expect(ibxEvents.every((e) => e.event.unqualified === true)).toBe(true);
+    expect(winEvents.every((e) => e.event.unqualified === true)).toBe(true);
+    expect(winEvents[2].event).toMatchObject({
+      subsystem: "DHCP",
+      subject: "dhcpv6",
+      duid: "000100012a4b8c10005056bb2003",
+      iaaddr: "2001:db8:30::42",
+      leaseEnd: "2026-11-28T03:00:00Z",
+    });
+
+    const analysis = buildL2ControlAnalysis({
+      events: [...ibxEvents, ...winEvents],
+      thresholds: resolveL2ControlThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_l2_control", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["infoblox_dhcp", "win_dhcp"],
+    });
+    const ibxGrid2 = analysis.rows.find(
+      (r) => r.device === "ibx-grid-02.corp",
+    )!;
+    expect(ibxGrid2.attention).toBe(true);
+    expect(ibxGrid2.sourceKind).toBe("infoblox_dhcp");
+    expect(ibxGrid2.unqualified).toBe(true);
+    expect(ibxGrid2.dhcpDetails).toBeUndefined();
+
+    const winV6 = analysis.rows.find((r) => r.subject === "dhcpv6")!;
+    expect(winV6.sourceKind).toBe("win_dhcp");
+    expect(winV6.dhcpDetails?.duids).toEqual(["000100012a4b8c10005056bb2003"]);
+    expect(winV6.dhcpDetails?.iaaddrs).toEqual(["2001:db8:30::42"]);
+
+    for (const row of analysis.rows) {
+      expect(row.id).not.toContain("->");
+      expect(
+        parseProtocolLink(
+          new URLSearchParams({ p_lens: "l2_control", p_item: row.id }),
+        ).item,
+      ).toBe(row.id);
+    }
+  });
+
+  it("maps blocked search to unknown (never none_observed) for new sources with config fingerprint recheck", async () => {
+    const spy = vi
+      .spyOn(protocolConfigClient, "readProtocolProfileDocument")
+      .mockResolvedValue({
+        version: 1,
+        profiles: [
+          makeProfile({
+            id: "l2-snmp",
+            index: "netmetrics",
+            extra: { sourceKind: "sc4snmp_metrics" },
+          }),
+        ],
+      });
+    try {
+      const config = await readProtocolConfiguration({
+        l2_control: validateL2ControlExtra,
+      });
+      expect(config.fingerprint).toBeTruthy();
+
+      const blockedRes = await investigateL2Control(
+        { search: vi.fn().mockRejectedValue(new SearchAccessDeniedError()) },
+        makeRequest({ windowMode: "metrics" }),
+        config,
+        new AbortController().signal,
+      );
+      expect(blockedRes.bannerState).toBe("blocked");
+      expect(blockedRes.verdictStatus).toBe("unknown");
+      expect(blockedRes.coverageStatus).toBe("unknown");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

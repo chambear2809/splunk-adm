@@ -1,4 +1,23 @@
-export type L2ControlSourceKind = "stream_dhcp" | "syslog" | "dme" | "auto";
+export type L2ControlSourceKind =
+  | "stream_dhcp"
+  | "syslog"
+  | "dme"
+  | "auto"
+  | "sc4snmp_metrics"
+  | "multi_vendor_syslog"
+  | "infoblox_dhcp"
+  | "win_dhcp";
+
+export const L2_CONTROL_SOURCE_KINDS: readonly L2ControlSourceKind[] = [
+  "stream_dhcp",
+  "syslog",
+  "dme",
+  "auto",
+  "sc4snmp_metrics",
+  "multi_vendor_syslog",
+  "infoblox_dhcp",
+  "win_dhcp",
+] as const;
 
 export interface L2ControlExtraConfig {
   sourceKind?: L2ControlSourceKind;
@@ -21,12 +40,7 @@ export const DEFAULT_L2_CONTROL_THRESHOLDS: ResolvedL2ControlThresholds = {
   lacpDropWarnCount: 1,
 };
 
-const ALLOWED_SOURCE_KINDS = new Set<string>([
-  "stream_dhcp",
-  "syslog",
-  "dme",
-  "auto",
-]);
+const ALLOWED_SOURCE_KINDS = new Set<string>(L2_CONTROL_SOURCE_KINDS);
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "sourceKind",
@@ -77,7 +91,7 @@ export function validateL2ControlExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
     ) {
       throw new Error(
-        'l2_control extra.sourceKind must be "stream_dhcp", "syslog", "dme", or "auto".',
+        'l2_control extra.sourceKind must be "stream_dhcp", "syslog", "dme", "auto", "sc4snmp_metrics", "multi_vendor_syslog", "infoblox_dhcp", or "win_dhcp".',
       );
     }
     out.sourceKind = extra.sourceKind;

@@ -5,9 +5,14 @@ Application Atlas does not ship `inputs.conf` or a custom collector. It searches
 | Producer | Splunkbase | Sourcetype | Macro | Atlas use |
 | --- | --- | --- | --- | --- |
 | Splunk Stream | Stream app / TA | `stream:netflow` | `adm_index_netflow` | Observed conversations |
+| Splunk Stream | Stream app / TA | `stream:sflow` | `adm_index_sflow` | Sampled switch flows (`sflow_switch`); never summed with NetFlow |
+| Cisco Intersight | 7828 | `cisco:intersight:networkobjects` / `cisco:intersight:profiles` | `adm_index_intersight` / `adm_intersight_fi_pin` | FI/vmnic pin on Path Trace (never `cisco:intersight:fabric`) |
+| Cisco Security Cloud | 7404 | `cisco:sfw:policy` | `adm_index_fmc_policy` | FMC Access Control Policy **intent** (not eStreamer enforcement) |
+| Splunk Connect for SNMP | SC4SNMP | metric `sc4snmp.IF-MIB.*` | `adm_index_netmetrics` / `adm_ifmib_capacity` | Interface capacity via `| mstats` |
 | Splunk Stream | Stream app / TA | `stream:tcp` | `adm_index_stream_tcp` | TCP RTT, retransmits, resets |
 | Splunk Connect for SNMP | SC4SNMP | `sc4snmp:event` | `adm_index_snmp` | IF-MIB names and optional capacity |
 | Splunk OTel Collector | Helm chart | `otel:traces` | `adm_index_traces` | Service calls |
+| Splunk OTel Collector | Helm chart | `otel:gnmi`, `yang_grpc`, `cisco_os`, `ptp`/`ntp`/`chrony`, Prometheus FRR/CoreDNS | `adm_index_otel_metrics` | Opt-in protocol-lens sourceKinds (**UNQUALIFIED**, fail-closed until live readback) |
 | Splunk OTel Collector | Helm chart | `kube:object:pods` | `adm_index_k8s` | Pod identity |
 | Hubble via OTel | file log | `cilium:hubble:flow` | `adm_index_hubble` | Pod flows |
 | F5 BIG-IP TA | 2680 | `f5:bigip:ltm:http:irule` / `f5:bigip:ltm:lb:failed:irule` | `adm_index_f5` | Optional client→VIP and pool member request legs (unqualified) |
@@ -20,6 +25,12 @@ Application Atlas does not ship `inputs.conf` or a custom collector. It searches
 | FortiGate TA | Fortinet | `fgt_traffic` / `fortigate_traffic` | `adm_index_fortigate` | Optional firewall traffic evidence (unqualified) |
 | VMware TA | VMware | `vmware:inv:vm` | `adm_index_vmware_inv` | Inventory / move-group |
 | ServiceNow TA | 1928 | `snow:incident`, `snow:change_request` | `adm_index_snow` | Incident context; change windows for [Verify change](change-verification.md) via `adm_change_request_window` (not authorization or approval) |
+| Juniper SRX | 2847 | `juniper:junos:firewall` | `adm_index_juniper` | Optional `juniper_traffic` (**UNQUALIFIED**) |
+| Check Point | 5402 | `cp_log` / `checkpoint:firewall` | `adm_index_checkpoint` | Optional `checkpoint_traffic` (**UNQUALIFIED**) |
+| VMware NSX DFW | 6805 | NSX DFW IPFIX / log | `adm_index_nsx` | Optional `nsx_dfw_traffic` (**UNQUALIFIED**) |
+| AWS/Azure/GCP transit | 1876 / 3110 / 3088 | CloudWatch / MSCS / GCP monitoring | `adm_index_cloud_transit` | Optional `cloud_transit` BGP/blackhole/port-exhaustion (**UNQUALIFIED**) |
+| NAT / session saturation | 1620 / 7523 / 2846 / 2680 / 1876 / SC4SNMP | ASA/PAN/FortiGate/F5/NATGW/session MIB | `adm_index_nat_saturation` | Optional `nat_saturation` (**UNQUALIFIED**) |
+| SC4S / SC4SNMP | SC4S + SC4SNMP | `cisco:ios`, `cisco:ise:syslog`, `sc4snmp:metric`, `sc4snmp:traps` | `adm_index_netmetrics` / `adm_index_snmp` | Protocol lenses + [sc4s-sc4snmp-guide](sc4s-sc4snmp-guide.md) |
 
 ## Firewall traffic evidence (PAN-OS, FortiGate)
 
@@ -45,6 +56,8 @@ What each source contributes:
 - **All four.** Balancer and NAT addresses are never used as endpoint identity, and records add no dependency or blocked-flow edges.
 
 See [the design](../ECOSYSTEM_TRAFFIC_EVIDENCE_DESIGN.md) for what each leg means, what is not grounded and the qualification steps.
+
+Juniper, Check Point, and NSX DFW sessions appear as optional `multiVendorFlows` panels (`juniper_traffic`, `checkpoint_traffic`, `nsx_dfw_traffic`) with the same fail-closed schema flags. Cloud transit BGP/blackhole/port-exhaustion and NAT/session saturation are separate optional panels; observer mappings may carry labelled `subscription_id`, `gcp_project_id`, and `transit_resource_id` context. See [multi-vendor-flow-tas](multi-vendor-flow-tas.md), [cloud-transit-evidence](cloud-transit-evidence.md), and [nat-session-exhaustion](nat-session-exhaustion.md).
 
 AWS VPC flow logs are a separate optional source ([aws-vpc-flow-evidence](aws-vpc-flow-evidence.md)). The HAProxy macro above is still declared only; nothing in Atlas searches it yet.
 

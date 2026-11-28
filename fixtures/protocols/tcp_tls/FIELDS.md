@@ -1,6 +1,6 @@
 # `tcp_tls` Synthetic Fixture Field Grounding
 
-All fields in `fixtures/protocols/tcp_tls/` are grounded in the extracted Splunk Stream 8.1.6 stream definition at `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/tcp` and the existing repository NetFlow grounding in `fixtures/raw/FIELDS.md`.
+All fields in `fixtures/protocols/tcp_tls/` are grounded in the extracted Splunk Stream 8.1.6 stream definition at `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/tcp`, the existing repository NetFlow grounding in `fixtures/raw/FIELDS.md`, or explicitly pinned upstream documentation for unverified-live OTel synthetic probe receivers.
 
 ## `stream:tcp` (`stream_tcp_tls.ndjson`)
 
@@ -32,11 +32,28 @@ Verified directly against `research/extracted/splunk-app-for-stream_816/splunk_a
 
 ### Adapter Compatibility Aliases (Not Emitted by Default Stream 8.1.6)
 
-The adapter also tolerates normalized/CIM alias fields if an external knowledge object or newer TA emits them (`tls_version`, `ssl_cipher`, `cipher_suite`, `ssl_cert_subject`, `ssl_subject_common_name`, `ssl_cert_not_after`, `ssl_end_time`, `ssl_cert_days_remaining`, `sni`, `ssl_error`), and falls back to `retransmits` / `resets` if pre-aggregated. Synthetic fixtures in this directory emit only verified Stream 8.1.6 `streams/tcp` fields.
+The adapter also tolerates normalized/CIM alias fields if an external knowledge object or newer TA emits them (`tls_version`, `ssl_cipher`, `cipher_suite`, `ssl_cert_subject`, `ssl_subject_common_name`, `ssl_cert_not_after`, `ssl_end_time`, `ssl_cert_days_remaining`, `sni`, `ssl_error`), and falls back to `retransmits` / `resets` if pre-aggregated. Synthetic fixtures in this directory emit only verified Stream 8.1.6 `streams/tcp` fields (plus the allowlisted Happy Eyeballs fields in `happy_eyeballs.ndjson`).
 
 ### Excluded Sensitive Fields
 
 `src_content`, `dest_content`, `ssl_session_id`, and all raw packet/payload fields are strictly excluded by `FORBIDDEN_SENSITIVE_FIELDS` and `buildAllowedFieldsClause` (`| table ...`, which drops `_raw` server-side). Any other unallowlisted fields are dropped both by `| table` and by client-side `projectRowToLensAllowlist`.
+
+## Happy Eyeballs Dual-Stack (`happy_eyeballs.ndjson`)
+
+Uses strictly allowlisted `tcp_tls` fields (`LENS_FIELD_ALLOWLISTS.tcp_tls`) to correlate failed IPv6/AAAA attempts with later successful IPv4 connections to the same destination (`dest_ip` or `sni`/`ssl_subject`):
+
+| Field | Type / Values | Meaning in Happy Eyeballs |
+| --- | --- | --- |
+| `ip_version` | `4` \| `6` \| `"IPv4"` \| `"IPv6"` | Observed IP address family (unverified live outside explicit enrichment; falls back to IPv6 address syntax only when `:` is present) |
+| `ipv6` | boolean (`true`/`false`) or `1`/`0` | Explicit IPv6 attempt indicator |
+| `aaaa_attempt` | boolean or status string | Indicates an AAAA/IPv6 connection attempt preceded fallback |
+| `happy_eyeballs` | boolean | Optional upstream Happy Eyeballs tag (never trusted alone without an observed failed IPv6 attempt) |
+| `canceled`, `refused`, `tcp_status` | boolean / integer | Stream 8.1.6 connection failure indicators on the IPv6 SYN attempt |
+| `sni` | string | Optional SNI server name linking IPv6 and IPv4 destination endpoints |
+
+**Fail-closed rules:**
+- Missing AAAA/IPv6 fields report **Not covered** for Happy Eyeballs and never invent fallback.
+- Never claims IPv6 is broken without an observed failed IPv6/AAAA attempt in the UTC window.
 
 ## `stream:netflow` (`stream_netflow_fallback.ndjson`)
 
@@ -52,3 +69,22 @@ Grounded in `fixtures/raw/FIELDS.md` (`stream:netflow`):
 | `bytes`, `packets` | bytes / packets | Projected via `eval total_bytes=...` / `eval total_packets=...` into allowlisted `total_bytes`/`total_packets` |
 
 NetFlow fallback rows NEVER emit synthetic RTT, retransmits, resets, or TLS posture — they always render as `Not covered`.
+
+## OpenTelemetry Synthetic Probes (`tcp_check` / `tls_check` — Unverified Live)
+
+- **Extraction status:** No `tcpcheck` or `tlscheck` receiver schema is extracted under `research/extracted/` (`Splunk_TA_otel_linux_x86_64_01620` and `splunk-otel-collector-chart_01610` contain no `tcpcheck`/`tlscheck` receiver definitions).
+- **Pinned upstream OpenTelemetry Contrib references (unverified live):**
+  - OpenTelemetry Collector Contrib `tcpcheckreceiver`: <https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/tcpcheckreceiver>
+  - OpenTelemetry Collector Contrib `tlscheckreceiver`: <https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/tlscheckreceiver>
+- **Opt-in `| mstats` contract (`sourceKind: "tcp_check"` / `"tls_check"`):**
+  - Never auto-run on passive tap (`auto` / `stream_tcp`) profiles.
+  - Dimensions: `host`, `dest_ip`, `dest_port` (strictly allowlisted).
+  - Explicit metrics (no wildcards) mapped onto allowlisted `tcp_tls` aliases:
+
+| `sourceKind` | Metric (Unverified Live) | Agg | Allowlisted Alias | Assumed Unit / Notes |
+| --- | --- | --- | --- | --- |
+| `tcp_check` | `tcp.check.duration` | `avg` | `client_rtt` | Assumed milliseconds (`ms`) |
+| `tcp_check` | `tcp.check.result` | `latest` | `probe_status` | `1` / `"pass"` vs `0` / `"fail"` |
+| `tls_check` | `tls.check.duration` | `avg` | `time_taken` | Assumed milliseconds (`ms`) |
+| `tls_check` | `tls.check.result` | `latest` | `check_status` | `1` / `"pass"` vs `0` / `"fail"` |
+| `tls_check` | `tls.certificate.time_left` | `min` | `ssl_cert_days_remaining` | Values `> 3650` converted from seconds (`/ 86400`) to days; values `<= 3650` treated as days (SDK field with explicit seconds unit requested in handoff) |

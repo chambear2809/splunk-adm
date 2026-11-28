@@ -1,0 +1,7 @@
+{"_time":1732752100,"host":"leaf-101.dc1.example","nve":"nve1","nve_peer":"10.255.1.102","vni":"10100","vrf":"VRF-PROD","status":1,"metric_value":1,"metric_name":"Cisco-IOS-XE-nve-oper.nve-oper-data.nve-peer.peer-state"}
+{"_time":1732752120,"host":"leaf-101.dc1.example","nve":"nve1","nve_peer":"10.255.1.103","vni":"10100","vrf":"VRF-PROD","status":0,"metric_value":0,"metric_name":"Cisco-IOS-XE-nve-oper.nve-oper-data.nve-peer.peer-state"}
+{"_time":1732752140,"host":"leaf-102.dc1.example","nve":"nve1","nve_peer":"10.255.1.101","vni":"50001","vrf":"VRF-PROD","status":1,"metric_value":1,"metric_name":"Cisco-NX-OS-device.System.eps-items.nve-items.peer-items.peerState"}
+{"_time":1732752160,"host":"leaf-103.dc1.example","nve":"nve1","nve_peer":"10.255.1.101","vni":"50001","vrf":"VRF-STAGING","status":1,"metric_value":1,"metric_name":"Cisco-NX-OS-device.System.eps-items.nve-items.peer-items.peerState"}
+{"_time":1732752180,"host":"spine-01.dc1.example","bgp_peer":"10.255.1.103","vrf":"default","route_count":14500,"hold_time":90,"status":6,"metric_name":"Cisco-IOS-XE-bgp-oper.bgp-state-data.neighbor.prefix-received"}
+{"_time":1732752200,"host":"leaf-102.dc1.example","bgp_peer":"10.255.0.1","vrf":"default","route_count":420,"hold_time":5,"status":5,"metric_name":"Cisco-NX-OS-device.System.bgp-items.dom-items.peer-items.holdTime"}
+{"_time":1732752220,"host":"leaf-104.dc1.example","bgp_peer":"10.255.0.2","vrf":"default","hold_time":90,"status":6,"metric_name":"Cisco-IOS-XE-bgp-oper.bgp-state-data.neighbor.session-state"}

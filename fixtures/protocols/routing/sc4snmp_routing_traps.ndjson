@@ -1,0 +1,3 @@
+{"_time":1764246900,"host":"edge-bgp-01.dc1","sourcetype":"sc4snmp:traps","trap_name":"bgpBackwardTransition","peer_ip":"198.51.100.11","bgpPeerState":1,"bgpPeerRemoteAs":65202,"descr":"BGP peer 198.51.100.11 transitioned from Established to Idle"}
+{"_time":1764247100,"host":"edge-ospf-01.dc1","sourcetype":"sc4snmp:event","trap_name":"ospfNbrStateChange","neighbor_ip":"198.51.100.13","ospfNbrState":1,"descr":"OSPF neighbor 198.51.100.13 changed state to Down"}
+{"_time":1764247400,"host":"edge-ospf-01.dc1","sourcetype":"sc4snmp:traps","trap_name":"ospfNbrStateChange","neighbor_ip":"198.51.100.12","ospfNbrState":8,"descr":"OSPF neighbor 198.51.100.12 reached Full"}

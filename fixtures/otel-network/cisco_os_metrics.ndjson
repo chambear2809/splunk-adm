@@ -1,0 +1,14 @@
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","cisco.os.type":"nxos","metric_name":"cisco.device.up","value":1}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","cisco.os.type":"nxos","metric_name":"system.cpu.utilization","value":24.5,"unit":"%"}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","cisco.os.type":"nxos","metric_name":"system.memory.utilization","value":41.2,"unit":"%"}
+{"_time":1764246900,"host":"iosxe-access-02","device.name":"iosxe-access-02","cisco.os.type":"iosxe","metric_name":"cisco.device.up","value":0}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","metric_name":"system.network.interface.status","value":1}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"receive","metric_name":"system.network.io","value":1250000}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"transmit","metric_name":"system.network.io","value":980000}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"receive","metric_name":"system.network.errors","value":0}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"transmit","metric_name":"system.network.errors","value":0}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"receive","metric_name":"system.network.packet.dropped","value":0}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/1","direction":"transmit","metric_name":"system.network.packet.dropped","value":0}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/2","metric_name":"system.network.interface.status","value":1}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/2","direction":"receive","metric_name":"system.network.io","value":450000}
+{"_time":1764246900,"host":"nxos-leaf-01","device.name":"nxos-leaf-01","network.interface.name":"Ethernet1/2","direction":"receive","metric_name":"system.network.packet.dropped","value":14}

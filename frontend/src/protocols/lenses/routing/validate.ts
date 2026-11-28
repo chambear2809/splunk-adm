@@ -1,4 +1,21 @@
-export type RoutingSourceKind = "syslog" | "dme" | "auto";
+export const ROUTING_SOURCE_KINDS = [
+  "syslog",
+  "dme",
+  "auto",
+  "sc4snmp_metrics",
+  "sc4snmp_traps",
+  "multi_vendor_syslog",
+  "sflow_bgp",
+  "gnmi_bgp",
+  "prometheus_frr",
+] as const;
+
+/** OpenConfig gNMI BGP neighbor state remains live-unverified. */
+export const GNMI_BGP_SCHEMA_QUALIFIED = false as const;
+/** Prometheus FRR/BIRD/MetalLB BGP exporters remain live-unverified. */
+export const PROMETHEUS_FRR_SCHEMA_QUALIFIED = false as const;
+
+export type RoutingSourceKind = (typeof ROUTING_SOURCE_KINDS)[number];
 export type RoutingProtocolFilter = "all" | "bgp" | "ospf" | "bfd";
 
 export interface RoutingExtraConfig {
@@ -25,11 +42,7 @@ const ALLOWED_EXTRA_KEYS = new Set<string>([
   "protocolFilter",
 ]);
 
-const ALLOWED_SOURCE_KINDS = new Set<RoutingSourceKind>([
-  "syslog",
-  "dme",
-  "auto",
-]);
+const ALLOWED_SOURCE_KINDS = new Set<RoutingSourceKind>(ROUTING_SOURCE_KINDS);
 
 const ALLOWED_PROTOCOL_FILTERS = new Set<RoutingProtocolFilter>([
   "all",
@@ -61,7 +74,7 @@ export function validateRoutingExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind as RoutingSourceKind)
     ) {
       throw new Error(
-        'routing extra.sourceKind must be "syslog", "dme", or "auto".',
+        'routing extra.sourceKind must be "syslog", "dme", "auto", "sc4snmp_metrics", "sc4snmp_traps", "multi_vendor_syslog", "sflow_bgp", "gnmi_bgp", or "prometheus_frr".',
       );
     }
     out.sourceKind = extra.sourceKind;

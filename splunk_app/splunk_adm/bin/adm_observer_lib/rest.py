@@ -15,6 +15,7 @@ SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 CLUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,253}\Z")
 REALM = re.compile(r"[a-z][a-z0-9]{0,7}\Z")
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}\Z")
+RESOURCE_ID = re.compile(r"(?:[A-Za-z0-9]|/[A-Za-z0-9])[A-Za-z0-9._:/@-]{0,253}\Z")
 UNMAPPED = re.compile(r"(?i)^(unmapped|unknown|reserved)(:|$)")
 COLLECTION = "adm_observer_scope"
 MAPPING_LIMIT = 4096
@@ -26,6 +27,9 @@ OPTIONAL_FIELDS = (
     "account_id",
     "region",
     "vpc_id",
+    "subscription_id",
+    "gcp_project_id",
+    "transit_resource_id",
     "organization_id",
     "realm",
     "apm_mms_id",
@@ -203,6 +207,8 @@ def validate_mapping(body):
             document[field] = realm
         elif field in ORIGIN_FIELDS:
             document[field] = _https_origin(value, field)
+        elif field == "transit_resource_id":
+            document[field] = _text(value, RESOURCE_ID, field)
         else:
             document[field] = _text(value, TOKEN, field)
     return document

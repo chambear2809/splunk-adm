@@ -1,0 +1,3 @@
+{"time":1791373740,"host":"meraki-ta-hf","sourcetype":"meraki:devicesuplinkslossandlatency","event":{"networkId":"N_branch_west","serial":"Q2QN-AAAA-0001","uplink":"wan1","ip":"198.51.100.14","lossPercent":4.5,"latencyMs":120}}
+{"time":1791373800,"host":"meraki-ta-hf","sourcetype":"meraki:devicesuplinkslossandlatency","event":{"networkId":"N_branch_west","serial":"Q2QN-AAAA-0001","uplink":"wan2","ip":"203.0.113.22","lossPercent":0.2,"latencyMs":35}}
+{"time":1791373860,"host":"meraki-ta-hf","sourcetype":"meraki:appliancesdwanstatuses","event":{"networkId":"N_branch_east","networkName":"branch-east","deviceSerial":"Q2QN-BBBB-0002","deviceStatus":"online","uplinks":[{"interface":"wan1","status":"active","publicIp":"192.0.2.55"}]}}

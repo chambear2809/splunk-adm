@@ -1,0 +1,3 @@
+{"_time":1764246600,"host":"bigip-01","sourcetype":"f5:bigip:syslog","vip":"bigip-01","pool":"/Common/pool_web","pool_member":"10.40.1.15:8080","member_ip":"10.40.1.15","member_port":8080,"member_status":"down","error_reason":"01070638","status":"01070638"}
+{"_time":1764246660,"host":"bigip-01","sourcetype":"f5:bigip:syslog","vip":"bigip-01","pool":"snat_web_egress","snat_pool":"snat_web_egress","member_status":"snat_exhausted","error_reason":"01010029","status":"01010029"}
+{"_time":1764246720,"host":"bigip-01","sourcetype":"f5:bigip:syslog","vip":"bigip-01","pool":"/Common/pool_web","pool_member":"10.40.1.15:8080","member_ip":"10.40.1.15","member_port":8080,"member_status":"up","error_reason":"01070727","status":"01070727"}

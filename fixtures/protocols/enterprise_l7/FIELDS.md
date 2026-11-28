@@ -50,8 +50,8 @@ All fields in `fixtures/protocols/enterprise_l7/` are grounded in the extracted 
 | `stream:rtp` | `mos` (from Stream `mos_session`) | float (`1.0–5.0`) | Mean Opinion Score (`rtp.mos-session`, aliased into `mos`) |
 | `stream:rtp` | `codec` (from Stream `codec_name`) | string | Audio codec (`rtp.codec-name`, aliased into `codec`) |
 | `stream:rtp` | `packets_lost` (from Stream `lost`), `packets_in`, `packets_out` | count | Lost packet counter (`rtp.lost`) and total packet counts |
-| `stream:rtcp` | `rtcp_jitter` (from `rr_jitter`/`sr_jitter`) | ms (note below) | Interarrival jitter; RFC 3550 reports timestamp units whereas normalized feeds emit ms — unit normalization should be verified against a live Stream VoIP feed |
-| `stream:rtcp` | `packet_loss_pct` / `packet_loss` (from `rr_fcnlost`) | % (`0–100`) | Packet loss percentage (`rr_fcnlost` in raw RFC 3550 is `x/256`; normalized feeds emit percentage) |
+| `stream:rtcp` | `rr_jitter`, `sr_jitter` | RTP timestamp units (`uint32`) | RFC 3550 interarrival jitter is measured in RTP timestamp units and `streams/rtcp` does not emit codec or clock rate; RTCP jitter is **not** presented as ms (marked **Not covered** unless an allowlisted `codec` with a known RTP clock rate is present to convert `units * 1000 / clockRateHz`). |
+| `stream:rtcp` | `packet_loss_pct` (from `rr_fcnlost` / `sr_fcnlost`) | % (`0–100`) | RFC 3550 `rr_fcnlost` / `sr_fcnlost` is an 8-bit fixed-point fraction (`x/256`); SPL `eval` and normalization convert `fcnlost * 100 / 256` clamped to `[0, 100]` (`packet_loss_pct` in normalized feeds is already `%`). |
 
 ## 4. Security & Privacy Exclusions
 

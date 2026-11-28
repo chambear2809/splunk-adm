@@ -1,11 +1,12 @@
 import type { BaseProtocolProfile } from "../../shared/contract";
 
 export type MgmtPlaneSourceKind =
-  "auto" | "stream_snmp" | "stream_ftp" | "netflow" | "syslog";
+  "auto" | "stream_snmp" | "stream_ftp" | "netflow" | "syslog" | "clock_sync";
 
 export interface MgmtPlaneExtraConfig {
   sourceKind?: MgmtPlaneSourceKind;
   receiptGapMinutes?: number;
+  clockSkewWarnMs?: number;
   flagSnmpV2c?: boolean;
   flagHttpPort80?: boolean;
   mgmtIps?: string[];
@@ -14,6 +15,7 @@ export interface MgmtPlaneExtraConfig {
 export interface ResolvedMgmtPlaneThresholds {
   sourceKind: MgmtPlaneSourceKind;
   receiptGapMinutes: number;
+  clockSkewWarnMs: number;
   flagSnmpV2c: boolean;
   flagHttpPort80: boolean;
   mgmtIps: string[];
@@ -22,6 +24,7 @@ export interface ResolvedMgmtPlaneThresholds {
 export const DEFAULT_MGMT_PLANE_THRESHOLDS: ResolvedMgmtPlaneThresholds = {
   sourceKind: "auto",
   receiptGapMinutes: 15,
+  clockSkewWarnMs: 500,
   flagSnmpV2c: true,
   flagHttpPort80: true,
   mgmtIps: [],
@@ -33,11 +36,13 @@ const ALLOWED_SOURCE_KINDS = new Set<string>([
   "stream_ftp",
   "netflow",
   "syslog",
+  "clock_sync",
 ]);
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "sourceKind",
   "receiptGapMinutes",
+  "clockSkewWarnMs",
   "flagSnmpV2c",
   "flagHttpPort80",
   "mgmtIps",
@@ -67,6 +72,9 @@ export function validateMgmtPlaneExtra(
   extra: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
   if (extra === undefined) return undefined;
+  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) {
+    throw new Error("mgmt_plane profile extra must be a plain object.");
+  }
   for (const key of Object.keys(extra)) {
     if (!ALLOWED_EXTRA_KEYS.has(key)) {
       throw new Error(
@@ -81,7 +89,7 @@ export function validateMgmtPlaneExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
     ) {
       throw new Error(
-        'mgmt_plane extra.sourceKind must be "auto", "stream_snmp", "stream_ftp", "netflow", or "syslog".',
+        'mgmt_plane extra.sourceKind must be "auto", "stream_snmp", "stream_ftp", "netflow", "syslog", or "clock_sync".',
       );
     }
     out.sourceKind = extra.sourceKind;
@@ -98,6 +106,19 @@ export function validateMgmtPlaneExtra(
       );
     }
     out.receiptGapMinutes = extra.receiptGapMinutes;
+  }
+  if (extra.clockSkewWarnMs !== undefined) {
+    if (
+      typeof extra.clockSkewWarnMs !== "number" ||
+      !Number.isInteger(extra.clockSkewWarnMs) ||
+      extra.clockSkewWarnMs < 1 ||
+      extra.clockSkewWarnMs > 60_000
+    ) {
+      throw new Error(
+        "mgmt_plane extra.clockSkewWarnMs must be an integer between 1 and 60000.",
+      );
+    }
+    out.clockSkewWarnMs = extra.clockSkewWarnMs;
   }
   if (extra.flagSnmpV2c !== undefined) {
     if (typeof extra.flagSnmpV2c !== "boolean") {
@@ -146,13 +167,24 @@ export function resolveMgmtPlaneThresholds(
       extra?.sourceKind === "stream_ftp" ||
       extra?.sourceKind === "netflow" ||
       extra?.sourceKind === "syslog" ||
+      extra?.sourceKind === "clock_sync" ||
       extra?.sourceKind === "auto"
         ? extra.sourceKind
         : DEFAULT_MGMT_PLANE_THRESHOLDS.sourceKind,
     receiptGapMinutes:
-      typeof extra?.receiptGapMinutes === "number"
+      typeof extra?.receiptGapMinutes === "number" &&
+      Number.isInteger(extra.receiptGapMinutes) &&
+      extra.receiptGapMinutes >= 5 &&
+      extra.receiptGapMinutes <= 1440
         ? extra.receiptGapMinutes
         : DEFAULT_MGMT_PLANE_THRESHOLDS.receiptGapMinutes,
+    clockSkewWarnMs:
+      typeof extra?.clockSkewWarnMs === "number" &&
+      Number.isInteger(extra.clockSkewWarnMs) &&
+      extra.clockSkewWarnMs >= 1 &&
+      extra.clockSkewWarnMs <= 60_000
+        ? extra.clockSkewWarnMs
+        : DEFAULT_MGMT_PLANE_THRESHOLDS.clockSkewWarnMs,
     flagSnmpV2c:
       typeof extra?.flagSnmpV2c === "boolean"
         ? extra.flagSnmpV2c

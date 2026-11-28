@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchClient } from "../../../data/searchClient";
@@ -8,6 +9,7 @@ import type {
 import {
   MgmtPlaneLensPage,
   buildMgmtPlaneAnalysis,
+  normalizeClockSyncRow,
   normalizeMgmtPlaneRow,
   resolveMgmtPlaneThresholds,
   type MgmtPlaneInvestigationResult,
@@ -395,5 +397,128 @@ describe("MgmtPlaneLensPage", () => {
     );
     expect(html).toContain('data-testid="protocol-state-estimate_only"');
     expect(html).toContain("Re-check Stream mode");
+  });
+
+  it("renders Experimental PTP badge, clock-sync KPIs/drawer, metrics presets, and <60 chrome words without claiming device down", () => {
+    const clockProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "mgmt-clock",
+      index: "otel_metrics",
+      observer: "splunk-otel-collector",
+      extra: { sourceKind: "clock_sync", clockSkewWarnMs: 500 },
+    };
+    const clockConfig: ProtocolConfiguration = {
+      profiles: [clockProfile],
+      fingerprint: "fp-clock",
+    };
+
+    const fixtureLines = readFileSync(
+      "fixtures/protocols/mgmt_plane/otel_clock_sync_metrics.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    const clockResult = buildMgmtPlaneAnalysis({
+      events: fixtureLines.map((row) => ({
+        event: normalizeClockSyncRow(
+          row,
+          String(row.sourcetype) === "otel:ntp"
+            ? "ntp"
+            : String(row.sourcetype) === "otel:chrony"
+              ? "chrony"
+              : "ptp",
+        )!,
+        indexName: "otel_metrics",
+      })),
+      thresholds: resolveMgmtPlaneThresholds(clockProfile),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_mgmt_plane",
+          profile: "mgmt-clock",
+          state: "complete",
+        },
+      ],
+      capped: false,
+      clockSyncConfigured: true,
+    });
+
+    const html = renderToStaticMarkup(
+      <MgmtPlaneLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={clockConfig}
+        initialResult={clockResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+
+    expect(html).toContain(
+      '<span class="pl-neutral-tag">Experimental PTP</span>',
+    );
+    expect(html).toContain("PTP GM unlock");
+    expect(html).toContain("Chrony clock skew");
+    expect(html.match(/data-testid="protocol-kpi-tile"/g)?.length).toBe(4);
+    expect(html.match(/<th\b/g)?.length).toBeLessThanOrEqual(8);
+    expect(html).toContain(">15m<");
+    expect(html).toContain(">1d<");
+    expect(html).toContain(">7d<");
+    expect(html.toLowerCase()).not.toContain("device down");
+
+    const stripped = html
+      .replace(/<svg[\s\S]*?<\/svg>/g, " ")
+      .replace(
+        /<div class="pl-dist-list" data-pl-data="true">[\s\S]*?<\/section>/g,
+        "</section>",
+      )
+      .replace(
+        /<([a-z0-9-]+)[^>]*data-pl-data="true"[^>]*>[\s\S]*?<\/\1>/g,
+        " ",
+      )
+      .replace(/<span class="atlas-visually-hidden">[^<]*<\/span>/g, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .trim();
+    const words = stripped.split(/\s+/).filter(Boolean);
+    expect(words.length).toBeLessThan(60);
+
+    const ptpRow = clockResult.rows.find(
+      (r) => r.targetDevice === "spine-sw-01",
+    )!;
+    const drawerHtml = renderToStaticMarkup(
+      <MgmtPlaneLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={ptpRow.id}
+        configuration={clockConfig}
+        initialResult={clockResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain("Experimental PTP");
+    expect(drawerHtml).toContain("<dt>Clock Offset</dt>");
+    expect(drawerHtml).toContain("<dt>Path Delay</dt>");
+    expect(drawerHtml).toContain("<dt>Grandmaster</dt>");
+    expect(drawerHtml).toContain("<dt>Handoff Window</dt>");
+    expect(drawerHtml).toContain("never a host outage");
+    expect(drawerHtml.toLowerCase()).not.toContain("device down");
+    expect(decodeURIComponent(drawerHtml).replace(/\+/g, " ")).toContain(
+      "| mstats ",
+    );
   });
 });

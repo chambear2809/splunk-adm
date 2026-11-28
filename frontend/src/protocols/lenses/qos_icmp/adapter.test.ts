@@ -16,16 +16,24 @@ import {
   assertNoForbiddenFieldsInSpl,
 } from "../../shared/fields";
 import {
+  QOS_ICMP_SOURCE_KINDS,
   buildQosIcmpAnalysis,
+  buildQosIcmpCheckSummarySpl,
   buildQosIcmpRawEventsUrl,
   buildQosIcmpSearch,
+  buildQosOcQueueSummarySpl,
   classifyIcmpEvent,
   extractDscpAndEcnFromTos,
   formatDscpLabel,
   formatEcnLabel,
+  formatSubMsRtt,
   investigateQosIcmp,
   makeQosFlowRowId,
+  makeQosIcmpCheckRowId,
+  makeQosOcQueueRowId,
+  normalizeIcmpCheckMetricRow,
   normalizeIpLiteral,
+  normalizeOcQosMetricRow,
   normalizeQosIcmpRow,
   resolveQosIcmpThresholds,
   shortenDeviceLabel,
@@ -73,8 +81,13 @@ function makeRequest(
 }
 
 describe("validateQosIcmpExtra (fail-closed profile validation)", () => {
-  it("accepts valid thresholds and integrates with parseProtocolProfiles", () => {
+  it("accepts all valid sourceKinds including icmp_check and oc_qos and integrates with parseProtocolProfiles", () => {
     expect(validateQosIcmpExtra(undefined)).toBeUndefined();
+    for (const kind of QOS_ICMP_SOURCE_KINDS) {
+      expect(validateQosIcmpExtra({ sourceKind: kind })).toEqual({
+        sourceKind: kind,
+      });
+    }
     expect(
       validateQosIcmpExtra({
         sourceKind: "stream_netflow",
@@ -106,17 +119,45 @@ describe("validateQosIcmpExtra (fail-closed profile validation)", () => {
             validUntil: NOW + 3600,
             extra: { icmpTtlExceededWarnCount: 8, unexpectedDscpValues: [8] },
           },
+          {
+            id: "qos-probes",
+            source: "protocol_qos_icmp",
+            lens: "qos_icmp",
+            scope: "prod:dc1",
+            index: "netmetrics",
+            observer: "otel-probe-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+            extra: { sourceKind: "icmp_check" },
+          },
+          {
+            id: "qos-oc",
+            source: "protocol_qos_icmp",
+            lens: "qos_icmp",
+            scope: "prod:dc1",
+            index: "netmetrics",
+            observer: "otel-gnmi-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+            extra: { sourceKind: "oc_qos", dropPktWarnCount: 5 },
+          },
         ],
       },
       { qos_icmp: validateQosIcmpExtra },
     );
-    expect(resolveQosIcmpThresholds(profiles[0])).toEqual({
+    const pDc1 = profiles.find((p) => p.id === "qos-dc1")!;
+    const pProbes = profiles.find((p) => p.id === "qos-probes")!;
+    const pOc = profiles.find((p) => p.id === "qos-oc")!;
+    expect(resolveQosIcmpThresholds(pDc1)).toEqual({
       sourceKind: "auto",
       icmpUnreachableWarnCount: 5,
       icmpTtlExceededWarnCount: 8,
       dropPktWarnCount: 1,
       unexpectedDscpValues: [8],
     });
+    expect(resolveQosIcmpThresholds(pProbes).sourceKind).toBe("icmp_check");
+    expect(resolveQosIcmpThresholds(pOc).sourceKind).toBe("oc_qos");
+    expect(resolveQosIcmpThresholds(pOc).dropPktWarnCount).toBe(5);
   });
 
   it("rejects unknown keys and out-of-range values", () => {
@@ -157,6 +198,9 @@ describe("DSCP / ECN bit extraction and SPL builders", () => {
     expect(formatDscpLabel(46)).toBe("EF (46)");
     expect(formatDscpLabel(19)).toBe("DSCP 19");
     expect(formatEcnLabel(3)).toBe("CE");
+    expect(formatSubMsRtt(0.425)).toBe("0.425 ms");
+    expect(formatSubMsRtt(0.08)).toBe("0.080 ms");
+    expect(formatSubMsRtt(4.35)).toBe("4.35 ms");
   });
 
   it("emits | head BEFORE | table and uses | spath after | head for cisco:dc:nd:flows", () => {
@@ -193,7 +237,39 @@ describe("DSCP / ECN bit extraction and SPL builders", () => {
     }
   });
 
-  it("builds literal()-quoted raw events URL and safe row IDs without ->", () => {
+  it("builds explicit | mstats SPL without wildcards for icmp_check and quoted hyphenated names for oc_qos", () => {
+    const checkSpl = buildQosIcmpCheckSummarySpl({
+      index: "netmetrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { device: "otel-probe-dc1-01", dst: "10.42.0.1" },
+    });
+    expect(checkSpl).toContain("| mstats ");
+    expect(checkSpl).toContain("avg(icmp.check.rtt) AS probe_rtt_ms");
+    expect(checkSpl).toContain("latest(icmp.check.loss) AS probe_loss_pct");
+    expect(checkSpl).toContain("latest(icmp.check.result) AS check_status");
+    expect(checkSpl).toContain("BY host dest_ip");
+    expect(checkSpl).not.toContain("*");
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("qos_icmp", checkSpl),
+    ).not.toThrow();
+
+    const ocSpl = buildQosOcQueueSummarySpl({
+      index: "netmetrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { device: "leaf-101.dc1", iface: "Ethernet1/1" },
+    });
+    expect(ocSpl).toContain("| mstats ");
+    expect(ocSpl).toContain(
+      'latest("openconfig.qos.queue.dropped-pkts") AS oc_qos_queue_drops',
+    );
+    expect(ocSpl).toContain("BY host interface queue_name qos_queue");
+    expect(ocSpl).not.toContain("*");
+    expect(() => assertNoForbiddenFieldsInSpl("qos_icmp", ocSpl)).not.toThrow();
+  });
+
+  it("builds literal()-quoted raw events URL and safe row IDs with __ and never ->", () => {
     const url = buildQosIcmpRawEventsUrl({
       index: "netflow",
       srcIp: "10.42.0.20",
@@ -208,13 +284,49 @@ describe("DSCP / ECN bit extraction and SPL builders", () => {
     expect(decoded).toContain('src_ip="10.42.0.20"');
     expect(decoded).toContain('dest_ip="10.42.0.30"');
 
+    const probeUrl = buildQosIcmpRawEventsUrl({
+      index: "netmetrics",
+      srcIp: "otel-probe-dc1-01",
+      dstIp: "10.42.0.1",
+      sourcetypes: [],
+      sourceKind: "icmp_check",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    const probeQ = new URL(
+      probeUrl,
+      "https://example.invalid",
+    ).searchParams.get("q");
+    expect(probeQ).toContain("| mstats avg(icmp.check.rtt) AS probe_rtt_ms");
+    expect(probeQ).not.toContain("*");
+
+    const ocUrl = buildQosIcmpRawEventsUrl({
+      index: "netmetrics",
+      srcIp: "leaf-101.dc1",
+      dstIp: "Ethernet1/1",
+      sourcetypes: [],
+      sourceKind: "oc_qos",
+      interfaceName: "Ethernet1/1",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    const ocQ = new URL(ocUrl, "https://example.invalid").searchParams.get("q");
+    expect(ocQ).toContain(
+      'latest("openconfig.qos.queue.dropped-pkts") AS oc_qos_queue_drops',
+    );
+    expect(ocQ).not.toContain("*");
+
     const ipv6Id = makeQosFlowRowId(
       "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
       "2001:0db8:85a3:0000:0000:8a2e:0370:9999",
       "ICMPv6",
     );
-    expect(ipv6Id).toMatch(/^[A-Za-z0-9._:/-]{1,128}$/);
-    expect(ipv6Id).not.toContain("->");
+    const synthId = makeQosIcmpCheckRowId("otel-probe-01", "10.42.0.1");
+    const ocId = makeQosOcQueueRowId("leaf-101.dc1", "Ethernet1/1", "EF-queue");
+    for (const id of [ipv6Id, synthId, ocId]) {
+      expect(id).toMatch(/^[A-Za-z0-9._:/-]{1,128}$/);
+      expect(id).not.toContain("->");
+    }
   });
 
   it("preserves IPv4 and IPv6 addresses in shortenDeviceLabel and normalizes IPv4-mapped IPv6", () => {
@@ -402,10 +514,149 @@ describe("QoS/DSCP & ICMP classification and fixture analysis", () => {
       ),
     ).toBe(true);
   });
+
+  it("normalizes icmp_check fixtures with sub-ms RTT preserved and isolates them from passive ICMP/DSCP", () => {
+    const checkLines = readFileSync(
+      "fixtures/protocols/qos_icmp/otel_icmp_check.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const netflowLines = readFileSync(
+      "fixtures/protocols/qos_icmp/stream_netflow_dscp.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    const events = [
+      ...netflowLines.map((r) => ({
+        event: normalizeQosIcmpRow(r, "stream:netflow")!,
+        indexName: "netflow",
+      })),
+      ...checkLines.map((r) => ({
+        event: normalizeIcmpCheckMetricRow(r)!,
+        indexName: "netmetrics",
+      })),
+    ];
+
+    const result = buildQosIcmpAnalysis({
+      events,
+      thresholds: resolveQosIcmpThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_qos_icmp", profile: "qos-nf", state: "complete" },
+        {
+          source: "protocol_qos_icmp",
+          profile: "qos-probe",
+          state: "complete",
+        },
+      ],
+      capped: false,
+      netflowConfigured: true,
+      icmpConfigured: false,
+      ndConfigured: false,
+      icmpCheckConfigured: true,
+    });
+
+    expect(result.hasActiveIcmpCheck).toBe(true);
+    expect(result.hasActiveIcmp).toBe(false);
+    expect(result.kpis.length).toBeLessThanOrEqual(4);
+
+    // Passive ICMP errors KPI must stay Not covered (never include synthetic probes)
+    const icmpErrKpi = result.kpis.find((k) => k.id === "icmp-errors");
+    expect(icmpErrKpi?.value).toBe("Not covered");
+    expect(icmpErrKpi?.status).toBe("not_covered");
+
+    const subMsHealthy = result.rows.find(
+      (r) => r.isSyntheticProbe && r.dstIp === "10.42.0.1",
+    )!;
+    expect(subMsHealthy.probeRttMs).toBeCloseTo(0.425, 6);
+    expect(subMsHealthy.probeLossPct).toBe(0);
+    expect(subMsHealthy.attention).toBe(false);
+    expect(subMsHealthy.pmtudCount).toBe(0);
+    expect(subMsHealthy.unreachableCount).toBe(0);
+    expect(subMsHealthy.ttlExceededCount).toBe(0);
+    expect(subMsHealthy.dscpSummary).toBe("Not covered");
+
+    const lossProbe = result.rows.find(
+      (r) => r.isSyntheticProbe && r.dstIp === "10.42.0.254",
+    )!;
+    expect(lossProbe.probeRttMs).toBeCloseTo(0.812, 6);
+    expect(lossProbe.probeLossPct).toBe(12.5);
+    expect(lossProbe.attention).toBe(true);
+
+    // Every row ID uses __ and never ->
+    for (const row of result.rows) {
+      expect(row.id).toMatch(/^[A-Za-z0-9._:/-]{1,128}$/);
+      expect(row.id).not.toContain("->");
+    }
+    // Synthetic probes do not pollute passive DSCP matrix columns
+    expect(
+      result.matrixCols.filter((c) => c === "Synthetic Probe"),
+    ).toHaveLength(1);
+    expect(result.timelineEvents).toHaveLength(0);
+  });
+
+  it("normalizes oc_qos queue drop fixtures and leaves missing oc_qos_queue_drops Not covered", () => {
+    const ocLines = readFileSync(
+      "fixtures/protocols/qos_icmp/oc_qos_queue_drops.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    expect(
+      normalizeOcQosMetricRow({
+        host: "leaf-101.dc1",
+        interface: "Ethernet1/1",
+        queue_name: "EF-queue",
+      }),
+    ).toBeUndefined();
+
+    const events = ocLines.map((r) => ({
+      event: normalizeOcQosMetricRow(r)!,
+      indexName: "netmetrics",
+    }));
+
+    const result = buildQosIcmpAnalysis({
+      events,
+      thresholds: resolveQosIcmpThresholds(
+        makeProfile({ extra: { sourceKind: "oc_qos", dropPktWarnCount: 1 } }),
+      ),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_qos_icmp", profile: "qos-oc", state: "complete" },
+      ],
+      capped: false,
+      ocQosConfigured: true,
+    });
+
+    expect(result.sourceMode).toBe("oc_qos_only");
+    expect(result.hasActiveOcQos).toBe(true);
+    expect(result.hasActiveNetflow).toBe(false);
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.verdict).toContain("18 queue drops");
+
+    const dropped = result.rows.find((r) => r.queueName === "EF-queue")!;
+    expect(dropped.ocQosQueueDrops).toBe(18);
+    expect(dropped.attention).toBe(true);
+    expect(dropped.id).toMatch(/^oc_qos__[A-Za-z0-9._:/-]+$/);
+    expect(dropped.id).not.toContain("->");
+
+    const healthy = result.rows.find((r) => r.queueName === "BE-queue")!;
+    expect(healthy.ocQosQueueDrops).toBe(0);
+    expect(healthy.attention).toBe(false);
+  });
 });
 
 describe("investigateQosIcmp & summarizeQosIcmp", () => {
-  it("runs Stream Estimate check ONLY when stream:icmp returns 0 rows", async () => {
+  it("runs Stream Estimate check ONLY when stream:icmp returns 0 rows and dispatches oc_qos (not icmp_check) in auto", async () => {
     const search = vi
       .fn()
       // stream:netflow
@@ -432,6 +683,8 @@ describe("investigateQosIcmp & summarizeQosIcmp", () => {
       .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
       // cisco:dc:nd:flows (0 rows)
       .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
+      // oc_qos mstats (0 rows -> Not covered, not 0)
+      .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
       // checkStreamEstimateMode(["icmp"])
       .mockResolvedValueOnce({
         rows: [
@@ -449,15 +702,148 @@ describe("investigateQosIcmp & summarizeQosIcmp", () => {
       { skipConfigRecheck: true },
     );
 
-    expect(search).toHaveBeenCalledTimes(4);
-    expect(search.mock.calls[3][0].search).toContain(
-      'sourcetype="stream:stats"',
+    expect(search).toHaveBeenCalledTimes(5);
+    const spls = search.mock.calls.map((c) => String(c[0].search));
+    expect(spls[3]).toContain(
+      'latest("openconfig.qos.queue.dropped-pkts") AS oc_qos_queue_drops',
     );
-    expect(search.mock.calls[3][0].search).toContain('"icmp"');
+    expect(spls.some((s) => s.includes("icmp.check.rtt"))).toBe(false);
+    expect(spls[4]).toContain('sourcetype="stream:stats"');
+    expect(spls[4]).toContain('"icmp"');
     expect(result.hasActiveIcmp).toBe(false);
     expect(result.hasActiveNd).toBe(false);
+    expect(result.hasActiveOcQos).toBe(false);
+    expect(result.hasActiveIcmpCheck).toBe(false);
     expect(result.streamReadiness?.state).toBe("estimate_only");
     expect(result.bannerState).toBe("estimate_only");
+  });
+
+  it("dispatches opt-in icmp_check mstats only for sourceKind=icmp_check and never in auto", async () => {
+    const search = vi.fn().mockResolvedValueOnce({
+      rows: [
+        {
+          host: "otel-probe-dc1-01",
+          dest_ip: "10.42.0.1",
+          probe_rtt_ms: "0.425",
+          probe_loss_pct: "0",
+          check_status: "1",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const result = await investigateQosIcmp(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "probe-dc1",
+          index: "netmetrics",
+          extra: { sourceKind: "icmp_check" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(search).toHaveBeenCalledTimes(1);
+    const spl = String(search.mock.calls[0][0].search);
+    expect(spl).toContain("| mstats ");
+    expect(spl).toContain("avg(icmp.check.rtt) AS probe_rtt_ms");
+    expect(spl).not.toContain("*");
+    expect(spl).not.toContain('sourcetype="stream:stats"');
+    expect(result.sourceMode).toBe("icmp_check_only");
+    expect(result.verdictStatus).toBe("ok");
+    expect(result.rows[0].probeRttMs).toBeCloseTo(0.425, 6);
+  });
+
+  it("marks blocked oc_qos or icmp_check profile as unknown (never none_observed)", async () => {
+    for (const sk of ["oc_qos", "icmp_check"] as const) {
+      const res = await investigateQosIcmp(
+        { search: vi.fn().mockRejectedValue(new SearchAccessDeniedError()) },
+        makeRequest(),
+        makeConfig([
+          makeProfile({
+            id: `qos-${sk}`,
+            index: "netmetrics",
+            extra: { sourceKind: sk },
+          }),
+        ]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+      expect(res.verdictStatus).toBe("unknown");
+      expect(res.coverageStatus).toBe("unknown");
+      expect(res.bannerState).toBe("blocked");
+    }
+  });
+
+  it("returns none_observed (and never synthetic 0 rows) when oc_qos returns empty", async () => {
+    const res = await investigateQosIcmp(
+      {
+        search: vi
+          .fn()
+          .mockResolvedValue({ rows: [], warnings: [], errors: [] }),
+      },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "qos-oc",
+          index: "netmetrics",
+          extra: { sourceKind: "oc_qos" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.rows).toEqual([]);
+    expect(res.verdictStatus).toBe("none_observed");
+  });
+
+  it("skips portless stream:icmp under a port-only filter and pushes mapped IPv6 to ND", async () => {
+    const search = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateQosIcmp(
+      { search },
+      makeRequest({ filter: { port: "443" } }),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    const spls = search.mock.calls.map((c) => c[0].search as string);
+    expect(spls.some((s) => s.includes('sourcetype="stream:icmp"'))).toBe(
+      false,
+    );
+
+    search.mockClear();
+    const icmpOnly = await investigateQosIcmp(
+      { search },
+      makeRequest({ filter: { port: "443" } }),
+      makeConfig([makeProfile({ extra: { sourceKind: "stream_icmp" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(icmpOnly.verdictStatus).toBe("unknown");
+    expect(icmpOnly.verdict).toContain("ICMP has no L4 ports");
+
+    search.mockClear();
+    await investigateQosIcmp(
+      { search },
+      makeRequest({ filter: { src: "10.42.0.20", port: "443" } }),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    const pairSpls = search.mock.calls.map((c) => c[0].search as string);
+    expect(pairSpls.some((s) => s.includes('sourcetype="stream:icmp"'))).toBe(
+      true,
+    );
+    expect(pairSpls.find((s) => s.includes("cisco:dc:nd:flows"))).toContain(
+      'srcIp="0:0:0:0:0:FFFF:0A2A:0014"',
+    );
   });
 
   it("downgrades capped-empty to unknown/partial (never none_observed) and downgrades degraded summaries", async () => {

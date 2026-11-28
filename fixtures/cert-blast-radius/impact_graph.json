@@ -1,0 +1,92 @@
+{
+  "graph": {
+    "nodes": [
+      {
+        "id": "svc-web-storefront",
+        "label": "WebStorefront",
+        "kind": "service",
+        "namespace": "prod",
+        "cluster": "prod-us-east",
+        "attributes": { "owner": "WebStorefront" }
+      },
+      {
+        "id": "svc-mobile-gateway",
+        "label": "MobileGateway",
+        "kind": "service",
+        "namespace": "prod",
+        "cluster": "prod-us-east",
+        "attributes": { "owner": "MobileGateway" }
+      },
+      {
+        "id": "vip-checkout",
+        "label": "checkout-vip",
+        "kind": "service",
+        "endpoint_kind": "k8s_service",
+        "namespace": "prod",
+        "cluster": "prod-us-east",
+        "addresses": ["198.51.100.44"],
+        "attributes": {
+          "vip": "198.51.100.44",
+          "vip_port": "443",
+          "vip_name": "checkout-vip (198.51.100.44:443)",
+          "sni": "checkout.prod.example.com",
+          "owner": "CheckoutService"
+        }
+      },
+      {
+        "id": "svc-portal",
+        "label": "CustomerPortal",
+        "kind": "service",
+        "namespace": "prod",
+        "cluster": "prod-us-east",
+        "addresses": ["198.51.100.80"],
+        "attributes": {
+          "vip": "198.51.100.80",
+          "vip_port": "443",
+          "sni": "portal.prod.example.com",
+          "owner": "CustomerPortal"
+        }
+      },
+      {
+        "id": "nas-campus-edge-01",
+        "label": "campus-edge-sw-01",
+        "kind": "endpoint",
+        "endpoint_kind": "vm",
+        "addresses": ["10.20.0.15"],
+        "attributes": { "app": "Campus8021xAccess" }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-web-checkout",
+        "source": "svc-web-storefront",
+        "target": "vip-checkout",
+        "relationship": "calls",
+        "evidence": ["stream_tcp"],
+        "confidence": "observed",
+        "count": 1200,
+        "server_port": 443
+      },
+      {
+        "id": "e-mobile-checkout",
+        "source": "svc-mobile-gateway",
+        "target": "vip-checkout",
+        "relationship": "calls",
+        "evidence": ["stream_tcp"],
+        "confidence": "observed",
+        "count": 640,
+        "server_port": 443
+      }
+    ]
+  },
+  "vips": [
+    {
+      "vipIp": "198.51.100.55",
+      "vipPort": 8443,
+      "vipLabel": "payments-vip (198.51.100.55:8443)",
+      "sni": "payments.prod.example.com",
+      "apps": ["PaymentsApi", "CheckoutService"],
+      "nodeId": "vip-payments"
+    }
+  ]
+}

@@ -7,9 +7,13 @@ The **L2 Control Plane** lens correlates DHCP DORA / NAK health, Spanning Tree (
 | Priority | Sourcetype | Collector | Coverage |
 | --- | --- | --- | --- |
 | Primary (Syslog) | `cisco:ios`, `cisco:aci` | **SC4S (Splunk Connect for Syslog)** | Recommended syslog collector. Parses Cisco NX-OS / IOS / ACI facility, severity, and mnemonics (`STP-*`, `LACP-*`, `ETH_PORT_CHANNEL-*`, `ARP-*`, `DHCP_SNOOPING-*`, `LLDP-*`) without needing a heavy forwarder UDP listener. |
+| Multi-Vendor (Syslog) | `arista:eos`, `juniper:junos:structured` | **SC4S** (`multiVendorSyslog.ts`) | Arista EOS `MLAG`/`STP`/`LACP`/`LINEPROTO` and Juniper Junos `l2ald` L2 control events (AAA/config-change excluded). |
 | Fallback (Syslog) | `cisco:dc:nexus9k:syslog`, `cisco:dc:aci:syslog` | Cisco DC Networking 2.0.10 TA (UDP/syslog input or SC4S `splunk_metadata.csv` override) | Pre-extracted `category`, `severity_id`, `mnemonics`, `interface`, `dn`, and `syslog_msg`. |
 | Primary (DHCP/ARP Wire) | `stream:dhcp`, `stream:arp` | Splunk Stream (`Splunk_TA_stream` / `splunk_app_stream` 8.1.6+) | Full DHCP DORA/NAK visibility (`chaddr`, `yiaddr`, `ip_lease_time`, `opcode`, `vlan_id`) and ARP request/reply MAC conflict detection. |
+| Metrics (SNMP LLDP/Bridge) | `sc4snmp` metrics (`LLDP-MIB`, `BRIDGE-MIB`) | **SC4SNMP** Smart Profiles (`\| mstats`) | Bounded `lldpRemSysName`, `lldpRemPortId`, and `dot1dBasePort` summary queries (7d window presets when metrics-only). |
 | Optional (State) | `cisco:dc:nexus9k:dme` | Cisco DC Networking 2.0.10 TA NX-API DME | Port-channel (`pcAggrIf`, `pcRsMbrIfs`), STP (`stpInst`, `stpVlan`), and LLDP (`lldpAdjEp`) operational state (`operSt`, `lacp_state`, `stp_root`). |
+| Opt-in TAP-free DHCP (**UNQUALIFIED**) | `infoblox:dhcp` | Infoblox App (`7473`, pending extraction) / SC4S | Opt-in via `sourceKind: "infoblox_dhcp"`. Detects NAK, `"no free leases"`, and failover peer sync via allowlisted fields. |
+| Opt-in TAP-free DHCP (**UNQUALIFIED**) | `DhcpSrvLog`, `Dhcpv6SrvLog` | Windows TA (`742`, pending extraction) | Opt-in via `sourceKind: "win_dhcp"`. Detects DHCPv4 NAK/scope exhaustion and DHCPv6 `duid`/`iaaddr`/`lease_end` without user identifiers. |
 
 ## 2. Syslog Collection: SC4S Primary vs. UDP Fallback
 
@@ -61,20 +65,42 @@ Or split Stream DHCP (`"sourceKind": "stream_dhcp"` on index `netflow`) and NX-O
 
 | Key | Type | Default | Allowed Range |
 | --- | --- | --- | --- |
-| `sourceKind` | `"stream_dhcp" \| "syslog" \| "dme" \| "auto"` | `"auto"` | Exact enum only |
+| `sourceKind` | `"stream_dhcp" \| "syslog" \| "dme" \| "auto" \| "sc4snmp_metrics" \| "multi_vendor_syslog" \| "infoblox_dhcp" \| "win_dhcp"` | `"auto"` | Exact enum only |
 | `dhcpNakWarnCount` | integer | `1` | `[1, 1000]` |
 | `stpTcnWarnCount` | integer | `1` | `[1, 1000]` |
 | `lacpDropWarnCount` | integer | `1` | `[1, 1000]` |
 
+Note: `"auto"` runs `stream_dhcp`, `syslog`, `dme`, `sc4snmp_metrics`, and `multi_vendor_syslog`. `"infoblox_dhcp"` and `"win_dhcp"` are strictly **opt-in** via `sourceKind` so unqualified TAs are never searched automatically on Cisco indexes.
+
 Unknown keys or out-of-bounds values fail closed at profile validation time.
 
-## 5. Field Grounding & Security Boundaries
+## 5. SC4SNMP LLDP/BRIDGE Smart Profiles, Multi-Vendor L2, and TAP-Free DHCP
+
+### SC4SNMP LLDP-MIB / BRIDGE-MIB Smart Profiles (`sourceKind: "sc4snmp_metrics"`)
+
+1. Enable SC4SNMP polling profiles for `LLDP-MIB` (`lldpRemSysName`, `lldpRemPortId`) and `BRIDGE-MIB` (`dot1dBasePort`) targeting your metrics index (for example `netmetrics`).
+2. Configure a `l2_control` profile with `"sourceKind": "sc4snmp_metrics"`. When all active profiles for a scope use `sc4snmp_metrics`, the UI unlocks 24h / 7d metrics window presets.
+3. LLDP neighbor presence is informational; if BRIDGE-MIB STP root/port state is not polled, the **STP** subsystem renders honestly as **Not covered** (never a synthetic root bridge).
+
+### SC4S Arista EOS & Juniper Junos L2 (`sourceKind: "multi_vendor_syslog"`)
+
+- **Arista EOS (`arista:eos`)**: MLAG (`MLAG`), STP (`STP`, `MSTP`, `SPANTREE`), and LACP (`LACP`) operational events are classified into `LACP` / `STP` while `CONFIG_*`, AAA, and CLI audit categories are excluded both in SPL and client-side.
+- **Juniper Junos (`juniper:junos:structured`)**: `l2ald` operational events are mapped into `STP`, `LACP`, `LLDP`, `ARP`, or `DHCP` while excluding management/config logs.
+
+### TAP-Free DHCP Health vs. Splunk Stream Tap
+
+| Approach | Collector | Strengths | Tradeoffs |
+| --- | --- | --- | --- |
+| **Wire TAP / SPAN** | Splunk Stream (`stream:dhcp`) | Full DORA + NAK + `yiaddr` + `ip_lease_time` visibility without touching DHCP server logging. | Requires packet capture / SPAN feed and disabling Estimate mode (`statsOnly: false`). |
+| **TAP-free Server Logs (UNQUALIFIED)** | Infoblox (`7473` / SC4S `infoblox:dhcp`) or Windows DHCP (`742` `DhcpSrvLog` / `Dhcpv6SrvLog`) | Works directly from DHCP server logs (pool exhaustion `"no free leases"`, failover peer sync, Windows scope exhaustion, DHCPv6 `duid`/`iaaddr`) with no network tap. | Splunkbase `7473` and `742` are `pending_authenticated_download` (UNQUALIFIED); opt-in only via `sourceKind`, and missing lease counters report **Not covered** instead of `0`. |
+
+## 6. Field Grounding & Security Boundaries
 
 - **TA sources:** `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/{dhcp,arp}` and `research/extracted/cisco-dc-networking_2010/cisco_dc_networking_app_for_splunk/default/{inputs.conf,props.conf}`.
-- **Server-side projection:** Stream and DME searches emit `| head <maxRows + 1>` before `| table <allowlisted fields>`, capping rows at the indexers and dropping `_raw` before results cross the wire. Syslog searches use the shared `buildSyslogStateSearch` helper in `nxosSyslog.ts`.
-- **Role scoping:** Per `splunk_app/splunk_adm/metadata/default.meta`, `adm_protocol_profiles` is readable by `adm_investigate`, `adm_viewer`, `admin`, and `sc_admin`, and writable only by `admin` and `sc_admin`.
+- **Unqualified TAs:** Splunkbase `7473` (Infoblox App for Splunk) and `742` (Splunk Add-on for Microsoft Windows) are marked `pending_authenticated_download` in `research/package-manifest.json`; Atlas projects only pre-allowlisted fields and never invents pool-percent or Windows Event XML fields, and never selects user identifiers (`src_user`, `dest_user`, `login`, `user`, `user_name`).
+- **Server-side projection:** Stream, DME, Infoblox, Windows DHCP, and multi-vendor syslog searches emit `| head <maxRows + 1>` before `| table <allowlisted fields>`, capping rows at the indexers and dropping `_raw` before results cross the wire.
 
-## 6. Verification Checklist
+## 7. Verification Checklist
 
 1. Verify L2 events are landing in the configured indexes:
    - `index=<index> sourcetype="stream:dhcp" | head 5 | table _time host chaddr opcode yiaddr ip_lease_time vlan_id`

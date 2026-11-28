@@ -85,6 +85,48 @@ import {
   normalizeLbHealthRow,
   DEFAULT_LB_HEALTH_THRESHOLDS,
 } from "../../frontend/src/protocols/lenses/lb_health/adapter";
+import { WanTunnelsLensPage } from "../../frontend/src/protocols/lenses/wan_tunnels/WanTunnelsLensPage";
+import {
+  buildWanTunnelsAnalysis,
+  normalizeWanTunnelsRow,
+  resolveWanTunnelsThresholds,
+} from "../../frontend/src/protocols/lenses/wan_tunnels/adapter";
+import { FabricCongestionLensPage } from "../../frontend/src/protocols/lenses/fabric_congestion/FabricCongestionLensPage";
+import {
+  buildFabricCongestionAnalysis,
+  normalizeFabricCongestionRow,
+  resolveFabricCongestionThresholds,
+} from "../../frontend/src/protocols/lenses/fabric_congestion/adapter";
+import { OpticsHardwareLensPage } from "../../frontend/src/protocols/lenses/optics_hardware/OpticsHardwareLensPage";
+import {
+  buildOpticsHardwareAnalysis,
+  normalizeSc4snmpOpticsRow,
+  resolveOpticsHardwareThresholds,
+} from "../../frontend/src/protocols/lenses/optics_hardware/adapter";
+import { NetworkAccessLensPage } from "../../frontend/src/protocols/lenses/network_access/NetworkAccessLensPage";
+import {
+  buildNetworkAccessAnalysis,
+  normalizeNetworkAccessRow,
+  resolveNetworkAccessThresholds,
+} from "../../frontend/src/protocols/lenses/network_access/adapter";
+import { RemoteSaseLensPage } from "../../frontend/src/protocols/lenses/remote_sase/RemoteSaseLensPage";
+import {
+  buildRemoteSaseAnalysis,
+  normalizeRemoteSaseRow,
+  resolveRemoteSaseThresholds,
+} from "../../frontend/src/protocols/lenses/remote_sase/adapter";
+import { WirelessRfLensPage } from "../../frontend/src/protocols/lenses/wireless_rf/WirelessRfLensPage";
+import {
+  buildWirelessRfAnalysis,
+  normalizeWirelessRfRow,
+  resolveWirelessRfThresholds,
+} from "../../frontend/src/protocols/lenses/wireless_rf/adapter";
+import { EvpnOverlayLensPage } from "../../frontend/src/protocols/lenses/evpn_overlay/EvpnOverlayLensPage";
+import {
+  buildEvpnOverlayAnalysis,
+  normalizeEvpnOverlayRow,
+  resolveEvpnOverlayThresholds,
+} from "../../frontend/src/protocols/lenses/evpn_overlay/adapter";
 import {
   AdjacencyOverlay,
   CopyableIp,
@@ -2227,6 +2269,653 @@ function LbHealthShowcase() {
   );
 }
 
+function WanTunnelsShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const rawRows = [
+    {
+      _time: EARLIEST + 20,
+      host: "edge-branch-01",
+      sourcetype: "cisco:sdwan:tunnelhealth",
+      site_id: "site-101",
+      vdevice_host_name: "edge-branch-01",
+      local_system_ip: "10.255.1.11",
+      remote_system_ip: "10.255.0.1",
+      color: "biz-internet",
+      state: "up",
+      loss_percentage: 3.4,
+      latency: 145,
+      jitter: 38,
+    },
+    {
+      _time: EARLIEST + 80,
+      host: "edge-branch-01",
+      sourcetype: "cisco:sdwan:tunnelhealth",
+      site_id: "site-101",
+      vdevice_host_name: "edge-branch-01",
+      local_system_ip: "10.255.1.11",
+      remote_system_ip: "10.255.0.2",
+      color: "mpls",
+      state: "up",
+      loss_percentage: 0.1,
+      latency: 24,
+      jitter: 4,
+    },
+    {
+      _time: EARLIEST + 140,
+      host: "mx-branch-west",
+      sourcetype: "meraki:devicesuplinkslossandlatency",
+      networkId: "N_branch_west",
+      serial: "Q2QN-AAAA-0001",
+      uplink: "wan1",
+      lossPercent: 4.5,
+      latencyMs: 120,
+    },
+  ];
+  const events = rawRows
+    .map((r) => normalizeWanTunnelsRow(r))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "cisco_sdwan" }));
+  const initialResult = buildWanTunnelsAnalysis({
+    events,
+    thresholds: resolveWanTunnelsThresholds(),
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_wan_tunnels",
+        profile: "wan-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <WanTunnelsLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "wan-dc1",
+            source: "protocol_wan_tunnels",
+            lens: "wan_tunnels",
+            scope: "lab:dc1",
+            index: "cisco_sdwan",
+            observer: "vmanage-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+          },
+        ],
+        fingerprint: "wan-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function FabricCongestionShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const rawRows = [
+    {
+      _time: EARLIEST + 60,
+      host: "nd-cluster-01",
+      sourcetype: "cisco:dc:nd:congestion",
+      fabricName: "dc1-aci",
+      switchName: "leaf-101",
+      interfaceName: "Eth1/49",
+      counterName: "pfcPauseCount",
+      event_value: 42,
+    },
+    {
+      _time: EARLIEST + 120,
+      host: "nd-cluster-01",
+      sourcetype: "cisco:dc:nd:congestion",
+      fabricName: "dc1-aci",
+      switchName: "leaf-101",
+      interfaceName: "Eth1/49",
+      counterName: "ecnMarkedCount",
+      event_value: 18,
+    },
+    {
+      _time: EARLIEST + 180,
+      host: "nd-cluster-01",
+      sourcetype: "cisco:dc:nd:congestion",
+      fabricName: "dc1-aci",
+      switchName: "spine-201",
+      interfaceName: "Eth1/1",
+      counterName: "congestionScore",
+      event_value: 0,
+    },
+  ];
+  const events = rawRows
+    .map((r) => normalizeFabricCongestionRow(r))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "cisco_dc" }));
+  const initialResult = buildFabricCongestionAnalysis({
+    events,
+    thresholds: resolveFabricCongestionThresholds(),
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_fabric_congestion",
+        profile: "fc-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <FabricCongestionLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "fc-dc1",
+            source: "protocol_fabric_congestion",
+            lens: "fabric_congestion",
+            scope: "lab:dc1",
+            index: "cisco_dc",
+            observer: "nd-dc1",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+          },
+        ],
+        fingerprint: "fc-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function OpticsHardwareShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const thresholds = resolveOpticsHardwareThresholds();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      sourcetype: "sc4snmp:metric",
+      entPhysicalName: "Ethernet1/49 Rx Power",
+      ifName: "Ethernet1/49",
+      ifIndex: "49",
+      entPhySensorValue: -184,
+      entPhySensorType: 14,
+      entPhySensorScale: 9,
+      entPhySensorPrecision: 1,
+      entPhySensorOperStatus: 1,
+    },
+    {
+      _time: EARLIEST + 120,
+      host: "leaf2.dc1.example",
+      sourcetype: "sc4snmp:metric",
+      psu_status: "failed",
+      ifName: "PSU1",
+    },
+  ]
+    .map((r) => normalizeSc4snmpOpticsRow(r, thresholds))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "netmetrics" }));
+  const initialResult = buildOpticsHardwareAnalysis({
+    events,
+    thresholds,
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_optics_hardware",
+        profile: "optics-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <OpticsHardwareLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "optics-dc1",
+            source: "protocol_optics_hardware",
+            lens: "optics_hardware",
+            scope: "lab:dc1",
+            index: "netmetrics",
+            observer: "sc4snmp-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+            extra: { sourceKind: "sc4snmp_metrics" },
+          },
+        ],
+        fingerprint: "optics-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function NetworkAccessShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      host: "ise-psn-01",
+      sourcetype: "cisco:ise:syslog",
+      MESSAGE_CODE: "12514",
+      log_type: "Failed_Attempts",
+      Device_IP_Address: "10.10.1.11",
+      NetworkDeviceName: "access-sw-01",
+      NAS_Port_Id: "GigabitEthernet1/0/12",
+      AuthenticationMethod: "dot1x",
+      FailureReason: "EAP-TLS handshake failed",
+      AuthenticationStatus: "Failed",
+    },
+    {
+      _time: EARLIEST + 120,
+      host: "ise-psn-01",
+      sourcetype: "cisco:ise:syslog",
+      MESSAGE_CODE: "5200",
+      log_type: "Passed_Authentications",
+      Device_IP_Address: "10.10.1.12",
+      NetworkDeviceName: "access-sw-02",
+      NAS_Port_Id: "GigabitEthernet1/0/8",
+      AuthenticationMethod: "mab",
+      AuthenticationStatus: "Passed",
+    },
+  ]
+    .map((r) => normalizeNetworkAccessRow(r, "ise_syslog"))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "netauth" }));
+  const initialResult = buildNetworkAccessAnalysis({
+    events,
+    thresholds: resolveNetworkAccessThresholds(),
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_network_access",
+        profile: "na-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <NetworkAccessLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "na-dc1",
+            source: "protocol_network_access",
+            lens: "network_access",
+            scope: "lab:dc1",
+            index: "netauth",
+            observer: "sc4s-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+          },
+        ],
+        fingerprint: "na-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function RemoteSaseShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      host: "laptop-nvm-01",
+      sourcetype: "cisco:nvm:flowdata:v2",
+      sa: "10.40.12.18",
+      da: "10.100.20.50",
+      sp: 54321,
+      dp: 443,
+      pn: "zoom.exe",
+      dh: "zoom-edge.corp.internal",
+      iid: "utun3",
+      fsg: "end",
+    },
+    {
+      _time: EARLIEST + 120,
+      host: "asa-01",
+      sourcetype: "cisco:asa",
+      mnemonics: "713049",
+      gateway: "vpn-gw-01",
+      tunnel: "anyconnect",
+      action: "disconnected",
+    },
+  ]
+    .map((r, idx) => normalizeRemoteSaseRow(r, idx === 0 ? "nvm" : "asa_vpn"))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "sase_vpn" }));
+  const initialResult = buildRemoteSaseAnalysis({
+    events,
+    thresholds: resolveRemoteSaseThresholds(),
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_remote_sase",
+        profile: "rs-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <RemoteSaseLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "rs-dc1",
+            source: "protocol_remote_sase",
+            lens: "remote_sase",
+            scope: "lab:dc1",
+            index: "sase_vpn",
+            observer: "sase-collector-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+          },
+        ],
+        fingerprint: "rs-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function WirelessRfShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+      host: "meraki-org-01",
+      serial: "Q2MD-1001-0001",
+      name: "ap-hq-fl3-01",
+      "downstream.total": 1000,
+      "downstream.lost": 114,
+      "downstream.lossPercentage": 11.4,
+      "upstream.total": 1000,
+      "upstream.lost": 92,
+      "upstream.lossPercentage": 9.2,
+    },
+    {
+      _time: EARLIEST + 120,
+      sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+      host: "meraki-org-01",
+      serial: "Q2MD-1001-0002",
+      name: "ap-hq-fl3-02",
+      "downstream.total": 1200,
+      "downstream.lost": 2,
+      "downstream.lossPercentage": 0.17,
+      "upstream.total": 1200,
+      "upstream.lost": 1,
+      "upstream.lossPercentage": 0.08,
+    },
+  ]
+    .map((r) =>
+      normalizeWirelessRfRow(
+        r,
+        "meraki_wireless",
+        resolveWirelessRfThresholds(),
+      ),
+    )
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "cisco_meraki" }));
+  const initialResult = buildWirelessRfAnalysis({
+    events,
+    thresholds: resolveWirelessRfThresholds(),
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_wireless_rf",
+        profile: "wrf-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <WirelessRfLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "wrf-dc1",
+            source: "protocol_wireless_rf",
+            lens: "wireless_rf",
+            scope: "lab:dc1",
+            index: "cisco_meraki",
+            observer: "meraki-org-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+          },
+        ],
+        fingerprint: "wrf-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
+function EvpnOverlayShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const thresholds = resolveEvpnOverlayThresholds();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      host: "leaf-101.dc1.example",
+      nve: "nve1",
+      nve_peer: "10.255.1.102",
+      vni: "10100",
+      vrf: "VRF-PROD",
+      status: 1,
+      metric_value: 1,
+      metric_name: "Cisco-IOS-XE-nve-oper.nve-oper-data.nve-peer.peer-state",
+    },
+    {
+      _time: EARLIEST + 80,
+      host: "leaf-101.dc1.example",
+      nve: "nve1",
+      nve_peer: "10.255.1.103",
+      vni: "10100",
+      vrf: "VRF-PROD",
+      status: 0,
+      metric_value: 0,
+      metric_name: "Cisco-IOS-XE-nve-oper.nve-oper-data.nve-peer.peer-state",
+    },
+    {
+      _time: EARLIEST + 100,
+      host: "spine-01.dc1.example",
+      bgp_peer: "10.255.1.103",
+      vrf: "default",
+      route_count: 14500,
+      hold_time: 90,
+      status: 1,
+      metric_name:
+        "Cisco-IOS-XE-bgp-oper.bgp-state-data.neighbor.prefix-received",
+    },
+  ]
+    .map((r) => normalizeEvpnOverlayRow(r, "yang_grpc", thresholds))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "netmetrics" }));
+  const initialResult = buildEvpnOverlayAnalysis({
+    events,
+    thresholds,
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_evpn_overlay",
+        profile: "evpn-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+  });
+  return (
+    <EvpnOverlayLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "evpn-dc1",
+            source: "protocol_evpn_overlay",
+            lens: "evpn_overlay",
+            scope: "lab:dc1",
+            index: "netmetrics",
+            observer: "otel-yang-grpc-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+            extra: { sourceKind: "yang_grpc" },
+          },
+        ],
+        fingerprint: "evpn-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
 function HubLiveShowcase() {
   const client = {
     search: async (opts: { search: string }) => {
@@ -2305,6 +2994,20 @@ createRoot(document.getElementById("adm-root")!).render(
         <MgmtPlaneShowcase />
       ) : scenario === "lb_health" ? (
         <LbHealthShowcase />
+      ) : scenario === "wan_tunnels" ? (
+        <WanTunnelsShowcase />
+      ) : scenario === "fabric_congestion" ? (
+        <FabricCongestionShowcase />
+      ) : scenario === "optics_hardware" ? (
+        <OpticsHardwareShowcase />
+      ) : scenario === "network_access" ? (
+        <NetworkAccessShowcase />
+      ) : scenario === "remote_sase" ? (
+        <RemoteSaseShowcase />
+      ) : scenario === "wireless_rf" ? (
+        <WirelessRfShowcase />
+      ) : scenario === "evpn_overlay" ? (
+        <EvpnOverlayShowcase />
       ) : (
         <SampleLensShowcase />
       )}

@@ -20,6 +20,7 @@ export {
   protocolForSourcetype,
   RADIUS_ROW_EXPANSION_FIELDS,
   resolveEnterpriseL7Thresholds,
+  resolveRtpCodecClockRateHz,
   SMB_ROW_EXPANSION_FIELDS,
   streamIdForSourcetype,
   summarizeEnterpriseL7,

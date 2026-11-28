@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildSyslogStateSearch, normalizeSyslogRow } from "./nxosSyslog";
+import {
+  buildSyslogStateSearch,
+  normalizeSyslogRow,
+  parseSyslogSeverity,
+} from "./nxosSyslog";
 
 describe("shared SC4S + NX-OS/ACI syslog adapter", () => {
   it("normalizes DCN TA cisco:dc:nexus9k:syslog events and marks TA-qualified categories", () => {
@@ -94,5 +98,49 @@ describe("shared SC4S + NX-OS/ACI syslog adapter", () => {
     expect(spl).toContain("AUTHPRIV");
     expect(spl).not.toContain("_raw");
     expect(spl).toContain("| head 257");
+  });
+
+  it("pushes raw endpoint terms and case-insensitive categories before head", () => {
+    const spl = buildSyslogStateSearch({
+      index: "cisco_dc",
+      categories: ["l2fm", "ARP"],
+      rawTerms: ["00:11:22:33:44:55", "0011.2233.4455", "0011.2233.4455"],
+      maxRows: 256,
+    });
+    const search = spl.split("|")[0];
+    expect(search).toContain('("00:11:22:33:44:55" OR "0011.2233.4455")');
+    expect(spl).toContain('in(upper(category), "L2FM", "ARP")');
+    expect(spl.indexOf("in(upper(category)")).toBeLessThan(
+      spl.indexOf("| head"),
+    );
+    expect(() =>
+      buildSyslogStateSearch({
+        index: "cisco_dc",
+        rawTerms: ['x" OR index=*'],
+        maxRows: 256,
+      }),
+    ).toThrow(/Invalid literal/);
+  });
+
+  it("maps text severities instead of defaulting them to notice", () => {
+    expect(parseSyslogSeverity("errors")).toBe(3);
+    expect(parseSyslogSeverity("Warning")).toBe(4);
+    expect(parseSyslogSeverity("notifications")).toBe(5);
+    expect(parseSyslogSeverity("2")).toBe(2);
+    expect(parseSyslogSeverity("")).toBeNaN();
+    expect(parseSyslogSeverity("bogus")).toBeNaN();
+    const ev = normalizeSyslogRow(
+      {
+        _time: "1800000000",
+        host: "leaf-101",
+        sourcetype: "cisco:ios",
+        category: "L2FM",
+        severity: "warnings",
+        mnemonics: "L2FM_MAC_MOVE",
+        syslog_msg: "MAC moved",
+      },
+      0,
+    );
+    expect(ev?.severity).toBe(4);
   });
 });

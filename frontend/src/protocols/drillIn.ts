@@ -1,4 +1,5 @@
 import { pageURL } from "../app/urlState";
+import { LEADING_COLON_IPV6 } from "../data/evidence";
 import type { ProtocolLensId } from "./shared/contract";
 
 export interface ProtocolDrillInLink {
@@ -25,10 +26,14 @@ function isValidEpoch(value: unknown): value is number {
 }
 
 function clampProtocolWindow(
-  earliest?: number,
-  latest?: number,
+  rawEarliest?: number,
+  rawLatest?: number,
   now = Math.floor(Date.now() / 1000),
 ): { earliest: number; latest: number } | undefined {
+  const earliest =
+    typeof rawEarliest === "number" ? Math.floor(rawEarliest) : undefined;
+  const latest =
+    typeof rawLatest === "number" ? Math.ceil(rawLatest) : undefined;
   if (!isValidEpoch(earliest) || !isValidEpoch(latest)) return undefined;
   const clampedLatest = Math.min(latest, now);
   if (clampedLatest <= 0) return undefined;
@@ -49,15 +54,23 @@ function safeScope(value?: string): string | undefined {
     : undefined;
 }
 
+function selectorShape(value: string): boolean {
+  return (
+    SELECTOR_RE.test(value) ||
+    (value.length <= 128 && LEADING_COLON_IPV6.test(value))
+  );
+}
+
 function safeSelector(value?: string): string | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
-  return SELECTOR_RE.test(trimmed) ? trimmed : undefined;
+  return selectorShape(trimmed) ? trimmed : undefined;
 }
 
 function safeIpSelector(value?: string): string | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
+  if (trimmed.length <= 128 && LEADING_COLON_IPV6.test(trimmed)) return trimmed;
   return IP_LITERAL_RE.test(trimmed) && SELECTOR_RE.test(trimmed)
     ? trimmed
     : undefined;
@@ -76,6 +89,8 @@ export function safeProtocolHref(options: {
   src?: string;
   dst?: string;
   device?: string;
+  /** Match the endpoint(s) in either direction (`p_bidir=1`). */
+  bidirectional?: boolean;
   pathname?: string;
   now?: number;
 }): string {
@@ -96,10 +111,11 @@ export function safeProtocolHref(options: {
   if (src) params.set("p_src", src);
   if (dst) params.set("p_dst", dst);
   if (device) params.set("p_device", device);
+  if (options.bidirectional && (src || dst)) params.set("p_bidir", "1");
   return pageURL("protocols", params, options.pathname);
 }
 
-/** Map edge inspector drill-ins: TCP/TLS, QoS, Drops, App Transactions, LB Health. */
+/** Map edge inspector drill-ins: TCP/TLS, QoS, Drops, App Transactions, LB Health, WAN Tunnels. */
 export function mapEdgeProtocolLinks(options: {
   srcIp?: string;
   dstIp?: string;
@@ -117,6 +133,8 @@ export function mapEdgeProtocolLinks(options: {
     { lens: "drops", label: "Drops" },
     { lens: "app_transactions", label: "HTTP & DB" },
     { lens: "lb_health", label: "LB Health" },
+    { lens: "wan_tunnels", label: "WAN Tunnels" },
+    { lens: "remote_sase", label: "Remote / SASE" },
   ];
   return entries.map(({ lens, label }) => ({
     lens,
@@ -134,7 +152,7 @@ export function mapEdgeProtocolLinks(options: {
   }));
 }
 
-/** Device page drill-ins: Routing, L2 Control, Interfaces, State Events, Mgmt Plane, Multicast. */
+/** Device page drill-ins: Routing, L2 Control, Interfaces, State Events, Mgmt Plane, Fabric Congestion, Multicast. */
 export function deviceProtocolLinks(options: {
   device?: string;
   scope?: string;
@@ -149,6 +167,10 @@ export function deviceProtocolLinks(options: {
     { lens: "interface_health", label: "Interfaces" },
     { lens: "state_events", label: "State Events" },
     { lens: "mgmt_plane", label: "Mgmt Plane" },
+    { lens: "fabric_congestion", label: "Fabric Congestion" },
+    { lens: "optics_hardware", label: "Optics Hardware" },
+    { lens: "wireless_rf", label: "Wireless RF" },
+    { lens: "evpn_overlay", label: "EVPN Overlay" },
   ];
   return [
     ...entries.map(({ lens, label }) => ({
@@ -187,6 +209,7 @@ export function endpointProtocolLinks(options: {
     { lens: "dns_ops", label: "DNS Ops" },
     { lens: "endpoint_mobility", label: "Mobility" },
     { lens: "qos_icmp", label: "QoS & ICMP" },
+    { lens: "network_access", label: "Network Access" },
   ];
   return entries.map(({ lens, label }) => ({
     lens,
@@ -197,6 +220,7 @@ export function endpointProtocolLinks(options: {
       earliest: options.earliest,
       latest: options.latest,
       src,
+      bidirectional: true,
       pathname: options.pathname,
       now: options.now,
     }),

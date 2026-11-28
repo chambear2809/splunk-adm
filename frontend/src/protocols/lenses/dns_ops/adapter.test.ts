@@ -16,12 +16,18 @@ import {
   assertNoForbiddenFieldsInSpl,
 } from "../../shared/fields";
 import {
+  DNS_OPS_SOURCE_KINDS,
+  buildDnsCheckSummarySpl,
   buildDnsOpsAnalysis,
   buildDnsOpsRawEventsUrl,
   buildDnsOpsSearch,
+  buildInfobloxDnsSearch,
+  buildRoute53DnsSearch,
   investigateDnsOps,
   normalizeDnsOpsRow,
   normalizeDnsRcode,
+  normalizeProbeStatus,
+  resolveDnsOpsProfileKind,
   resolveDnsOpsThresholds,
   summarizeDnsOps,
   validateDnsOpsExtra,
@@ -536,6 +542,41 @@ describe("investigateDnsOps (runner, Hubble fallback, Estimate mode, security)",
     expect(blockedPrimaryWithFallback.rows[0].status).toBe("not_covered");
   });
 
+  it("does not report a healthy verdict when a second stream:dns source is blocked", async () => {
+    const result = await investigateDnsOps(
+      {
+        search: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                _time: EARLIEST + 10,
+                sourcetype: "stream:dns",
+                src_ip: "10.0.0.1",
+                dest_ip: "10.0.0.53",
+                query: "ok.prod.internal",
+                reply_code: "NoError",
+                response_time: 4000,
+              },
+            ],
+            warnings: [],
+            errors: [],
+          })
+          .mockRejectedValueOnce(new SearchAccessDeniedError()),
+      },
+      makeRequest(),
+      makeConfig([
+        makeProfile({ id: "dns-a", index: "stream_dns" }),
+        makeProfile({ id: "dns-b", index: "stream_dns_b" }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(result.bannerState).toBe("partial");
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.verdict).toMatch(/capped, blocked, or unavailable/);
+  });
+
   it("checks Stream Estimate mode when stream:dns returns 0 rows and surfaces estimate_only", async () => {
     const search = vi
       .fn()
@@ -684,5 +725,529 @@ describe("investigateDnsOps (runner, Hubble fallback, Estimate mode, security)",
       { skipConfigRecheck: true },
     );
     expect(summary.status).toBe("attention");
+  });
+
+  it("returns unknown/partial (never none_observed) when capped Hubble fallback rows are all dropped by direction filter", async () => {
+    const resolverRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: String(EARLIEST + 10 + i),
+      host: "k8s-node-a",
+      sourcetype: "cilium:hubble:flow",
+      src_ip: `10.42.0.${(i % 200) + 10}`,
+      dest_ip: "10.96.0.10",
+      message_type: "RESPONSE",
+      "flow.l7.dns.query": `svc-${i}.prod.svc.cluster.local`,
+      "flow.l7.dns.rcode": 0,
+    }));
+    const search = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
+      .mockResolvedValueOnce({
+        rows: resolverRows,
+        warnings: [],
+        errors: [],
+      });
+
+    const result = await investigateDnsOps(
+      { search },
+      makeRequest({ filter: { src: "10.96.0.10" } }),
+      makeConfig([
+        makeProfile({ id: "dns-primary", index: "stream_dns" }),
+        makeProfile({
+          id: "hubble-fallback",
+          index: "cilium_hubble",
+          extra: { sourcetype: "cilium:hubble:flow" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+
+    expect(result.capped).toBe(true);
+    expect(result.rows).toEqual([]);
+    expect(result.verdictStatus).toBe("unknown");
+    expect(result.coverageStatus).toBe("unknown");
+    expect(result.bannerState).toBe("partial");
+    expect(result.bannerReason).toMatch(/capped/i);
+    expect(result.bannerReason).toMatch(/narrow the UTC window or filter/i);
+  });
+
+  it("counts a Hubble REQUEST + RESPONSE pair once in queryCount while preserving rcode and latency semantics", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: String(EARLIEST + 10),
+          host: "k8s-node-a",
+          sourcetype: "cilium:hubble:flow",
+          src_ip: "10.42.0.15",
+          dest_ip: "10.96.0.10",
+          message_type: "REQUEST",
+          "flow.l7.dns.query": "orders.prod.svc.cluster.local.",
+        },
+        {
+          _time: String(EARLIEST + 11),
+          host: "k8s-node-a",
+          sourcetype: "cilium:hubble:flow",
+          src_ip: "10.42.0.15",
+          dest_ip: "10.96.0.10",
+          message_type: "RESPONSE",
+          "flow.l7.dns.query": "orders.prod.svc.cluster.local.",
+          "flow.l7.dns.rcode": 0,
+          "flow.l7.dns.ips": ["10.96.12.40"],
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const result = await investigateDnsOps(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "hubble-dc1",
+          index: "cilium_hubble",
+          extra: { sourcetype: "cilium:hubble:flow" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].queryCount).toBe(1);
+    expect(result.rows[0].responseCount).toBe(1);
+    expect(result.rows[0].nxdomainCount).toBe(0);
+    expect(result.rows[0].servfailCount).toBe(0);
+    expect(result.rows[0].latencyP95Ms).toBeUndefined();
+    expect(result.rows[0].status).toBe("not_covered");
+    expect(result.matrixCells[0].count).toBe(1);
+
+    // Also verify unanswered REQUESTs without a matching RESPONSE still count once
+    const withUnanswered = buildDnsOpsAnalysis({
+      events: [
+        {
+          event: normalizeDnsOpsRow(
+            {
+              _time: EARLIEST + 10,
+              sourcetype: "cilium:hubble:flow",
+              src_ip: "10.42.0.15",
+              dest_ip: "10.96.0.10",
+              message_type: "REQUEST",
+              "flow.l7.dns.query": "orders.prod.svc.cluster.local",
+            },
+            "cilium:hubble:flow",
+          )!,
+          indexName: "cilium_hubble",
+        },
+        {
+          event: normalizeDnsOpsRow(
+            {
+              _time: EARLIEST + 11,
+              sourcetype: "cilium:hubble:flow",
+              src_ip: "10.42.0.15",
+              dest_ip: "10.96.0.10",
+              message_type: "RESPONSE",
+              "flow.l7.dns.query": "orders.prod.svc.cluster.local",
+              "flow.l7.dns.rcode": 2,
+            },
+            "cilium:hubble:flow",
+          )!,
+          indexName: "cilium_hubble",
+        },
+        {
+          event: normalizeDnsOpsRow(
+            {
+              _time: EARLIEST + 20,
+              sourcetype: "cilium:hubble:flow",
+              src_ip: "10.42.0.15",
+              dest_ip: "10.96.0.10",
+              message_type: "REQUEST",
+              "flow.l7.dns.query": "timeout.prod.svc.cluster.local",
+            },
+            "cilium:hubble:flow",
+          )!,
+          indexName: "cilium_hubble",
+        },
+      ],
+      thresholds: resolveDnsOpsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_dns_ops", state: "complete" }],
+      capped: false,
+    });
+    expect(withUnanswered.rows[0].queryCount).toBe(2);
+    expect(withUnanswered.rows[0].responseCount).toBe(1);
+    expect(withUnanswered.rows[0].servfailCount).toBe(1);
+    expect(withUnanswered.rows[0].servfailPct).toBeCloseTo(100);
+  });
+});
+
+describe("Task 2B.1: Infoblox DNS (UNQUALIFIED), Route 53 Resolver, and OTel dns_check Synthetic Probes", () => {
+  it("validates sourceKind opt-ins while keeping backward-compatible sourcetype resolution", () => {
+    for (const kind of DNS_OPS_SOURCE_KINDS) {
+      expect(validateDnsOpsExtra({ sourceKind: kind })).toEqual({
+        sourceKind: kind,
+      });
+    }
+    expect(() =>
+      validateDnsOpsExtra({ sourceKind: "bind_syslog" as never }),
+    ).toThrow(/sourceKind/);
+    expect(() => validateDnsOpsExtra({ unexpectedKey: 1 })).toThrow(
+      /Unsupported dns_ops/,
+    );
+
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({ extra: { sourcetype: "cilium:hubble:flow" } }),
+      ),
+    ).toBe("hubble");
+    expect(
+      resolveDnsOpsProfileKind(makeProfile({ extra: { sourceKind: "auto" } })),
+    ).toBe("stream_dns");
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({
+          extra: { sourceKind: "auto", sourcetype: "cilium:hubble:flow" },
+        }),
+      ),
+    ).toBe("hubble");
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({ extra: { sourceKind: "infoblox_dns" } }),
+      ),
+    ).toBe("infoblox_dns");
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({ extra: { sourceKind: "route53" } }),
+      ),
+    ).toBe("route53");
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({ extra: { sourceKind: "dns_check" } }),
+      ),
+    ).toBe("dns_check");
+    expect(
+      resolveDnsOpsProfileKind(
+        makeProfile({ extra: { sourceKind: "coredns" } }),
+      ),
+    ).toBe("coredns");
+  });
+
+  it("auto mode never dispatches infoblox:dns, aws:route53:resolver, or dns_check probes", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    await investigateDnsOps(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({ id: "auto-stream", extra: { sourceKind: "auto" } }),
+        makeProfile({
+          id: "auto-hubble",
+          index: "cilium_hubble",
+          extra: { sourceKind: "auto", sourcetype: "cilium:hubble:flow" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+
+    const spls = search.mock.calls.map((c) => String(c[0].search));
+    expect(spls).toHaveLength(2);
+    expect(spls.some((s) => s.includes("infoblox:dns"))).toBe(false);
+    expect(spls.some((s) => s.includes("aws:route53:resolver"))).toBe(false);
+    expect(spls.some((s) => s.includes("dns.check"))).toBe(false);
+  });
+
+  it("builds bounded allowlisted Infoblox DNS SPL with head-before-table and no invented RPZ/DNSSEC fields", () => {
+    const spl = buildInfobloxDnsSearch({
+      index: "infoblox",
+      filter: { src: "10.20.40.11", dst: "10.20.10.53", device: "ibx-grid-01" },
+      maxRows: 128,
+    });
+    expect(spl).toContain("index=infoblox");
+    expect(spl).toContain('sourcetype="infoblox:dns"');
+    expect(spl).toContain('src_ip="10.20.40.11"');
+    expect(spl).toContain('dest_ip="10.20.10.53"');
+    expect(spl.indexOf("| head 129")).toBeLessThan(spl.indexOf("| table "));
+    expect(spl).not.toMatch(/\brpz\b|\bdnssec\b/i);
+    expect(() => assertNoForbiddenFieldsInSpl("dns_ops", spl)).not.toThrow();
+
+    const lines = readFileSync(
+      "fixtures/protocols/dns_ops/infoblox_dns_unverified.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const events = lines.map((row) => ({
+      event: normalizeDnsOpsRow(row, "infoblox:dns")!,
+      indexName: "infoblox",
+    }));
+    const analysis = buildDnsOpsAnalysis({
+      events,
+      thresholds: resolveDnsOpsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_dns_ops", state: "complete" }],
+      capped: false,
+    });
+    expect(analysis.sourceMode).toBe("infoblox_dns");
+    expect(analysis.rows).toHaveLength(2);
+    const healthy = analysis.rows.find((r) => r.client === "10.20.40.11")!;
+    expect(healthy.latencyP95Ms).toBeUndefined();
+    expect(healthy.status).toBe("not_covered");
+    expect(healthy.zone).toBe("corp.internal");
+    expect(healthy.view).toBe("internal");
+    const failing = analysis.rows.find((r) => r.client === "10.20.40.22")!;
+    expect(failing.status).toBe("attention");
+    expect(failing.servfailPct).toBeCloseTo(50);
+    for (const row of analysis.rows) {
+      expect(row.id).toContain("__");
+      expect(row.id).not.toContain("->");
+      expect(
+        parseProtocolLink(
+          new URLSearchParams({ p_lens: "dns_ops", p_item: row.id }),
+        ).item,
+      ).toBe(row.id);
+    }
+  });
+
+  it("maps AWS Route 53 Resolver fields onto allowlisted names without payload blobs", () => {
+    const spl = buildRoute53DnsSearch({
+      index: "aws_dns",
+      filter: { src: "10.100.12.15", dst: "rslvr-out-0a1b2c3d4e5f" },
+      maxRows: 256,
+    });
+    expect(spl).toContain("index=aws_dns");
+    expect(spl).toContain('sourcetype="aws:route53:resolver"');
+    expect(spl.indexOf("| head 257")).toBeLessThan(spl.indexOf("| table "));
+    expect(spl).toContain("dns_query=coalesce(dns_query, query_name, query)");
+    expect(spl).toContain("src_ip=coalesce(src_ip, srcaddr)");
+    expect(spl).toContain("srcids.resolver_endpoint");
+    expect(() => assertNoForbiddenFieldsInSpl("dns_ops", spl)).not.toThrow();
+
+    const lines = readFileSync(
+      "fixtures/protocols/dns_ops/route53_resolver.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const events = lines.map((row) => ({
+      event: normalizeDnsOpsRow(row, "aws:route53:resolver")!,
+      indexName: "aws_dns",
+    }));
+    const analysis = buildDnsOpsAnalysis({
+      events,
+      thresholds: resolveDnsOpsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_dns_ops", state: "complete" }],
+      capped: false,
+    });
+    expect(analysis.sourceMode).toBe("route53");
+    expect(analysis.rows).toHaveLength(2);
+    const healthy = analysis.rows.find((r) => r.client === "10.100.12.15")!;
+    expect(healthy.resolver).toBe("rslvr-out-0a1b2c3d4e5f");
+    expect(healthy.latencyP95Ms).toBeUndefined();
+    expect(healthy.status).toBe("not_covered");
+    const failing = analysis.rows.find((r) => r.client === "10.100.14.99")!;
+    expect(failing.status).toBe("attention");
+    expect(failing.servfailPct).toBeCloseTo(50);
+    expect(failing.nxdomainPct).toBeCloseTo(50);
+    for (const row of analysis.rows) {
+      expect(row.id).toContain("__");
+      expect(row.id).not.toContain("->");
+      expect(
+        parseProtocolLink(
+          new URLSearchParams({ p_lens: "dns_ops", p_item: row.id }),
+        ).item,
+      ).toBe(row.id);
+    }
+  });
+
+  it("builds bounded dns_check | mstats without span and strictly isolates Synthetic Probes from passive denominators", async () => {
+    const spl = buildDnsCheckSummarySpl({
+      index: "otel_metrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { device: "otel-probe-01.dc1", dst: "10.10.10.53" },
+      maxRows: 256,
+    });
+    expect(spl).toContain("| mstats ");
+    expect(spl).not.toMatch(/\bspan=/);
+    expect(spl).not.toContain("*");
+    expect(spl).toContain("avg(dns.check.duration) AS response_time");
+    expect(spl).toContain("max(dns.check.duration) AS p95");
+    expect(spl).toContain("latest(dns.check.result) AS probe_status");
+    expect(spl).toContain('host="otel-probe-01.dc1"');
+    expect(spl).toContain('resolver="10.10.10.53"');
+    expect(spl).toContain("BY host resolver");
+    expect(spl).toContain("| sort 0 - response_time | head 257");
+    expect(() => assertNoForbiddenFieldsInSpl("dns_ops", spl)).not.toThrow();
+
+    expect(normalizeProbeStatus(1)).toBe("pass");
+    expect(normalizeProbeStatus(0)).toBe("fail");
+    expect(normalizeProbeStatus("pass")).toBe("pass");
+    expect(normalizeProbeStatus("fail")).toBe("fail");
+
+    const probeUrl = buildDnsOpsRawEventsUrl({
+      index: "otel_metrics",
+      sourcetype: "dns_check",
+      client: "otel-probe-01.dc1",
+      resolver: "10.10.10.53",
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    expect(probeUrl).toContain("dns.check.duration");
+    expect(probeUrl).toContain("dns.check.result");
+
+    const streamLines = readFileSync(
+      "fixtures/protocols/dns_ops/stream_dns.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const probeLines = readFileSync(
+      "fixtures/protocols/dns_ops/otel_dns_check_metrics.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    const passiveOnly = buildDnsOpsAnalysis({
+      events: streamLines.map((row) => ({
+        event: normalizeDnsOpsRow(row, "stream:dns")!,
+        indexName: "stream_dns",
+      })),
+      thresholds: resolveDnsOpsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_dns_ops", state: "complete" }],
+      capped: false,
+    });
+
+    const mixedSearch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        rows: streamLines,
+        warnings: [],
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        rows: probeLines,
+        warnings: [],
+        errors: [],
+      });
+
+    const mixed = await investigateDnsOps(
+      { search: mixedSearch },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "dns-passive",
+          index: "stream_dns",
+          extra: { sourceKind: "stream_dns" },
+        }),
+        makeProfile({
+          id: "dns-probe",
+          index: "otel_metrics",
+          extra: { sourceKind: "dns_check" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(mixed.sourceMode).toBe("mixed");
+    expect(mixed.rows.filter((r) => !r.isSynthetic)).toHaveLength(
+      passiveOnly.rows.length,
+    );
+    expect(mixed.rows.filter((r) => r.isSynthetic)).toHaveLength(3);
+
+    // Passive denominators (latency p95, SERVFAIL%, NXDOMAIN%) MUST be identical!
+    expect(mixed.kpis.find((k) => k.id === "resolver-latency-p95")?.value).toBe(
+      passiveOnly.kpis.find((k) => k.id === "resolver-latency-p95")?.value,
+    );
+    expect(mixed.kpis.find((k) => k.id === "servfail-rate")?.value).toBe(
+      passiveOnly.kpis.find((k) => k.id === "servfail-rate")?.value,
+    );
+    expect(mixed.kpis.find((k) => k.id === "nxdomain-rate")?.value).toBe(
+      passiveOnly.kpis.find((k) => k.id === "nxdomain-rate")?.value,
+    );
+    expect(mixed.kpis.find((k) => k.id === "synthetic-probes")?.label).toBe(
+      "Synthetic Probe",
+    );
+
+    const probeRows = mixed.rows.filter((r) => r.isSynthetic);
+    for (const row of probeRows) {
+      expect(row.sourceKind).toBe("dns_check");
+      expect(row.queryCount).toBe(0);
+      expect(row.id).toContain("__probe");
+      expect(row.id).not.toContain("->");
+      expect(
+        parseProtocolLink(
+          new URLSearchParams({ p_lens: "dns_ops", p_item: row.id }),
+        ).item,
+      ).toBe(row.id);
+    }
+    expect(mixed.matrixRows.some((r) => r.includes("(Synthetic Probe)"))).toBe(
+      true,
+    );
+  });
+
+  it("maps SearchAccessDeniedError on infoblox_dns, route53, and dns_check to blocked/unknown (never none_observed)", async () => {
+    for (const sourceKind of [
+      "infoblox_dns",
+      "route53",
+      "dns_check",
+    ] as const) {
+      const denied = await investigateDnsOps(
+        { search: vi.fn().mockRejectedValue(new SearchAccessDeniedError()) },
+        makeRequest(),
+        makeConfig([
+          makeProfile({ index: "restricted", extra: { sourceKind } }),
+        ]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+      expect(denied.bannerState).toBe("blocked");
+      expect(denied.verdictStatus).toBe("unknown");
+      expect(denied.coverageStatus).toBe("unknown");
+
+      const summary = await summarizeDnsOps(
+        { search: vi.fn().mockRejectedValue(new SearchAccessDeniedError()) },
+        makeRequest(),
+        makeConfig([
+          makeProfile({ index: "restricted", extra: { sourceKind } }),
+        ]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+      expect(summary.status).toBe("unknown");
+    }
+  });
+
+  it("fails closed as not_covered for unqualified coredns without invented searches", async () => {
+    const search = vi.fn();
+    const res = await investigateDnsOps(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          index: "prometheus",
+          extra: { sourceKind: "coredns" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(res.verdictStatus).toBe("not_covered");
   });
 });

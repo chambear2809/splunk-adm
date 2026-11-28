@@ -1,10 +1,22 @@
 export type TcpTlsSourcetype = "stream:tcp" | "stream:netflow";
 
+export const TCP_TLS_SOURCE_KINDS = [
+  "auto",
+  "stream_tcp",
+  "stream_netflow",
+  "tcp_check",
+  "tls_check",
+  "happy_eyeballs",
+] as const;
+
+export type TcpTlsSourceKind = (typeof TCP_TLS_SOURCE_KINDS)[number];
+
 export interface TcpTlsExtraConfig {
   rttWarnMs?: number;
   retransmitWarnPct?: number;
   certExpiryWarnDays?: number;
   sourcetype?: TcpTlsSourcetype;
+  sourceKind?: TcpTlsSourceKind;
 }
 
 export interface ResolvedTcpTlsThresholds {
@@ -12,6 +24,7 @@ export interface ResolvedTcpTlsThresholds {
   retransmitWarnPct: number;
   certExpiryWarnDays: number;
   sourcetype: TcpTlsSourcetype;
+  sourceKind?: TcpTlsSourceKind;
 }
 
 export const DEFAULT_TCP_TLS_THRESHOLDS: ResolvedTcpTlsThresholds = {
@@ -21,11 +34,14 @@ export const DEFAULT_TCP_TLS_THRESHOLDS: ResolvedTcpTlsThresholds = {
   sourcetype: "stream:tcp",
 };
 
+const ALLOWED_SOURCE_KINDS = new Set<string>(TCP_TLS_SOURCE_KINDS);
+
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "rttWarnMs",
   "retransmitWarnPct",
   "certExpiryWarnDays",
   "sourcetype",
+  "sourceKind",
 ]);
 
 /**
@@ -94,6 +110,17 @@ export function validateTcpTlsExtra(
       );
     }
     out.sourcetype = extra.sourcetype;
+  }
+  if (extra.sourceKind !== undefined) {
+    if (
+      typeof extra.sourceKind !== "string" ||
+      !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
+    ) {
+      throw new Error(
+        'tcp_tls extra.sourceKind must be "auto", "stream_tcp", "stream_netflow", "tcp_check", "tls_check", or "happy_eyeballs".',
+      );
+    }
+    out.sourceKind = extra.sourceKind;
   }
   return Object.keys(out).length ? out : undefined;
 }

@@ -18,18 +18,35 @@ import {
 import {
   buildDropsAciSearch,
   buildDropsAnalysis,
+  buildDropsCheckpointSearch,
+  buildDropsCloudflareWafSearch,
   buildDropsFirewallSearch,
+  buildDropsFortigateSearch,
   buildDropsFtdSearch,
   buildDropsHubbleSearch,
+  buildDropsJuniperSrxSearch,
+  buildDropsMcdSearch,
   buildDropsNdSearch,
+  buildDropsNsxDfwSearch,
+  buildDropsPanosSearch,
   buildDropsRawEventsUrl,
+  CHECKPOINT_SOURCETYPES,
+  CLOUDFLARE_WAF_SOURCETYPES,
+  ENFORCER_LABELS,
+  FORTIGATE_SOURCETYPES,
   investigateDrops,
+  JUNIPER_SRX_SOURCETYPES,
   makeDropRowId,
+  MCD_SOURCETYPES,
   normalizeDropsRow,
+  NSX_DFW_SOURCETYPES,
+  PANOS_SOURCETYPES,
   resolveDropsThresholds,
   shortenDeviceLabel,
   summarizeDrops,
   validateDropsExtra,
+  type DropsEnforcerKind,
+  type DropsSourceKind,
 } from "./index";
 
 const EARLIEST = 1791373700;
@@ -543,5 +560,690 @@ describe("degraded coverage, capped-empty, and config recheck", () => {
     const decoded = decodeURIComponent(rawUrl);
     expect(decoded).toContain("stats{}.dropPktCount>0");
     expect(decoded).toContain("stats{}.dropReasons{}=*");
+  });
+
+  it("projects multivalue dropPktCount and prefers dropping node in ND SPL and normalization", async () => {
+    const ndSpl = buildDropsNdSearch({
+      index: "cisco_dc",
+      maxRows: 256,
+    });
+    assertNoForbiddenFieldsInSpl("drops", ndSpl);
+    expect(ndSpl).not.toContain("mvindex(nd_drop_pkt, 0)");
+    expect(ndSpl).not.toContain("mvindex(nd_nodes, 0)");
+    expect(ndSpl).toContain("| spath path=stats{} output=nd_stats");
+    expect(ndSpl).toContain("nd_drop_nodes=");
+    expect(ndSpl).toContain(
+      "dropPktCount=coalesce(dropPktCount, nd_drop_pkt, 'stats{}.dropPktCount')",
+    );
+    expect(ndSpl).toContain(
+      "node=coalesce(node, nd_drop_nodes, nd_nodes, 'stats{}.nodeNames{}')",
+    );
+
+    // Projected Splunk row: stats[0].dropPktCount=0 on leaf-101, stats[1].dropPktCount=12 on leaf-102
+    const projectedMultivalue = normalizeDropsRow(
+      {
+        _time: EARLIEST + 40,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:nd:flows",
+        srcIp: "10.42.0.20",
+        dstIp: "10.42.0.50",
+        srcPort: 44100,
+        dstPort: 9000,
+        protocolName: "TCP",
+        dropPktCount: ["0", "12"],
+        dropReasons: "ACL_DROP",
+        node: "leaf-102",
+        fabricName: "dc1-vxlan",
+      },
+      "nd",
+    );
+    expect(projectedMultivalue).toBeDefined();
+    expect(projectedMultivalue?.packets).toBe(12);
+    expect(projectedMultivalue?.device).toBe("leaf-102");
+    expect(projectedMultivalue?.nativeDetails).toContain("node: leaf-102");
+
+    // Projected fallback when nd_nodes multivalue aligns with dropPktCount
+    const alignedMultivalueFallback = normalizeDropsRow(
+      {
+        _time: EARLIEST + 45,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:nd:flows",
+        srcIp: "10.42.0.21",
+        dstIp: "10.42.0.51",
+        dropPktCount: ["0", "12"],
+        node: ["leaf-101", "leaf-102"],
+      },
+      "nd",
+    );
+    expect(alignedMultivalueFallback?.packets).toBe(12);
+    expect(alignedMultivalueFallback?.device).toBe("leaf-102");
+
+    // Raw stats[] array: drops only in second stats entry
+    const rawMultiStats = normalizeDropsRow(
+      {
+        _time: EARLIEST + 50,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:nd:flows",
+        srcIp: "10.42.0.22",
+        dstIp: "10.42.0.52",
+        dstPort: 8443,
+        protocolName: "TCP",
+        stats: [
+          {
+            nodeNames: ["leaf-101"],
+            dropPktCount: 0,
+            dropReasons: [],
+          },
+          {
+            nodeNames: ["leaf-102"],
+            dropPktCount: 12,
+            dropReasons: ["ACL_DROP"],
+          },
+        ],
+      },
+      "nd",
+    );
+    expect(rawMultiStats?.packets).toBe(12);
+    expect(rawMultiStats?.device).toBe("leaf-102");
+    expect(rawMultiStats?.nativeReason).toBe("ACL_DROP");
+
+    // Un-isolated fallback keeps first node and notes additional flow nodes
+    const unisolatedNodes = normalizeDropsRow(
+      {
+        _time: EARLIEST + 55,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:nd:flows",
+        srcIp: "10.42.0.23",
+        dstIp: "10.42.0.53",
+        dropPktCount: 12,
+        stats: [{ nodeNames: ["leaf-101", "leaf-102"] }],
+      },
+      "nd",
+    );
+    expect(unisolatedNodes?.device).toBe("leaf-101");
+    expect(
+      unisolatedNodes?.nativeDetails.some(
+        (d) =>
+          d.includes("leaf-101") &&
+          d.includes("leaf-102") &&
+          d.includes("drop node not isolated"),
+      ),
+    ).toBe(true);
+
+    // End-to-end investigateDrops with multivalue dropPktCount does not collapse to none_observed
+    const ndClient: SearchClient = {
+      search: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            _time: EARLIEST + 60,
+            host: "splunk-hf-01",
+            sourcetype: "cisco:dc:nd:flows",
+            srcIp: "10.42.0.20",
+            dstIp: "10.42.0.50",
+            dstPort: 9000,
+            protocolName: "TCP",
+            dropPktCount: ["0", "12"],
+            dropReasons: ["ACL_DROP"],
+            node: "leaf-102",
+          },
+        ],
+        warnings: [],
+        errors: [],
+      }),
+    };
+    const res = await investigateDrops(
+      ndClient,
+      makeRequest(),
+      {
+        profiles: [
+          makeProfile({
+            index: "cisco_dc",
+            extra: { sourceKind: "nd" },
+          }),
+        ],
+        fingerprint: "fp-drops-nd-mv",
+      },
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.verdictStatus).toBe("attention");
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0].packetCount).toBe(12);
+    expect(res.rows[0].devices).toEqual(["leaf-102"]);
+  });
+
+  it("emits | dedup dn before | head only for the ACI acllogDropL3Pkt class branch", () => {
+    const aciClassSpl = buildDropsAciSearch({
+      index: "cisco_dc",
+      sourcetype: "cisco:dc:aci:class",
+      maxRows: 256,
+    });
+    assertNoForbiddenFieldsInSpl("drops", aciClassSpl);
+    const dedupIdx = aciClassSpl.indexOf("| dedup keepempty=true dn");
+    const headIdx = aciClassSpl.indexOf("| head 257");
+    expect(dedupIdx).toBeGreaterThan(0);
+    expect(headIdx).toBeGreaterThan(dedupIdx);
+
+    const aciSyslogSpl = buildDropsAciSearch({
+      index: "cisco_dc",
+      sourcetype: "cisco:dc:aci:syslog",
+      maxRows: 256,
+    });
+    expect(aciSyslogSpl).not.toContain("| dedup ");
+
+    const aciCombinedSpl = buildDropsAciSearch({
+      index: "cisco_dc",
+      maxRows: 256,
+    });
+    expect(aciCombinedSpl).not.toContain("| dedup ");
+  });
+
+  it("matches and normalizes Nexus Dashboard IPv4-mapped IPv6 endpoints", () => {
+    const spl = buildDropsNdSearch({
+      index: "cisco_dc",
+      filter: { src: "10.42.0.20" },
+      maxRows: 256,
+    });
+    expect(spl).toContain('srcIp="0:0:0:0:0:FFFF:0A2A:0014"');
+    const ev = normalizeDropsRow(
+      {
+        _time: String(EARLIEST + 10),
+        sourcetype: "cisco:dc:nd:flows",
+        srcIp: "0:0:0:0:0:FFFF:0A2A:0014",
+        dstIp: "10.42.0.40",
+        dropPktCount: "3",
+        node: "leaf-101",
+      },
+      "nd",
+    );
+    expect(ev?.srcIp).toBe("10.42.0.20");
+    const url = decodeURIComponent(
+      buildDropsRawEventsUrl({
+        index: "cisco_dc",
+        enforcerKind: "nd",
+        sourcetypes: [],
+        srcIp: "10.42.0.20",
+        destIp: "10.42.0.40",
+        earliest: EARLIEST,
+        latest: LATEST,
+      }).replace(/\+/g, " "),
+    );
+    expect(url).toContain('srcIp="0:0:0:0:0:FFFF:0A2A:0014"');
+  });
+
+  it("validates all new vendor sourceKind values and rejects unknown keys", () => {
+    const newKinds: DropsSourceKind[] = [
+      "juniper_srx",
+      "checkpoint",
+      "nsx_dfw",
+      "panos",
+      "fortigate",
+      "cloudflare_waf",
+      "mcd",
+    ];
+    for (const sourceKind of newKinds) {
+      expect(validateDropsExtra({ sourceKind })).toEqual({ sourceKind });
+    }
+    expect(() => validateDropsExtra({ sourceKind: "palo_alto" })).toThrow();
+    expect(() => validateDropsExtra({ unknownKey: true })).toThrow();
+  });
+
+  it("preserves exact native ENFORCER_LABELS for all 12 enforcers", () => {
+    expect(ENFORCER_LABELS).toEqual({
+      ftd: "FTD",
+      hubble: "Hubble",
+      nd: "Nexus Dashboard",
+      aci: "ACI",
+      juniper_srx: "Juniper SRX",
+      checkpoint: "Check Point",
+      nsx_dfw: "VMware NSX DFW",
+      panos: "PAN-OS",
+      fortigate: "FortiGate",
+      cloudflare_waf: "Cloudflare",
+      mcd: "Cisco Multicloud Defense",
+      firewall: "Firewall",
+    });
+  });
+
+  it("builds isolated, allowlist-bounded SPL for each new vendor without cross-vendor sourcetypes or http_url", () => {
+    const builders: Array<{
+      kind: DropsEnforcerKind;
+      spl: string;
+      ownSourcetypes: readonly string[];
+      otherSourcetypes: readonly string[];
+    }> = [
+      {
+        kind: "juniper_srx",
+        spl: buildDropsJuniperSrxSearch({ index: "juniper", maxRows: 256 }),
+        ownSourcetypes: JUNIPER_SRX_SOURCETYPES,
+        otherSourcetypes: [
+          ...CHECKPOINT_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+          "cisco:multicloud:defense",
+        ],
+      },
+      {
+        kind: "checkpoint",
+        spl: buildDropsCheckpointSearch({ index: "checkpoint", maxRows: 256 }),
+        ownSourcetypes: CHECKPOINT_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+        ],
+      },
+      {
+        kind: "nsx_dfw",
+        spl: buildDropsNsxDfwSearch({ index: "nsx", maxRows: 256 }),
+        ownSourcetypes: NSX_DFW_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...CHECKPOINT_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+          "stream:netflow",
+        ],
+      },
+      {
+        kind: "panos",
+        spl: buildDropsPanosSearch({ index: "pan", maxRows: 256 }),
+        ownSourcetypes: PANOS_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...CHECKPOINT_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+        ],
+      },
+      {
+        kind: "fortigate",
+        spl: buildDropsFortigateSearch({ index: "fortigate", maxRows: 256 }),
+        ownSourcetypes: FORTIGATE_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...CHECKPOINT_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+        ],
+      },
+      {
+        kind: "cloudflare_waf",
+        spl: buildDropsCloudflareWafSearch({
+          index: "cloudflare",
+          maxRows: 256,
+        }),
+        ownSourcetypes: CLOUDFLARE_WAF_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...CHECKPOINT_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          "cisco:multicloud:defense",
+        ],
+      },
+      {
+        kind: "mcd",
+        spl: buildDropsMcdSearch({ index: "cisco_security", maxRows: 256 }),
+        ownSourcetypes: MCD_SOURCETYPES,
+        otherSourcetypes: [
+          ...JUNIPER_SRX_SOURCETYPES,
+          ...CHECKPOINT_SOURCETYPES,
+          ...NSX_DFW_SOURCETYPES,
+          ...PANOS_SOURCETYPES,
+          ...FORTIGATE_SOURCETYPES,
+          ...CLOUDFLARE_WAF_SOURCETYPES,
+        ],
+      },
+    ];
+
+    for (const entry of builders) {
+      assertNoForbiddenFieldsInSpl("drops", entry.spl);
+      const headIdx = entry.spl.indexOf("| head 257");
+      const tableIdx = entry.spl.indexOf("| table ");
+      expect(headIdx).toBeGreaterThan(0);
+      expect(tableIdx).toBeGreaterThan(headIdx);
+      expect(entry.ownSourcetypes.some((st) => entry.spl.includes(st))).toBe(
+        true,
+      );
+      for (const foreign of entry.otherSourcetypes) {
+        expect(entry.spl).not.toContain(foreign);
+      }
+      expect(entry.spl).not.toContain("http_url");
+      expect(entry.spl).not.toContain("uri_query");
+      expect(entry.spl).not.toContain("src_user");
+      expect(entry.spl).not.toContain("dest_user");
+    }
+
+    // Verify Cloudflare SPL never includes http_url, url, or ClientRequestURI
+    const cfSpl = buildDropsCloudflareWafSearch({
+      index: "cloudflare",
+      maxRows: 100,
+    });
+    expect(cfSpl).not.toMatch(/\bhttp_url\b/i);
+    expect(cfSpl).not.toMatch(/\bClientRequestURI\b/i);
+    expect(cfSpl).not.toMatch(/\burl\b/i);
+
+    // Verify generic firewall SPL excludes all dedicated vendor sourcetypes when sourcetype is omitted
+    const fwSpl = buildDropsFirewallSearch({ index: "netfw", maxRows: 256 });
+    assertNoForbiddenFieldsInSpl("drops", fwSpl);
+    expect(fwSpl).toContain('sourcetype!="pan:traffic"');
+    expect(fwSpl).toContain('sourcetype!="fortigate_traffic"');
+    expect(fwSpl).toContain('sourcetype!="juniper:junos:firewall"');
+    expect(fwSpl).toContain('sourcetype!="cp_log"');
+    expect(fwSpl).toContain('sourcetype!="vmware:nsx:dfw"');
+    expect(fwSpl).toContain('sourcetype!="cloudflare:waf"');
+    expect(fwSpl).toContain('sourcetype!="cisco:multicloud:defense:*"');
+  });
+
+  it("does not conflate PAN-OS and FortiGate action vocabularies or Juniper deny semantics", () => {
+    const panSpl = buildDropsPanosSearch({ index: "pan", maxRows: 256 });
+    expect(panSpl).toContain("reset-both");
+    expect(panSpl).toContain("reset-client");
+    expect(panSpl).toContain("reset-server");
+    expect(panSpl).not.toContain("accept");
+    expect(panSpl).not.toContain("timeout");
+
+    const fgtSpl = buildDropsFortigateSearch({
+      index: "fortigate",
+      maxRows: 256,
+    });
+    expect(fgtSpl).toContain('action="deny"');
+    expect(fgtSpl).not.toContain("reset-both");
+    expect(fgtSpl).not.toContain("accept");
+    expect(fgtSpl).not.toContain("timeout");
+    expect(fgtSpl).not.toContain("close");
+    expect(fgtSpl).not.toMatch(/\bmsg\b/);
+
+    // FortiGate normalizer must reject PAN reset-both, accept, close, timeout, and drop
+    expect(
+      normalizeDropsRow(
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "fortigate_traffic",
+          src_ip: "10.50.1.20",
+          dest_ip: "198.51.100.90",
+          action: "reset-both",
+        },
+        "fortigate",
+      ),
+    ).toBeUndefined();
+    expect(
+      normalizeDropsRow(
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "fortigate_traffic",
+          src_ip: "10.50.1.20",
+          dest_ip: "198.51.100.90",
+          action: "timeout",
+        },
+        "fortigate",
+      ),
+    ).toBeUndefined();
+    expect(
+      normalizeDropsRow(
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "fortigate_traffic",
+          src_ip: "10.50.1.20",
+          dest_ip: "198.51.100.90",
+          action: "close",
+        },
+        "fortigate",
+      ),
+    ).toBeUndefined();
+
+    // PAN-OS normalizer must accept reset-both and reject FortiGate accept/close/timeout
+    const panReset = normalizeDropsRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "pan:traffic",
+        src_ip: "10.20.1.16",
+        dest_ip: "192.0.2.45",
+        action: "reset-both",
+        vsys: "vsys1",
+        rule_name: "reset-tls",
+      },
+      "panos",
+    );
+    expect(panReset?.enforcerKind).toBe("panos");
+    expect(panReset?.enforcerLabel).toBe("PAN-OS");
+    expect(
+      normalizeDropsRow(
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "pan:traffic",
+          src_ip: "10.20.1.16",
+          dest_ip: "192.0.2.45",
+          action: "allow",
+        },
+        "panos",
+      ),
+    ).toBeUndefined();
+
+    // Juniper SRX must not accept PAN reset-both
+    expect(
+      normalizeDropsRow(
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "juniper:junos:firewall",
+          src_ip: "10.30.50.10",
+          dest_ip: "10.20.30.40",
+          action: "reset-both",
+        },
+        "juniper_srx",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("normalizes all 7 new vendor fixtures into distinct native enforcer labels and ITEM_IDs", () => {
+    const fixtureCases: Array<{
+      path: string;
+      indexName: string;
+      expectedCount: number;
+      expectedKind: DropsEnforcerKind;
+      expectedLabel: string;
+      expectedDetailFragment: string;
+    }> = [
+      {
+        path: "fixtures/protocols/drops/juniper_srx_drops.ndjson",
+        indexName: "juniper",
+        expectedCount: 3,
+        expectedKind: "juniper_srx",
+        expectedLabel: "Juniper SRX",
+        expectedDetailFragment: "policy_name: deny-east-west-db",
+      },
+      {
+        path: "fixtures/protocols/drops/checkpoint_drops.ndjson",
+        indexName: "checkpoint",
+        expectedCount: 2,
+        expectedKind: "checkpoint",
+        expectedLabel: "Check Point",
+        expectedDetailFragment: "layer_name: Network",
+      },
+      {
+        path: "fixtures/protocols/drops/nsx_dfw_drops.ndjson",
+        indexName: "nsx",
+        expectedCount: 2,
+        expectedKind: "nsx_dfw",
+        expectedLabel: "VMware NSX DFW",
+        expectedDetailFragment: "dfw_rule_id: 1042",
+      },
+    ];
+
+    const allEvents: Array<{
+      event: NonNullable<ReturnType<typeof normalizeDropsRow>>;
+      indexName: string;
+    }> = [];
+
+    for (const c of fixtureCases) {
+      const evs = loadNdjsonEvents(c.path)
+        .map((r) => normalizeDropsRow(r))
+        .filter((e): e is NonNullable<typeof e> => Boolean(e));
+      expect(evs).toHaveLength(c.expectedCount);
+      expect(evs[0].enforcerKind).toBe(c.expectedKind);
+      expect(evs[0].enforcerLabel).toBe(c.expectedLabel);
+      expect(
+        evs[0].nativeDetails.some((d) => d.includes(c.expectedDetailFragment)),
+      ).toBe(true);
+      for (const event of evs) {
+        allEvents.push({ event, indexName: c.indexName });
+      }
+    }
+
+    // PAN-OS + FortiGate fixture
+    const panFgtEvents = loadNdjsonEvents(
+      "fixtures/protocols/drops/panos_fortigate_drops.ndjson",
+    )
+      .map((r) => normalizeDropsRow(r))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
+    expect(panFgtEvents).toHaveLength(4);
+    expect(panFgtEvents.filter((e) => e.enforcerKind === "panos")).toHaveLength(
+      2,
+    );
+    expect(
+      panFgtEvents.filter((e) => e.enforcerKind === "fortigate"),
+    ).toHaveLength(2);
+    expect(
+      panFgtEvents.find((e) => e.enforcerKind === "panos")?.enforcerLabel,
+    ).toBe("PAN-OS");
+    expect(
+      panFgtEvents.find((e) => e.enforcerKind === "fortigate")?.enforcerLabel,
+    ).toBe("FortiGate");
+    for (const event of panFgtEvents) {
+      allEvents.push({ event, indexName: "fw" });
+    }
+
+    // Cloudflare WAF + Cisco Multicloud Defense fixture
+    const cfMcdEvents = loadNdjsonEvents(
+      "fixtures/protocols/drops/cloudflare_mcd_drops.ndjson",
+    )
+      .map((r) => normalizeDropsRow(r))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
+    expect(cfMcdEvents).toHaveLength(4);
+    expect(
+      cfMcdEvents.filter((e) => e.enforcerKind === "cloudflare_waf"),
+    ).toHaveLength(2);
+    expect(cfMcdEvents.filter((e) => e.enforcerKind === "mcd")).toHaveLength(2);
+    expect(
+      cfMcdEvents.find((e) => e.enforcerKind === "cloudflare_waf")
+        ?.enforcerLabel,
+    ).toBe("Cloudflare");
+    expect(
+      cfMcdEvents.find((e) => e.enforcerKind === "mcd")?.enforcerLabel,
+    ).toBe("Cisco Multicloud Defense");
+    for (const event of cfMcdEvents) {
+      allEvents.push({ event, indexName: "edge" });
+    }
+
+    const analysis = buildDropsAnalysis({
+      events: allEvents,
+      thresholds: resolveDropsThresholds(makeProfile()),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_drops", profile: "drops-dc1", state: "complete" },
+      ],
+      capped: false,
+    });
+
+    const labels = new Set(analysis.rows.map((r) => r.enforcerLabel));
+    expect(labels).toEqual(
+      new Set([
+        "Juniper SRX",
+        "Check Point",
+        "VMware NSX DFW",
+        "PAN-OS",
+        "FortiGate",
+        "Cloudflare",
+        "Cisco Multicloud Defense",
+      ]),
+    );
+    for (const row of analysis.rows) {
+      expect(row.id).toBe(
+        makeDropRowId(row.srcIp, row.destIp, row.enforcerKind, row.serviceKey),
+      );
+      expect(row.id).toContain("__");
+    }
+  });
+
+  it("dispatches only qualified kinds under sourceKind=auto and routes explicit sourcetypes", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    const client: SearchClient = { search };
+
+    await investigateDrops(
+      client,
+      makeRequest(),
+      {
+        profiles: [makeProfile({ extra: { sourceKind: "auto" } })],
+        fingerprint: "fp-drops-auto-all",
+      },
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).toHaveBeenCalledTimes(5);
+    const spls = search.mock.calls.map(
+      (c) => (c[0] as { search: string }).search,
+    );
+    expect(spls.some((s) => s.includes("RT_FLOW_SESSION_DENY"))).toBe(false);
+    expect(spls.some((s) => s.includes("WAFAction"))).toBe(false);
+    expect(
+      spls.some((s) => s.includes('sourcetype="cisco:multicloud:defense:*"')),
+    ).toBe(false);
+
+    // Explicit sourcetype under auto dispatches only that vendor's isolated builder
+    search.mockClear();
+    await investigateDrops(
+      client,
+      makeRequest(),
+      {
+        profiles: [
+          makeProfile({
+            index: "pan",
+            extra: { sourceKind: "auto", sourcetype: "pan:traffic" },
+          }),
+        ],
+        fingerprint: "fp-drops-auto-pan",
+      },
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).toHaveBeenCalledTimes(1);
+    const panCallSpl = (search.mock.calls[0][0] as { search: string }).search;
+    expect(panCallSpl).toContain('sourcetype="pan:traffic"');
+    expect(panCallSpl).toContain("reset-both");
+  });
+
+  it("never claims none_observed for an empty unqualified vendor-only drops search", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    const res = await investigateDrops(
+      { search },
+      makeRequest(),
+      {
+        profiles: [makeProfile({ extra: { sourceKind: "juniper_srx" } })],
+        fingerprint: "fp-drops-juniper-empty",
+      },
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(res.verdictStatus).toBe("not_covered");
+    expect(res.coverageStatus).toBe("not_covered");
   });
 });

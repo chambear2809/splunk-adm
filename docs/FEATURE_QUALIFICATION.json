@@ -5088,5 +5088,26 @@
       "Host failure, production recovery readiness and Cloud/SHC persistence"
     ],
     "application_archive_sha256": "0a87171ca77fbeedc778844fb326e523f7c427920ea36dcd4fc4cd54cb62bc7e"
+  },
+  "network_ecosystem_expansion_20261128": {
+    "date_local": "2026-11-28",
+    "status": "software_implemented_lab_synthetic_live_unverified",
+    "application_runtime_changed": true,
+    "software": {
+      "protocol_lenses": "20 independent optional IIFE lenses including evpn_overlay. Opt-in OTel sourceKinds cisco_os, gnmi, gnmi_dom, gnmi_bgp, prometheus_frr, k8s_events, coredns, and clock_sync fail closed as not_covered until schema flags flip after live readback. CLOCK_SYNC_SCHEMA_QUALIFIED=false skips | mstats and never reports none_observed or OK. Hub cards sort attention-first and the hub verdict names the lenses that need attention.",
+      "admin_clock_skew": "Static Data Health callout linking to mgmt_plane. Short hygiene copy; no role=status; does not import the mgmt_plane adapter into admin.js.",
+      "obi": "evaluateObiClusterOptIn default false; not imported into atlas.js; refused on Hubble/Cilium clusters."
+    },
+    "qualification": {
+      "synthetic_lab": "Unit tests for fail-closed sourceKinds and evpn_overlay. Playwright protocols.spec.ts 85/85 including hub 1440x900 and 1280x800 light/dark with screenshot before scroll. Targeted Splunk lab passed after fillnull_value=-: test_otel_gnmi, test_fmc_policy, test_path_diagnostics. Earlier targeted lab also passed test_intersight_paths, test_multi_vendor_flows, test_otel_network, test_nat_saturation, test_sflow, test_cloud_transit. gNMI mstats omits job-modifier earliest/latest from WHERE, omits absent BY dimensions such as server.address, matches ip:port authorities on gnmi.target and server.address, uses fillnull_value=- on mstats BY, and accepts OpenConfig metric names up to 255 chars. FMC parser collapses identical Splunk multivalue policy fields. FortiGate session-start and missing return counters stay unknown rather than asymmetric. Full tests/splunk discover 559 tests: 5 fail / 7 error / 27 skip including pre-existing recovery/viewer flakes and task-identity labs (AppDynamics/Catalyst/ThousandEyes/investigation). PseudoCo live readback not recorded in this ledger entry. Packaged dist/splunk_adm-0.10.0.tar.gz SHA256 971dec28a06d495e5ab98af0a0e63c1d31c89e78d71f67794e9526de1e35a347; check_release --dist dist passed.",
+      "live_pseudoco": "unverified",
+      "otel_collectors": "unqualified"
+    },
+    "not_qualified": [
+      "Live PseudoCo protocol-lens Investigate against production indexes",
+      "OTel cisco_os/gnmi/yang_grpc/k8s_events/CoreDNS/FRR/ptp metric schema live readback",
+      "OBI eBPF on any cluster",
+      "Official multi-vendor TA archives still pending_authenticated_download"
+    ]
   }
 }

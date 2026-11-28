@@ -36,6 +36,9 @@ export interface ObserverMapping {
   account_id?: string;
   region?: string;
   vpc_id?: string;
+  subscription_id?: string;
+  gcp_project_id?: string;
+  transit_resource_id?: string;
   organization_id?: string;
   realm?: string;
   apm_mms_id?: string;
@@ -264,7 +267,7 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
       sort: "_key:1",
       fields:
         name === "adm_observer_scope"
-          ? "_key,observer_kind,observer,scope,cluster,mapping_status,account_id,region,vpc_id,organization_id,realm,apm_mms_id,detector_ids,controller_origin,observability_origin,te_account_group_id,te_stream_account_id,te_alert_account_id,te_organization_id,te_families,te_bindings,te_path_sources,thousandeyes_origin"
+          ? "_key,observer_kind,observer,scope,cluster,mapping_status,account_id,region,vpc_id,subscription_id,gcp_project_id,transit_resource_id,organization_id,realm,apm_mms_id,detector_ids,controller_origin,observability_origin,te_account_group_id,te_stream_account_id,te_alert_account_id,te_organization_id,te_families,te_bindings,te_path_sources,thousandeyes_origin"
           : "_key,ip,scope,scope_mapping_verified,entity_kind,entity_id,valid_from,valid_end",
     });
     const value = await this.get(
@@ -460,6 +463,15 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
           : {}),
         ...(typeof r.region === "string" ? { region: r.region } : {}),
         ...(typeof r.vpc_id === "string" ? { vpc_id: r.vpc_id } : {}),
+        ...(typeof r.subscription_id === "string"
+          ? { subscription_id: r.subscription_id }
+          : {}),
+        ...(typeof r.gcp_project_id === "string"
+          ? { gcp_project_id: r.gcp_project_id }
+          : {}),
+        ...(typeof r.transit_resource_id === "string"
+          ? { transit_resource_id: r.transit_resource_id }
+          : {}),
         ...(typeof r.organization_id === "string"
           ? { organization_id: r.organization_id }
           : {}),
@@ -724,6 +736,42 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
         "gcp_vpc_flow",
         "adm_index_gcp",
         "adm_gcp_vpc_flow_schema_qualified",
+      ],
+      [
+        "fmc_policy",
+        "fmc",
+        "adm_index_fmc_policy",
+        "adm_fmc_policy_schema_qualified",
+      ],
+      [
+        "juniper_traffic",
+        "juniper_firewall",
+        "adm_index_juniper",
+        "adm_juniper_traffic_schema_qualified",
+      ],
+      [
+        "checkpoint_traffic",
+        "checkpoint_firewall",
+        "adm_index_checkpoint",
+        "adm_checkpoint_traffic_schema_qualified",
+      ],
+      [
+        "nsx_dfw_traffic",
+        "nsx_dfw",
+        "adm_index_nsx",
+        "adm_nsx_dfw_traffic_schema_qualified",
+      ],
+      [
+        "cloud_transit",
+        "cloud_transit",
+        "adm_index_cloud_transit",
+        "adm_cloud_transit_schema_qualified",
+      ],
+      [
+        "nat_saturation",
+        "nat_gateway",
+        "adm_index_nat_saturation",
+        "adm_nat_saturation_schema_qualified",
       ],
     ] as const;
     const supplemental: SupplementalSourceConfiguration[] = await Promise.all(

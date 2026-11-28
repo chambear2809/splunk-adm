@@ -1,0 +1,3 @@
+{"_time":1800000110,"host":"win-dhcp-01.corp","sourcetype":"DhcpSrvLog","src_ip":"10.30.10.40","src_mac":"00:50:56:bb:10:01","dhcp_type":"ACK","dhcp_message_type":"ACK","syslog_msg":"Renew 10.30.10.40"}
+{"_time":1800000190,"host":"win-dhcp-01.corp","sourcetype":"DhcpSrvLog","src_ip":"10.30.20.77","src_mac":"00:50:56:bb:10:02","dhcp_type":"NACK","dhcp_message_type":"NAK","syslog_msg":"DHCP NAK: scope exhaustion on 10.30.20.0/24"}
+{"_time":1800000270,"host":"win-dhcp-02.corp","sourcetype":"Dhcpv6SrvLog","duid":"000100012a4b8c10005056bb2003","iaaddr":"2001:db8:30::42","lease_end":"2026-11-28T03:00:00Z","dhcp_type":"REPLY","dhcp_message_type":"ACK","syslog_msg":"DHCPv6 IAADDR 2001:db8:30::42 assigned"}

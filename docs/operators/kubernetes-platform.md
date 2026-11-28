@@ -112,6 +112,14 @@ index=cilium_hubble sourcetype="cilium:hubble:flow" | stats count by host
 
 Every node should appear as a `host` in the last search.
 
+## Optional next-gen collectors (UNQUALIFIED, fail-closed)
+
+These stay **disabled / not covered** until live Splunk readback. Do not enable them as substitutes for Hubble, NetFlow, or SC4S.
+
+- **OBI eBPF (`evaluateObiClusterOptIn`):** default `optIn !== true` (disabled). Refuse whenever Hubble or Cilium CNI is active, and on Fargate, GKE Autopilot, Windows, or FIPS runtimes. Never sum OBI with Hubble, NetFlow, or sFlow. Atlas does not import the adapter into `atlas.js`. See [otel-network-collectors](otel-network-collectors.md).
+- **`k8s_events`:** opt-in `state_events` `sourceKind: "k8s_events"` for `NetworkNotReady` / CNI IPAM. Schema flag false; Investigate reports **Not covered** without invented searches.
+- **Prometheus FRR / BIRD / MetalLB / CoreDNS:** opt-in `routing` `prometheus_frr` and `dns_ops` `coredns`. Schema flags false until live scrape readback. Copy-pasteable scrape jobs live in [otel-network-collectors](otel-network-collectors.md).
+
 ## Automation skills
 
 Skills from [splunk-cisco-skills](https://github.com/chambear2809/splunk-cisco-skills) render a plan for review, apply only the requested change, and validate it. Run them from Claude Code, Codex or Cursor, or run their scripts directly. Use the vendored commit rather than assuming upstream `main` matches it. Check the exact skill/package release status and guardrails in [SPLUNK_ENTERPRISE_10_6_COMPATIBILITY.md](https://github.com/chambear2809/splunk-cisco-skills/blob/1c93cd87b5a97fe54a2b3284b1d2c43034413edd/SPLUNK_ENTERPRISE_10_6_COMPATIBILITY.md) and follow any documented guardrails before applying.

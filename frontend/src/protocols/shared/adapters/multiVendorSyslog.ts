@@ -196,8 +196,9 @@ export function buildCiscoAsaFtdSyslogSearch(options: {
       ? `sourcetype="${sts[0]}"`
       : `(${sts.map((s) => `sourcetype="${s}"`).join(" OR ")})`;
   const idList = ASA_OPERATIONAL_IDS.map((id) => `"${id}"`).join(", ");
+  const idKeywords = ASA_OPERATIONAL_IDS.map((id) => `"${id}"`).join(" OR ");
   return (
-    `search index=${idx} ${stClause}${hostClauseFor(options.device)} ` +
+    `search index=${idx} ${stClause}${hostClauseFor(options.device)} (${idKeywords}) ` +
     `| rex "%(?:ASA|FTD)-(?<sc4s_sev>[0-7])-(?<asa_id>\\d{6}):\\s*(?<sc4s_msg>.+)" ` +
     `| where isnotnull(asa_id) AND asa_id IN (${idList}) AND NOT match(sc4s_msg, "(?i)Username\\s*=") ` +
     `| eval category="ASA_OP", severity_id=coalesce(severity_id, sc4s_sev), mnemonics=asa_id, syslog_msg=coalesce(syslog_msg, sc4s_msg) ` +
@@ -234,11 +235,14 @@ export function buildPanSystemSearch(options: {
 }): string {
   const idx = literal(options.index, 80);
   const subtypes = PAN_OPERATIONAL_SUBTYPES.map((s) => `"${s}"`).join(", ");
+  const subtypeBase = PAN_OPERATIONAL_SUBTYPES.map(
+    (s) => `subtype="${s}"`,
+  ).join(" OR ");
   return (
-    `search index=${idx} sourcetype="pan:system"${hostClauseFor(options.device)} ` +
+    `search index=${idx} sourcetype="pan:system"${hostClauseFor(options.device)} (${subtypeBase}) ` +
     `| where lower(subtype) IN (${subtypes}) ` +
     `| eval category=upper(subtype), mnemonics=coalesce(eventid, mnemonics), syslog_msg=coalesce(opaque, description, syslog_msg) ` +
-    `| where isnotnull(mnemonics) ` +
+    `| where isnotnull(mnemonics) AND NOT match(coalesce(syslog_msg, ""), "(?i)(?:username\\s*[:=]|globalprotect\\s+gateway|auth(?:entication)?\\s+(?:succeeded|failed)\\s+for)") ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id mnemonics syslog_msg interface neighbor_ip vrf`
   );
@@ -454,7 +458,12 @@ export function normalizeMultiVendorSyslogRow(
     if (!JUNIPER_DAEMON_SET.has(category.toLowerCase())) return undefined;
     sourceKind = "sc4s_juniper_junos";
   } else if (sourcetype === "pan:system") {
-    if (!PAN_SUBTYPE_SET.has(category.toLowerCase())) return undefined;
+    if (
+      !PAN_SUBTYPE_SET.has(category.toLowerCase()) ||
+      /(?:user(?:name)?\s*[:=]|login\s+from)/i.test(summary)
+    ) {
+      return undefined;
+    }
     sourceKind = "sc4s_pan_system";
   } else if (sourcetype === "fortigate_event" || sourcetype === "fgt_event") {
     const fgtCode = code || (/^\d+$/.test(mnemonic) ? mnemonic : "");

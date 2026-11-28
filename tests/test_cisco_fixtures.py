@@ -219,6 +219,7 @@ class CiscoCombinedFixtureTests(unittest.TestCase):
                 "catalyst_sdwan_ipfix",
                 "meraki_ms390_ipfix",
                 "standard_netflow",
+                "vmware_nsx_ipfix",
             },
         )
         standard = [

@@ -106,7 +106,8 @@ Open **Explore** (Applications), select an application or use **Find**, then ope
 - Inspect conversations and **Seen by** observers against raw source records. A candidate fabric path requires corresponding topology; it is not proof of an ordered packet route.
 - Check **Devices** against collected, time- and scope-qualified inventory; do not assume every traffic observer has a resolved inventory record.
 - For qualified V2, verify Catalyst attachment is not backdated before receipt, and Meraki AP/SSID attribution requires compatible association and flow evidence. Selecting a demo never proves the live path works.
-- Confirm a live search failure stays visible and does not substitute synthetic rows. Use **Admin → Data health** alongside the [partial-deployment limitations](deployment-options.md#check-a-partial-deployment).
+- Confirm a live search failure stays visible and does not substitute synthetic rows. Use **Admin → Data health** alongside the [partial-deployment limitations](deployment-options.md#check-a-partial-deployment). Clock-sync hygiene on Data health links to **Management-plane hygiene** and is not a host-outage signal.
+- Protocol workbenches need `adm_protocol_profiles` rows per lens and scope. Leave `adm_index_otel_metrics` on `index=unconfigured_optional` until OTel metric HEC (`datatype = metric`) is verified. Opt-in `cisco_os` / `gnmi` / `k8s_events` / `coredns` sourceKinds report **Not covered** until live readback.
 
 Send the app team the header warnings and one exported **Required flows (CSV)** from this view.
 

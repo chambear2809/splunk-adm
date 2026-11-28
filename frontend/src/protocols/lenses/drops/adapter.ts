@@ -1,4 +1,4 @@
-import { literal } from "../../../data/evidence";
+import { literal, normalizeIp } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import type {
   BaseProtocolProfile,
@@ -15,7 +15,10 @@ import type {
   ProtocolTimelineEvent,
 } from "../../shared/contract";
 import { buildAllowedFieldsClause } from "../../shared/fields";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  ipv4MappedVariants,
+} from "../../shared/filterSpl";
 import { formatBytes, formatCount } from "../../shared/format";
 import {
   ProtocolConfigurationChangedError,
@@ -23,8 +26,10 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
+  ALLOWED_DROPS_SOURCE_KINDS,
   DEFAULT_DROPS_THRESHOLDS,
   validateDropsExtra,
   type DropsExtraConfig,
@@ -33,6 +38,7 @@ import {
 } from "./validate";
 
 export {
+  ALLOWED_DROPS_SOURCE_KINDS,
   DEFAULT_DROPS_THRESHOLDS,
   validateDropsExtra,
   type DropsExtraConfig,
@@ -40,7 +46,19 @@ export {
   type ResolvedDropsThresholds,
 };
 
-export type DropsEnforcerKind = "ftd" | "hubble" | "nd" | "aci" | "firewall";
+export type DropsEnforcerKind =
+  | "ftd"
+  | "hubble"
+  | "nd"
+  | "aci"
+  | "firewall"
+  | "juniper_srx"
+  | "checkpoint"
+  | "nsx_dfw"
+  | "panos"
+  | "fortigate"
+  | "cloudflare_waf"
+  | "mcd";
 
 export const ENFORCER_LABELS: Record<DropsEnforcerKind, string> = {
   ftd: "FTD",
@@ -48,20 +66,25 @@ export const ENFORCER_LABELS: Record<DropsEnforcerKind, string> = {
   nd: "Nexus Dashboard",
   aci: "ACI",
   firewall: "Firewall",
+  juniper_srx: "Juniper SRX",
+  checkpoint: "Check Point",
+  nsx_dfw: "VMware NSX DFW",
+  panos: "PAN-OS",
+  fortigate: "FortiGate",
+  cloudflare_waf: "Cloudflare",
+  mcd: "Cisco Multicloud Defense",
 };
+
+const SOURCE_KIND_SET = new Set<string>(ALLOWED_DROPS_SOURCE_KINDS);
 
 export function resolveDropsThresholds(
   profile?: BaseProtocolProfile,
 ): ResolvedDropsThresholds {
   const extra = profile?.extra as DropsExtraConfig | undefined;
   const sourceKind: DropsSourceKind =
-    extra?.sourceKind === "ftd" ||
-    extra?.sourceKind === "hubble" ||
-    extra?.sourceKind === "nd" ||
-    extra?.sourceKind === "aci" ||
-    extra?.sourceKind === "firewall" ||
-    extra?.sourceKind === "auto"
-      ? extra.sourceKind
+    typeof extra?.sourceKind === "string" &&
+    SOURCE_KIND_SET.has(extra.sourceKind)
+      ? (extra.sourceKind as DropsSourceKind)
       : DEFAULT_DROPS_THRESHOLDS.sourceKind;
   const dropWarnCount =
     typeof extra?.dropWarnCount === "number" &&
@@ -180,6 +203,199 @@ export const FIREWALL_DROPS_PROJECTED_FIELDS = [
   "bytes",
   "device",
   "exporter_ip",
+] as const;
+
+export const JUNIPER_SRX_SOURCETYPES = [
+  "juniper:junos:firewall",
+  "juniper:junos:firewall:structured",
+  "netscreen:firewall",
+] as const;
+
+export const CHECKPOINT_SOURCETYPES = [
+  "cp_log",
+  "cp_log:syslog",
+  "checkpoint:firewall",
+  "checkpoint:syslog",
+] as const;
+
+export const NSX_DFW_SOURCETYPES = [
+  "vmware:nsx:dfw",
+  "vmware:nsx:firewall",
+  "vmware:nsx:syslog",
+  "nsx:dfw",
+] as const;
+
+export const PANOS_SOURCETYPES = ["pan:traffic"] as const;
+
+export const FORTIGATE_SOURCETYPES = [
+  "fortigate_traffic",
+  "fgt_traffic",
+] as const;
+
+export const CLOUDFLARE_WAF_SOURCETYPES = [
+  "cloudflare:waf",
+  "cloudflare:firewall",
+  "cloudflare:json",
+  "cloudflare:http",
+] as const;
+
+export const MCD_SOURCETYPES = [
+  "cisco:multicloud:defense:*",
+  "cisco:multicloud:defense",
+] as const;
+
+export const JUNIPER_SRX_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "protocol",
+  "action",
+  "reason",
+  "drop_reason",
+  "policy_name",
+  "rule_name",
+  "src_zone",
+  "dest_zone",
+  "packets",
+  "bytes",
+  "device",
+] as const;
+
+export const CHECKPOINT_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "protocol",
+  "action",
+  "reason",
+  "drop_reason",
+  "rule_name",
+  "policy_name",
+  "layer_name",
+  "layer_uuid",
+  "src_zone",
+  "dest_zone",
+  "packets",
+  "bytes",
+  "device",
+] as const;
+
+export const NSX_DFW_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "protocol",
+  "action",
+  "verdict",
+  "reason",
+  "drop_reason",
+  "dfw_rule_id",
+  "rule_name",
+  "policy_name",
+  "zone",
+  "vni",
+  "packets",
+  "bytes",
+  "device",
+] as const;
+
+export const PANOS_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "action",
+  "subtype",
+  "reason",
+  "rule_name",
+  "src_zone",
+  "dest_zone",
+  "vsys",
+  "packets",
+  "bytes",
+  "device",
+] as const;
+
+export const FORTIGATE_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "action",
+  "subtype",
+  "logid",
+  "logdesc",
+  "policy_name",
+  "rule_name",
+  "reason",
+  "src_zone",
+  "dest_zone",
+  "vd",
+  "packets",
+  "bytes",
+  "device",
+] as const;
+
+export const CLOUDFLARE_WAF_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "action",
+  "rule_name",
+  "reason",
+  "zone",
+  "bytes",
+  "device",
+] as const;
+
+export const MCD_DROPS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_port",
+  "dest_port",
+  "transport",
+  "protocol",
+  "action",
+  "verdict",
+  "rule_name",
+  "reason",
+  "drop_reason",
+  "src_zone",
+  "packets",
+  "bytes",
+  "device",
+  "vendor",
 ] as const;
 
 /**
@@ -338,6 +554,7 @@ export function buildDropsNdSearch(options: {
       srcFields: ["srcIp"],
       dstFields: ["dstIp"],
       portFields: ["dstPort", "srcPort"],
+      endpointVariants: ipv4MappedVariants,
     }),
   );
   if (options.filter?.device) {
@@ -360,6 +577,7 @@ export function buildDropsNdSearch(options: {
     `| spath path=protocolName output=nd_proto ` +
     `| spath path=fabricName output=nd_fabric ` +
     `| spath path=nd_host output=nd_host_ext ` +
+    `| spath path=stats{} output=nd_stats ` +
     `| spath path=stats{}.dropPktCount output=nd_drop_pkt ` +
     `| spath path=stats{}.dropReasons{} output=nd_drop_reasons ` +
     `| spath path=stats{}.nodeNames{} output=nd_nodes ` +
@@ -370,9 +588,10 @@ export function buildDropsNdSearch(options: {
     `protocolName=coalesce(protocolName, nd_proto), ` +
     `fabricName=coalesce(fabricName, nd_fabric), ` +
     `nd_host=coalesce(nd_host, nd_host_ext), ` +
-    `dropPktCount=coalesce(dropPktCount, mvindex(nd_drop_pkt, 0), 'stats{}.dropPktCount'), ` +
+    `dropPktCount=coalesce(dropPktCount, nd_drop_pkt, 'stats{}.dropPktCount'), ` +
     `dropReasons=coalesce(dropReasons, nd_drop_reasons, 'stats{}.dropReasons{}'), ` +
-    `node=coalesce(node, mvindex(nd_nodes, 0), 'stats{}.nodeNames{}') ` +
+    `nd_drop_nodes=mvdedup(mvmap(nd_stats, if(tonumber(spath(nd_stats, "dropPktCount"))>0 OR isnotnull(mvfind(spath(nd_stats, "dropReasons{}"), "(?i)^(?!0$|none$|null$|n/a$).+")), mvindex(spath(nd_stats, "nodeNames{}"), 0), null()))), ` +
+    `node=coalesce(node, nd_drop_nodes, nd_nodes, 'stats{}.nodeNames{}') ` +
     tableClause
   );
 }
@@ -410,8 +629,13 @@ export function buildDropsAciSearch(options: {
     "drops",
     ACI_DROPS_PROJECTED_FIELDS,
   );
+  const dedupClause =
+    options.sourcetype === "cisco:dc:aci:class"
+      ? `| dedup keepempty=true dn `
+      : "";
   return (
     `search ${predicates.join(" ")} ` +
+    dedupClause +
     `| head ${headLimit} ` +
     `| eval src_ip=coalesce(src_ip, srcIp), ` +
     `dest_ip=coalesce(dest_ip, dstIp), ` +
@@ -428,6 +652,413 @@ export function buildDropsAciSearch(options: {
   );
 }
 
+const DEDICATED_EXCLUDED_SOURCETYPES: readonly string[] = [
+  "cisco:sfw:estreamer",
+  "cilium:hubble:flow",
+  "cisco:dc:nd:flows",
+  "cisco:dc:aci:class",
+  "cisco:dc:aci:syslog",
+  ...JUNIPER_SRX_SOURCETYPES,
+  ...CHECKPOINT_SOURCETYPES,
+  ...NSX_DFW_SOURCETYPES,
+  ...PANOS_SOURCETYPES,
+  ...FORTIGATE_SOURCETYPES,
+  ...CLOUDFLARE_WAF_SOURCETYPES,
+  ...MCD_SOURCETYPES,
+];
+
+function sourcetypeOrClause(
+  defaultSourcetypes: readonly string[],
+  overrideSourcetype?: string,
+): string {
+  if (overrideSourcetype) {
+    return `sourcetype="${literal(overrideSourcetype, 80)}"`;
+  }
+  const parts = defaultSourcetypes.map((st) => `sourcetype="${st}"`);
+  return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+}
+
+export function buildDropsJuniperSrxSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(
+    JUNIPER_SRX_SOURCETYPES,
+    options.sourcetype,
+  );
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `(action IN ("deny", "denied", "drop", "dropped", "reject", "rejected", "block", "blocked") OR "RT_FLOW_SESSION_DENY")`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "src", "source-address"],
+      dstFields: ["dest_ip", "dest", "dst", "destination-address"],
+      portFields: ["dest_port", "src_port", "destination-port", "source-port"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(device="${dev}" OR dvc="${dev}" OR host="${dev}")`);
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    JUNIPER_SRX_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, src, 'source-address'), ` +
+    `dest_ip=coalesce(dest_ip, dest, dst, 'destination-address'), ` +
+    `src_port=coalesce(src_port, 'source-port'), ` +
+    `dest_port=coalesce(dest_port, 'destination-port'), ` +
+    `transport=coalesce(transport, protocol, 'protocol-id'), ` +
+    `policy_name=coalesce(policy_name, 'policy-name'), ` +
+    `rule_name=coalesce(rule_name, rule), ` +
+    `src_zone=coalesce(src_zone, source_zone_name, 'source-zone-name'), ` +
+    `dest_zone=coalesce(dest_zone, destination_zone_name, 'destination-zone-name'), ` +
+    `reason=coalesce(reason, drop_reason), ` +
+    `action=coalesce(action, if(match(coalesce(reason, ""), "(?i)RT_FLOW_SESSION_DENY|deny|drop|reject"), "deny", null())), ` +
+    `device=coalesce(device, dvc, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsCheckpointSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(
+    CHECKPOINT_SOURCETYPES,
+    options.sourcetype,
+  );
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `action IN ("drop", "dropped", "reject", "rejected", "block", "blocked", "deny", "denied")`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "src"],
+      dstFields: ["dest_ip", "dst", "dest"],
+      portFields: ["dest_port", "src_port", "service", "s_port"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR origin="${dev}" OR orig="${dev}" OR dvc="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    CHECKPOINT_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, src), ` +
+    `dest_ip=coalesce(dest_ip, dst, dest), ` +
+    `src_port=coalesce(src_port, s_port), ` +
+    `dest_port=coalesce(dest_port, service), ` +
+    `transport=coalesce(transport, proto, protocol), ` +
+    `rule_name=coalesce(rule_name, rule, rule_uid), ` +
+    `policy_name=coalesce(policy_name, policy), ` +
+    `src_zone=coalesce(src_zone, inzone), ` +
+    `dest_zone=coalesce(dest_zone, outzone), ` +
+    `reason=coalesce(reason, drop_reason, logdesc), ` +
+    `device=coalesce(device, origin, orig, dvc, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsNsxDfwSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(NSX_DFW_SOURCETYPES, options.sourcetype);
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `(action IN ("deny", "denied", "drop", "dropped", "reject", "rejected") OR verdict IN ("DENY", "DROP", "REJECT"))`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "src"],
+      dstFields: ["dest_ip", "dest", "dst"],
+      portFields: ["dest_port", "src_port", "destport", "dstport", "srcport"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR dvc="${dev}" OR transport_node="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    NSX_DFW_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, src), ` +
+    `dest_ip=coalesce(dest_ip, dest, dst), ` +
+    `src_port=coalesce(src_port, srcport), ` +
+    `dest_port=coalesce(dest_port, destport, dstport), ` +
+    `transport=coalesce(transport, protocol, proto), ` +
+    `action=coalesce(action, verdict), ` +
+    `dfw_rule_id=coalesce(dfw_rule_id, rule_id, ruleid), ` +
+    `rule_name=coalesce(rule_name, rule), ` +
+    `policy_name=coalesce(policy_name, section_name, policy), ` +
+    `zone=coalesce(zone, logical_switch), ` +
+    `device=coalesce(device, dvc, transport_node, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsPanosSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(PANOS_SOURCETYPES, options.sourcetype);
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `(vendor_action IN ("deny", "drop", "reset-both", "reset-client", "reset-server") OR action IN ("deny", "drop", "reset-both", "reset-client", "reset-server"))`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "src"],
+      dstFields: ["dest_ip", "dest"],
+      portFields: ["dest_port", "src_port", "destport", "srcport"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR dvc_name="${dev}" OR dvc="${dev}" OR serial_number="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    PANOS_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, src), ` +
+    `dest_ip=coalesce(dest_ip, dest), ` +
+    `src_port=coalesce(src_port, srcport), ` +
+    `dest_port=coalesce(dest_port, destport), ` +
+    `transport=coalesce(transport, protocol), ` +
+    `action=coalesce(vendor_action, action), ` +
+    `subtype=coalesce(subtype, log_subtype), ` +
+    `rule_name=coalesce(rule_name, rule), ` +
+    `reason=coalesce(reason, session_end_reason), ` +
+    `src_zone=coalesce(src_zone, from), ` +
+    `dest_zone=coalesce(dest_zone, to), ` +
+    `vsys=coalesce(vsys, virtual_system), ` +
+    `packets=coalesce(packets, if(isnotnull(packets_in) OR isnotnull(packets_out), coalesce(packets_in, 0)+coalesce(packets_out, 0), null())), ` +
+    `bytes=coalesce(bytes, if(isnotnull(bytes_in) OR isnotnull(bytes_out), coalesce(bytes_in, 0)+coalesce(bytes_out, 0), null())), ` +
+    `device=coalesce(device, dvc_name, dvc, serial_number, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsFortigateSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(
+    FORTIGATE_SOURCETYPES,
+    options.sourcetype,
+  );
+  const predicates: string[] = [`index=${index}`, stClause, `action="deny"`];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "srcip", "src"],
+      dstFields: ["dest_ip", "dstip", "dest"],
+      portFields: ["dest_port", "src_port", "dstport", "srcport"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR devname="${dev}" OR devid="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    FORTIGATE_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, srcip, src), ` +
+    `dest_ip=coalesce(dest_ip, dstip, dest), ` +
+    `src_port=coalesce(src_port, srcport), ` +
+    `dest_port=coalesce(dest_port, dstport), ` +
+    `transport=coalesce(transport, proto, protocol), ` +
+    `policy_name=coalesce(policy_name, policyname, policyid), ` +
+    `rule_name=coalesce(rule_name, policyid), ` +
+    `vd=coalesce(vd, vdom), ` +
+    `src_zone=coalesce(src_zone, srcintf), ` +
+    `dest_zone=coalesce(dest_zone, dstintf), ` +
+    `packets=coalesce(packets, if(isnotnull(sentpkt) OR isnotnull(rcvdpkt), coalesce(sentpkt, 0)+coalesce(rcvdpkt, 0), null())), ` +
+    `bytes=coalesce(bytes, if(isnotnull(sentbyte) OR isnotnull(rcvdbyte), coalesce(sentbyte, 0)+coalesce(rcvdbyte, 0), null())), ` +
+    `device=coalesce(device, devname, devid, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsCloudflareWafSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(
+    CLOUDFLARE_WAF_SOURCETYPES,
+    options.sourcetype,
+  );
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `(WAFAction IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied") OR waf_action IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied") OR action IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied"))`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "ClientIP"],
+      dstFields: ["dest_ip", "OriginIP", "EdgeServerIP", "ZoneName", "vip"],
+      portFields: [
+        "dest_port",
+        "src_port",
+        "OriginPort",
+        "EdgeEndPort",
+        "ClientSrcPort",
+      ],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR cdn_colo="${dev}" OR EdgeColoCode="${dev}" OR ZoneName="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    CLOUDFLARE_WAF_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval src_ip=coalesce(src_ip, ClientIP), ` +
+    `dest_ip=coalesce(dest_ip, OriginIP, EdgeServerIP, ZoneName, vip), ` +
+    `src_port=coalesce(src_port, ClientSrcPort), ` +
+    `dest_port=coalesce(dest_port, OriginPort, EdgeEndPort), ` +
+    `action=coalesce(waf_action, WAFAction, action), ` +
+    `rule_name=coalesce(rule_name, waf_rule, WAFRuleID, rule_id), ` +
+    `reason=coalesce(reason, WAFProfile, FirewallMatchesSources, drop_reason), ` +
+    `zone=coalesce(zone, ZoneName, cdn_colo, EdgeColoCode), ` +
+    `bytes=coalesce(bytes, ClientRequestBytes, bytes_in), ` +
+    `device=coalesce(device, cdn_colo, EdgeColoCode, host) ` +
+    tableClause
+  );
+}
+
+export function buildDropsMcdSearch(options: {
+  index: string;
+  sourcetype?: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const stClause = sourcetypeOrClause(MCD_SOURCETYPES, options.sourcetype);
+  const predicates: string[] = [
+    `index=${index}`,
+    stClause,
+    `(vendor_action IN ("DENY", "DROP", "BLOCK") OR action IN ("DENY", "blocked", "block", "drop", "DROP", "BLOCK") OR mcd_action IN ("DENY", "DROP", "BLOCK"))`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "connection.srcIp", "endToEndConnection.srcIp"],
+      dstFields: [
+        "dest_ip",
+        "egressDestIp",
+        "connection.destIp",
+        "endToEndConnection.destIp",
+      ],
+      portFields: [
+        "dest_port",
+        "src_port",
+        "egressDestPort",
+        "ingressSrcPort",
+        "connection.dstPort",
+        "connection.srcPort",
+      ],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(device="${dev}" OR dvc="${dev}" OR gatewayName="${dev}" OR host="${dev}")`,
+    );
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "drops",
+    MCD_DROPS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval verdict=coalesce(mcd_action, vendor_action, action), ` +
+    `action=coalesce(mcd_action, vendor_action, action), ` +
+    `rule_name=coalesce(mcd_rule, rule_name, signature, signature_id, 'rule.id'), ` +
+    `reason=coalesce(reason, drop_reason, category, statusText), ` +
+    `src_zone=coalesce(src_zone, availabilityZone), ` +
+    `src_ip=coalesce(src_ip, 'connection.srcIp', 'endToEndConnection.srcIp'), ` +
+    `dest_ip=coalesce(dest_ip, egressDestIp, 'connection.destIp', 'endToEndConnection.destIp'), ` +
+    `src_port=coalesce(src_port, ingressSrcPort, 'connection.srcPort'), ` +
+    `dest_port=coalesce(dest_port, egressDestPort, 'connection.dstPort'), ` +
+    `transport=coalesce(transport, protocol, 'connection.protocol'), ` +
+    `device=coalesce(device, dvc, gatewayName, host), ` +
+    `vendor="Cisco Multicloud Defense" ` +
+    tableClause
+  );
+}
+
 export function buildDropsFirewallSearch(options: {
   index: string;
   sourcetype?: string;
@@ -438,7 +1069,7 @@ export function buildDropsFirewallSearch(options: {
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
   const stClause = options.sourcetype
     ? `sourcetype="${literal(options.sourcetype, 80)}"`
-    : `(sourcetype!="cisco:sfw:estreamer" sourcetype!="cilium:hubble:flow" sourcetype!="cisco:dc:nd:flows" sourcetype!="cisco:dc:aci:class" sourcetype!="cisco:dc:aci:syslog")`;
+    : `(${DEDICATED_EXCLUDED_SOURCETYPES.map((st) => `sourcetype!="${st}"`).join(" ")})`;
   const predicates: string[] = [
     `index=${index}`,
     stClause,
@@ -500,9 +1131,35 @@ export function buildDropsRawEventsUrl(options: {
   } else if (options.enforcerKind === "hubble") {
     q = `search index=${index} sourcetype="cilium:hubble:flow" (flow.verdict="DROPPED" OR verdict="DROPPED") (src_ip="${src}" OR flow.IP.source="${src}") (dest_ip="${dst}" OR flow.IP.destination="${dst}")`;
   } else if (options.enforcerKind === "nd") {
-    q = `search index=${index} sourcetype="cisco:dc:nd:flows" (stats{}.dropPktCount>0 OR stats{}.dropReasons{}=* OR dropPktCount>0) srcIp="${src}" dstIp="${dst}"`;
+    const endpoints = buildFlowEndpointPredicates({
+      filter: { src, dst },
+      srcFields: ["srcIp"],
+      dstFields: ["dstIp"],
+      endpointVariants: ipv4MappedVariants,
+    }).join(" ");
+    q = `search index=${index} sourcetype="cisco:dc:nd:flows" (stats{}.dropPktCount>0 OR stats{}.dropReasons{}=* OR dropPktCount>0) ${endpoints}`;
   } else if (options.enforcerKind === "aci") {
     q = `search index=${index} (sourcetype="cisco:dc:aci:class" OR sourcetype="cisco:dc:aci:syslog") (src_ip="${src}" OR srcIp="${src}") (dest_ip="${dst}" OR dstIp="${dst}")`;
+  } else if (options.enforcerKind === "juniper_srx") {
+    const stFilter = sourcetypeOrClause(JUNIPER_SRX_SOURCETYPES);
+    q = `search index=${index} ${stFilter} (action IN ("deny", "denied", "drop", "dropped", "reject", "rejected", "block", "blocked") OR "RT_FLOW_SESSION_DENY") (src_ip="${src}" OR src="${src}" OR source-address="${src}") (dest_ip="${dst}" OR dest="${dst}" OR dst="${dst}" OR destination-address="${dst}")`;
+  } else if (options.enforcerKind === "checkpoint") {
+    const stFilter = sourcetypeOrClause(CHECKPOINT_SOURCETYPES);
+    q = `search index=${index} ${stFilter} action IN ("drop", "dropped", "reject", "rejected", "block", "blocked", "deny", "denied") (src_ip="${src}" OR src="${src}") (dest_ip="${dst}" OR dst="${dst}" OR dest="${dst}")`;
+  } else if (options.enforcerKind === "nsx_dfw") {
+    const stFilter = sourcetypeOrClause(NSX_DFW_SOURCETYPES);
+    q = `search index=${index} ${stFilter} (action IN ("deny", "denied", "drop", "dropped", "reject", "rejected") OR verdict IN ("DENY", "DROP", "REJECT")) (src_ip="${src}" OR src="${src}") (dest_ip="${dst}" OR dest="${dst}" OR dst="${dst}")`;
+  } else if (options.enforcerKind === "panos") {
+    q = `search index=${index} sourcetype="pan:traffic" (vendor_action IN ("deny", "drop", "reset-both", "reset-client", "reset-server") OR action IN ("deny", "drop", "reset-both", "reset-client", "reset-server")) (src_ip="${src}" OR src="${src}") (dest_ip="${dst}" OR dest="${dst}")`;
+  } else if (options.enforcerKind === "fortigate") {
+    const stFilter = sourcetypeOrClause(FORTIGATE_SOURCETYPES);
+    q = `search index=${index} ${stFilter} action="deny" (src_ip="${src}" OR srcip="${src}" OR src="${src}") (dest_ip="${dst}" OR dstip="${dst}" OR dest="${dst}")`;
+  } else if (options.enforcerKind === "cloudflare_waf") {
+    const stFilter = sourcetypeOrClause(CLOUDFLARE_WAF_SOURCETYPES);
+    q = `search index=${index} ${stFilter} (WAFAction IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied") OR waf_action IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied") OR action IN ("block", "blocked", "drop", "dropped", "challenge", "managed_challenge", "jschallenge", "interactive_challenge", "deny", "denied")) (src_ip="${src}" OR ClientIP="${src}") (dest_ip="${dst}" OR OriginIP="${dst}" OR EdgeServerIP="${dst}" OR ZoneName="${dst}" OR vip="${dst}")`;
+  } else if (options.enforcerKind === "mcd") {
+    const stFilter = sourcetypeOrClause(MCD_SOURCETYPES);
+    q = `search index=${index} ${stFilter} (vendor_action IN ("DENY", "DROP", "BLOCK") OR action IN ("DENY", "blocked", "block", "drop", "DROP", "BLOCK") OR mcd_action IN ("DENY", "DROP", "BLOCK")) (src_ip="${src}" OR connection.srcIp="${src}" OR endToEndConnection.srcIp="${src}") (dest_ip="${dst}" OR egressDestIp="${dst}" OR connection.destIp="${dst}" OR endToEndConnection.destIp="${dst}")`;
   } else {
     const sts = options.sourcetypes.filter(Boolean);
     const stFilter = sts.length
@@ -616,6 +1273,33 @@ function asFiniteNumber(value: unknown): number | undefined {
   return undefined;
 }
 
+/** Nexus Dashboard may emit IPv4 endpoints in IPv4-mapped IPv6 form. */
+function canonicalIp(value: string): string {
+  if (!value) return value;
+  try {
+    return normalizeIp(value);
+  } catch {
+    return value;
+  }
+}
+
+function asNumberSum(value: unknown): number | undefined {
+  if (Array.isArray(value)) {
+    let total = 0;
+    let found = false;
+    for (const item of value) {
+      const n = asFiniteNumber(item);
+      if (n !== undefined) {
+        total += Math.max(0, n);
+        found = true;
+      }
+    }
+    return found ? total : undefined;
+  }
+  const n = asFiniteNumber(value);
+  return n !== undefined ? Math.max(0, n) : undefined;
+}
+
 function asPort(value: unknown): number | undefined {
   const num = asFiniteNumber(value);
   if (num !== undefined && Number.isInteger(num) && num > 0 && num <= 65535) {
@@ -689,6 +1373,34 @@ function isFtdDenyAction(action: string): boolean {
 const GENERIC_DENY_RE =
   /^(?:block(?:ed)?|deny|denied|drop(?:ped)?|reject(?:ed)?|reset(?:-client|-server|-both)?|client-rst|server-rst)$/i;
 
+const JUNIPER_DENY_RE =
+  /^(?:deny|denied|drop|dropped|reject|rejected|block|blocked)$/i;
+
+const CHECKPOINT_DENY_RE =
+  /^(?:drop(?:ped)?|reject(?:ed)?|block(?:ed)?|deny|denied)$/i;
+
+const NSX_DFW_DENY_RE = /^(?:deny|denied|drop|dropped|reject|rejected)$/i;
+
+const PANOS_DENY_ACTIONS = new Set([
+  "deny",
+  "drop",
+  "reset-both",
+  "reset-client",
+  "reset-server",
+]);
+
+const FORTIGATE_DENY_ACTIONS = new Set(["deny"]);
+
+const CLOUDFLARE_WAF_DENY_RE =
+  /^(?:block(?:ed)?|drop(?:ped)?|challenge|managed_challenge|jschallenge|interactive_challenge|deny|denied)$/i;
+
+const MCD_DENY_RE = /^(?:deny|denied|block(?:ed)?|drop(?:ped)?)$/i;
+
+const JUNIPER_SRX_ST_SET = new Set<string>(JUNIPER_SRX_SOURCETYPES);
+const CHECKPOINT_ST_SET = new Set<string>(CHECKPOINT_SOURCETYPES);
+const NSX_DFW_ST_SET = new Set<string>(NSX_DFW_SOURCETYPES);
+const FORTIGATE_ST_SET = new Set<string>(FORTIGATE_SOURCETYPES);
+
 function detectSourceKind(
   row: ProtocolRow,
   hint?: DropsEnforcerKind,
@@ -699,6 +1411,13 @@ function detectSourceKind(
   if (st === "cisco:dc:nd:flows") return "nd";
   if (st.startsWith("cisco:dc:aci")) return "aci";
   if (hint) return hint;
+  if (JUNIPER_SRX_ST_SET.has(st)) return "juniper_srx";
+  if (CHECKPOINT_ST_SET.has(st)) return "checkpoint";
+  if (NSX_DFW_ST_SET.has(st)) return "nsx_dfw";
+  if (st === "pan:traffic") return "panos";
+  if (FORTIGATE_ST_SET.has(st)) return "fortigate";
+  if (st.startsWith("cloudflare:")) return "cloudflare_waf";
+  if (st.startsWith("cisco:multicloud:defense")) return "mcd";
   if (row.AC_RuleAction !== undefined || row.InitiatorIP !== undefined) {
     return "ftd";
   }
@@ -722,13 +1441,22 @@ function detectSourceKind(
   ) {
     return "aci";
   }
+  if (row.dfw_rule_id !== undefined) return "nsx_dfw";
+  if (row.layer_name !== undefined || row.layer_uuid !== undefined) {
+    return "checkpoint";
+  }
+  if (row.vsys !== undefined) return "panos";
+  if (row.vd !== undefined || row.logid !== undefined) return "fortigate";
+  if (row.mcd_action !== undefined || row.mcd_rule !== undefined) return "mcd";
+  if (row.waf_action !== undefined || row.WAFAction !== undefined) {
+    return "cloudflare_waf";
+  }
   return "firewall";
 }
 
 /**
- * Normalizes one drop/deny row from any of the 5 supported source families
- * (FTD eStreamer, Cilium Hubble, Nexus Dashboard, ACI ACL drops, Generic Firewall/Cloud flow logs)
- * preserving native vendor reasons without conflating policy semantics.
+ * Normalizes one drop/deny row from any of the supported source families
+ * preserving native vendor reasons and action vocabularies without conflation.
  */
 export function normalizeDropsRow(
   row: ProtocolRow,
@@ -935,11 +1663,11 @@ export function normalizeDropsRow(
   }
 
   if (kind === "nd") {
-    const srcIp = asString(row.srcIp ?? row.src_ip);
-    const destIp = asString(row.dstIp ?? row.dest_ip);
+    const srcIp = canonicalIp(asString(row.srcIp ?? row.src_ip));
+    const destIp = canonicalIp(asString(row.dstIp ?? row.dest_ip));
     if (!srcIp || !destIp) return undefined;
 
-    let dropPktCount = asFiniteNumber(row.dropPktCount) ?? 0;
+    let dropPktCount = asNumberSum(row.dropPktCount) ?? 0;
     const reasonSet = new Set<string>();
     for (const r of asStringArray(row.dropReasons)) {
       if (r && r !== "0" && r.toLowerCase() !== "none" && r !== "N/A") {
@@ -947,7 +1675,8 @@ export function normalizeDropsRow(
       }
     }
 
-    let statsNode = "";
+    const dropStatsNodes: string[] = [];
+    const allStatsNodes: string[] = [];
     if (Array.isArray(row.stats)) {
       let statsDropSum = 0;
       for (const entry of row.stats) {
@@ -955,14 +1684,24 @@ export function normalizeDropsRow(
         if (!obj) continue;
         const cnt = asFiniteNumber(obj.dropPktCount);
         if (cnt !== undefined && cnt > 0) statsDropSum += cnt;
+        let entryHasReason = false;
         for (const r of asStringArray(obj.dropReasons)) {
           if (r && r !== "0" && r.toLowerCase() !== "none" && r !== "N/A") {
             reasonSet.add(r);
+            entryHasReason = true;
           }
         }
-        if (!statsNode) {
-          const nodes = asStringArray(obj.nodeNames);
-          if (nodes.length) statsNode = nodes[0];
+        const entryNodes = asStringArray(obj.nodeNames);
+        for (const n of entryNodes) {
+          if (!allStatsNodes.includes(n)) allStatsNodes.push(n);
+        }
+        if (
+          ((cnt !== undefined && cnt > 0) || entryHasReason) &&
+          entryNodes.length
+        ) {
+          if (!dropStatsNodes.includes(entryNodes[0])) {
+            dropStatsNodes.push(entryNodes[0]);
+          }
         }
       }
       if (dropPktCount === 0 && statsDropSum > 0) {
@@ -985,7 +1724,40 @@ export function normalizeDropsRow(
 
     const fabricName = asString(row.fabricName);
     const ndHost = asString(row.nd_host);
-    const node = asString(row.node) || statsNode;
+    const rawRowNodes = asStringArray(row.node);
+    const indexedDropNodes: string[] = [];
+    if (
+      Array.isArray(row.dropPktCount) &&
+      Array.isArray(row.node) &&
+      row.dropPktCount.length === row.node.length
+    ) {
+      for (let i = 0; i < row.dropPktCount.length; i += 1) {
+        const cnt = asFiniteNumber(row.dropPktCount[i]);
+        const n = asString(row.node[i]);
+        if (
+          cnt !== undefined &&
+          cnt > 0 &&
+          n &&
+          !indexedDropNodes.includes(n)
+        ) {
+          indexedDropNodes.push(n);
+        }
+      }
+    }
+    const rowNodes = [...new Set(rawRowNodes)];
+    let effectiveNodes: string[];
+    let nodeNotIsolated = false;
+    if (indexedDropNodes.length > 0) {
+      effectiveNodes = indexedDropNodes;
+    } else if (rowNodes.length > 0) {
+      effectiveNodes = rowNodes;
+    } else if (dropStatsNodes.length > 0) {
+      effectiveNodes = dropStatsNodes;
+    } else {
+      effectiveNodes = allStatsNodes;
+      nodeNotIsolated = allStatsNodes.length > 1;
+    }
+    const node = effectiveNodes[0] ?? "";
     const device =
       node || fabricName || ndHost || asString(row.device) || host || "nd";
 
@@ -1006,7 +1778,15 @@ export function normalizeDropsRow(
     }
     if (fabricName) nativeDetails.push(`fabricName: ${fabricName}`);
     if (ndHost) nativeDetails.push(`nd_host: ${ndHost}`);
-    if (node) nativeDetails.push(`node: ${node}`);
+    if (effectiveNodes.length > 1) {
+      nativeDetails.push(
+        nodeNotIsolated
+          ? `node: ${node} (other flow nodes: ${effectiveNodes.slice(1).join(", ")}; drop node not isolated)`
+          : `node: ${effectiveNodes.join(", ")}`,
+      );
+    } else if (node) {
+      nativeDetails.push(`node: ${node}`);
+    }
 
     return {
       enforcerKind: "nd",
@@ -1133,6 +1913,653 @@ export function normalizeDropsRow(
     };
   }
 
+  if (kind === "juniper_srx") {
+    const rawReason = asString(row.reason ?? row.drop_reason ?? row.descr);
+    const rawAction = asString(row.action);
+    const action =
+      rawAction || (/RT_FLOW_SESSION_DENY/i.test(rawReason) ? "deny" : "");
+    if (!JUNIPER_DENY_RE.test(action)) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.src ?? row["source-address"]);
+    const destIp = asString(
+      row.dest_ip ?? row.dest ?? row.dst ?? row["destination-address"],
+    );
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row["source-port"]);
+    const destPort = asPort(row.dest_port ?? row["destination-port"]);
+    const protocol = normalizeProtocolName(
+      row.transport ?? row.protocol ?? row["protocol-id"],
+    );
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const policyName = asString(row.policy_name ?? row["policy-name"]);
+    const ruleName = asString(row.rule_name ?? row.rule);
+    const policyRef = policyName || ruleName;
+    const srcZone = asString(
+      row.src_zone ?? row.source_zone_name ?? row["source-zone-name"],
+    );
+    const destZone = asString(
+      row.dest_zone ??
+        row.destination_zone_name ??
+        row["destination-zone-name"],
+    );
+    const device =
+      asString(row.device) || asString(row.dvc) || host || "juniper-srx";
+    const sourcetype = asString(row.sourcetype) || "juniper:junos:firewall";
+
+    const attributed = Boolean(policyRef || rawReason);
+    const nativeReason =
+      policyRef && rawReason
+        ? `${action} · ${policyRef} (${rawReason})`
+        : policyRef
+          ? `${action} (${policyRef})`
+          : rawReason
+            ? `${action} (${rawReason})`
+            : action;
+    const shortReason = policyRef || rawReason || action;
+
+    const packets = asFiniteNumber(row.packets);
+    const bytes = asFiniteNumber(row.bytes);
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (policyName) nativeDetails.push(`policy_name: ${policyName}`);
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (rawReason) nativeDetails.push(`reason: ${rawReason}`);
+    if (srcZone || destZone) {
+      nativeDetails.push(`Zones: ${srcZone || "?"} → ${destZone || "?"}`);
+    }
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "juniper_srx",
+      enforcerLabel: ENFORCER_LABELS.juniper_srx,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "checkpoint") {
+    const action = asString(row.action);
+    if (!CHECKPOINT_DENY_RE.test(action)) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.src);
+    const destIp = asString(row.dest_ip ?? row.dst ?? row.dest);
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row.s_port);
+    const destPort = asPort(row.dest_port ?? row.service);
+    const protocol = normalizeProtocolName(
+      row.transport ?? row.proto ?? row.protocol,
+    );
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const ruleName = asString(row.rule_name ?? row.rule ?? row.rule_uid);
+    const policyName = asString(row.policy_name ?? row.policy);
+    const layerName = asString(row.layer_name);
+    const layerUuid = asString(row.layer_uuid);
+    const srcZone = asString(row.src_zone ?? row.inzone);
+    const destZone = asString(row.dest_zone ?? row.outzone);
+    const reason = asString(row.reason ?? row.drop_reason ?? row.logdesc);
+    const policyRef = ruleName || policyName || layerName;
+    const device =
+      asString(row.device) ||
+      asString(row.origin) ||
+      asString(row.orig) ||
+      asString(row.dvc) ||
+      host ||
+      "checkpoint";
+    const sourcetype = asString(row.sourcetype) || "cp_log";
+
+    const attributed = Boolean(policyRef || reason);
+    const nativeReason =
+      policyRef && reason
+        ? `${action} · ${policyRef} (${reason})`
+        : policyRef
+          ? `${action} (${policyRef})`
+          : reason
+            ? `${action} (${reason})`
+            : action;
+    const shortReason = policyRef || reason || action;
+
+    const packets = asFiniteNumber(row.packets);
+    const bytes = asFiniteNumber(row.bytes);
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (policyName) nativeDetails.push(`policy_name: ${policyName}`);
+    if (layerName) nativeDetails.push(`layer_name: ${layerName}`);
+    if (layerUuid) nativeDetails.push(`layer_uuid: ${layerUuid}`);
+    if (reason) nativeDetails.push(`reason: ${reason}`);
+    if (srcZone || destZone) {
+      nativeDetails.push(`Zones: ${srcZone || "?"} → ${destZone || "?"}`);
+    }
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "checkpoint",
+      enforcerLabel: ENFORCER_LABELS.checkpoint,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "nsx_dfw") {
+    const action = asString(row.action ?? row.verdict);
+    if (!NSX_DFW_DENY_RE.test(action)) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.src);
+    const destIp = asString(row.dest_ip ?? row.dest ?? row.dst);
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row.srcport);
+    const destPort = asPort(row.dest_port ?? row.destport ?? row.dstport);
+    const protocol = normalizeProtocolName(
+      row.transport ?? row.protocol ?? row.proto,
+    );
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const dfwRuleId = asString(row.dfw_rule_id ?? row.rule_id ?? row.ruleid);
+    const ruleName = asString(row.rule_name ?? row.rule);
+    const policyName = asString(
+      row.policy_name ?? row.section_name ?? row.policy,
+    );
+    const zone = asString(row.zone ?? row.logical_switch);
+    const vni = asString(row.vni);
+    const reason = asString(row.reason ?? row.drop_reason);
+    const policyRef =
+      ruleName || (dfwRuleId ? `rule ${dfwRuleId}` : "") || policyName;
+    const device =
+      asString(row.device) ||
+      asString(row.dvc) ||
+      asString(row.transport_node) ||
+      host ||
+      "nsx-dfw";
+    const sourcetype = asString(row.sourcetype) || "vmware:nsx:dfw";
+
+    const attributed = Boolean(dfwRuleId || ruleName || policyName || reason);
+    const nativeReason =
+      policyRef && reason
+        ? `${action} · ${policyRef} (${reason})`
+        : policyRef
+          ? `${action} (${policyRef})`
+          : reason
+            ? `${action} (${reason})`
+            : action;
+    const shortReason = policyRef || reason || action;
+
+    const packets = asFiniteNumber(row.packets);
+    const bytes = asFiniteNumber(row.bytes);
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (dfwRuleId) nativeDetails.push(`dfw_rule_id: ${dfwRuleId}`);
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (policyName) nativeDetails.push(`policy_name: ${policyName}`);
+    if (zone) nativeDetails.push(`zone: ${zone}`);
+    if (vni) nativeDetails.push(`vni: ${vni}`);
+    if (reason) nativeDetails.push(`reason: ${reason}`);
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "nsx_dfw",
+      enforcerLabel: ENFORCER_LABELS.nsx_dfw,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "panos") {
+    const action = asString(row.vendor_action ?? row.action);
+    if (!PANOS_DENY_ACTIONS.has(action.toLowerCase())) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.src);
+    const destIp = asString(row.dest_ip ?? row.dest);
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row.srcport);
+    const destPort = asPort(row.dest_port ?? row.destport);
+    const protocol = normalizeProtocolName(row.transport ?? row.protocol);
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const ruleName = asString(row.rule_name ?? row.rule);
+    const reason = asString(row.reason ?? row.session_end_reason);
+    const subtype = asString(row.subtype ?? row.log_subtype);
+    const vsys = asString(row.vsys ?? row.virtual_system);
+    const srcZone = asString(row.src_zone ?? row.from);
+    const destZone = asString(row.dest_zone ?? row.to);
+    const device =
+      asString(row.device) ||
+      asString(row.dvc_name) ||
+      asString(row.dvc) ||
+      asString(row.serial_number) ||
+      host ||
+      "pan-os";
+    const sourcetype = asString(row.sourcetype) || "pan:traffic";
+
+    const explicitPackets = asFiniteNumber(row.packets);
+    const pktsIn = asFiniteNumber(row.packets_in);
+    const pktsOut = asFiniteNumber(row.packets_out);
+    const packets =
+      explicitPackets !== undefined
+        ? explicitPackets
+        : pktsIn !== undefined || pktsOut !== undefined
+          ? (pktsIn ?? 0) + (pktsOut ?? 0)
+          : undefined;
+    const explicitBytes = asFiniteNumber(row.bytes);
+    const bytesIn = asFiniteNumber(row.bytes_in);
+    const bytesOut = asFiniteNumber(row.bytes_out);
+    const bytes =
+      explicitBytes !== undefined
+        ? explicitBytes
+        : bytesIn !== undefined || bytesOut !== undefined
+          ? (bytesIn ?? 0) + (bytesOut ?? 0)
+          : undefined;
+
+    const attributed = Boolean(ruleName || reason);
+    const nativeReason =
+      ruleName && reason
+        ? `${action} · ${ruleName} (${reason})`
+        : ruleName
+          ? `${action} (${ruleName})`
+          : reason
+            ? `${action} (${reason})`
+            : action;
+    const shortReason = ruleName || reason || action;
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (subtype) nativeDetails.push(`subtype: ${subtype}`);
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (reason) nativeDetails.push(`reason: ${reason}`);
+    if (vsys) nativeDetails.push(`vsys: ${vsys}`);
+    if (srcZone || destZone) {
+      nativeDetails.push(`Zones: ${srcZone || "?"} → ${destZone || "?"}`);
+    }
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "panos",
+      enforcerLabel: ENFORCER_LABELS.panos,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "fortigate") {
+    const action = asString(row.action);
+    if (!FORTIGATE_DENY_ACTIONS.has(action.toLowerCase())) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.srcip ?? row.src);
+    const destIp = asString(row.dest_ip ?? row.dstip ?? row.dest);
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row.srcport);
+    const destPort = asPort(row.dest_port ?? row.dstport);
+    const protocol = normalizeProtocolName(
+      row.transport ?? row.proto ?? row.protocol,
+    );
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const policyName = asString(
+      row.policy_name ?? row.policyname ?? row.policyid,
+    );
+    const ruleName = asString(row.rule_name);
+    const policyRef = policyName || ruleName;
+    const logid = asString(row.logid);
+    const logdesc = asString(row.logdesc);
+    const subtype = asString(row.subtype);
+    const vd = asString(row.vd ?? row.vdom);
+    const srcZone = asString(row.src_zone ?? row.srcintf);
+    const destZone = asString(row.dest_zone ?? row.dstintf);
+    const reason = asString(row.reason) || logdesc;
+    const device =
+      asString(row.device) ||
+      asString(row.devname) ||
+      asString(row.devid) ||
+      host ||
+      "fortigate";
+    const sourcetype = asString(row.sourcetype) || "fortigate_traffic";
+
+    const explicitPackets = asFiniteNumber(row.packets);
+    const sentPkt = asFiniteNumber(row.sentpkt);
+    const rcvdPkt = asFiniteNumber(row.rcvdpkt);
+    const packets =
+      explicitPackets !== undefined
+        ? explicitPackets
+        : sentPkt !== undefined || rcvdPkt !== undefined
+          ? (sentPkt ?? 0) + (rcvdPkt ?? 0)
+          : undefined;
+    const explicitBytes = asFiniteNumber(row.bytes);
+    const sentByte = asFiniteNumber(row.sentbyte);
+    const rcvdByte = asFiniteNumber(row.rcvdbyte);
+    const bytes =
+      explicitBytes !== undefined
+        ? explicitBytes
+        : sentByte !== undefined || rcvdByte !== undefined
+          ? (sentByte ?? 0) + (rcvdByte ?? 0)
+          : undefined;
+
+    const attributed = Boolean(policyRef || reason || logid);
+    const nativeReason =
+      policyRef && reason
+        ? `${action} · policy ${policyRef} (${reason})`
+        : policyRef
+          ? `${action} (policy ${policyRef})`
+          : reason
+            ? `${action} (${reason})`
+            : action;
+    const shortReason = policyRef ? `policy ${policyRef}` : reason || action;
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (subtype) nativeDetails.push(`subtype: ${subtype}`);
+    if (logid) nativeDetails.push(`logid: ${logid}`);
+    if (logdesc) nativeDetails.push(`logdesc: ${logdesc}`);
+    if (policyName) nativeDetails.push(`policy_name: ${policyName}`);
+    if (vd) nativeDetails.push(`vd: ${vd}`);
+    if (srcZone || destZone) {
+      nativeDetails.push(`Zones: ${srcZone || "?"} → ${destZone || "?"}`);
+    }
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "fortigate",
+      enforcerLabel: ENFORCER_LABELS.fortigate,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "cloudflare_waf") {
+    const action = asString(row.waf_action ?? row.WAFAction ?? row.action);
+    if (!CLOUDFLARE_WAF_DENY_RE.test(action)) return undefined;
+
+    const srcIp = asString(row.src_ip ?? row.ClientIP);
+    const zone = asString(
+      row.zone ?? row.ZoneName ?? row.cdn_colo ?? row.EdgeColoCode,
+    );
+    const destIp =
+      asString(
+        row.dest_ip ??
+          row.OriginIP ??
+          row.EdgeServerIP ??
+          row.ZoneName ??
+          row.vip,
+      ) ||
+      zone ||
+      "cloudflare-edge";
+    if (!srcIp) return undefined;
+
+    const srcPort = asPort(row.src_port ?? row.ClientSrcPort);
+    const destPort = asPort(row.dest_port ?? row.OriginPort ?? row.EdgeEndPort);
+    const protocol = normalizeProtocolName(row.transport ?? row.protocol);
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const ruleName = asString(
+      row.rule_name ?? row.waf_rule ?? row.WAFRuleID ?? row.rule_id,
+    );
+    const reason = asString(
+      row.reason ??
+        row.WAFProfile ??
+        row.FirewallMatchesSources ??
+        row.drop_reason,
+    );
+    const device =
+      asString(row.device) ||
+      asString(row.cdn_colo) ||
+      asString(row.EdgeColoCode) ||
+      host ||
+      "cloudflare-edge";
+    const sourcetype = asString(row.sourcetype) || "cloudflare:waf";
+    const bytes = asFiniteNumber(
+      row.bytes ?? row.ClientRequestBytes ?? row.bytes_in,
+    );
+
+    const attributed = Boolean(ruleName || reason);
+    const nativeReason =
+      ruleName && reason
+        ? `WAF ${action} · rule ${ruleName} (${reason})`
+        : ruleName
+          ? `WAF ${action} (rule ${ruleName})`
+          : reason
+            ? `WAF ${action} (${reason})`
+            : `WAF ${action}`;
+    const shortReason = ruleName
+      ? `WAF ${action} (${ruleName})`
+      : `WAF ${action}`;
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (reason) nativeDetails.push(`reason: ${reason}`);
+    if (zone) nativeDetails.push(`zone: ${zone}`);
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "cloudflare_waf",
+      enforcerLabel: ENFORCER_LABELS.cloudflare_waf,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
+  if (kind === "mcd") {
+    const connObj = asObject(row.connection);
+    const e2eObj = asObject(row.endToEndConnection);
+    const ruleObj = asObject(row.rule);
+    const action = asString(
+      row.verdict ?? row.mcd_action ?? row.vendor_action ?? row.action,
+    );
+    if (!MCD_DENY_RE.test(action)) return undefined;
+
+    const srcIp = asString(
+      row.src_ip ??
+        row["connection.srcIp"] ??
+        row["endToEndConnection.srcIp"] ??
+        connObj?.srcIp ??
+        e2eObj?.srcIp,
+    );
+    const destIp = asString(
+      row.dest_ip ??
+        row.egressDestIp ??
+        row["connection.destIp"] ??
+        row["endToEndConnection.destIp"] ??
+        connObj?.destIp ??
+        e2eObj?.destIp,
+    );
+    if (!srcIp || !destIp) return undefined;
+
+    const srcPort = asPort(
+      row.src_port ??
+        row.ingressSrcPort ??
+        row["connection.srcPort"] ??
+        connObj?.srcPort,
+    );
+    const destPort = asPort(
+      row.dest_port ??
+        row.egressDestPort ??
+        row["connection.dstPort"] ??
+        connObj?.dstPort,
+    );
+    const protocol = normalizeProtocolName(
+      row.transport ??
+        row.protocol ??
+        row["connection.protocol"] ??
+        connObj?.protocol,
+    );
+    const { serviceKey, serviceLabel } = buildServiceDescriptor(
+      protocol,
+      destPort,
+    );
+
+    const ruleName = asString(
+      row.rule_name ??
+        row.mcd_rule ??
+        row.signature ??
+        row.signature_id ??
+        row["rule.id"] ??
+        ruleObj?.id,
+    );
+    const reason = asString(
+      row.reason ?? row.drop_reason ?? row.category ?? row.statusText,
+    );
+    const srcZone = asString(row.src_zone ?? row.availabilityZone);
+    const device =
+      asString(row.device) ||
+      asString(row.dvc) ||
+      asString(row.gatewayName) ||
+      host ||
+      "mcd-gateway";
+    const sourcetype =
+      asString(row.sourcetype) || "cisco:multicloud:defense:waf";
+
+    const packets = asFiniteNumber(row.packets);
+    const bytes = asFiniteNumber(row.bytes);
+
+    const attributed = Boolean(ruleName || reason);
+    const nativeReason =
+      ruleName && reason
+        ? `${action} · ${ruleName} (${reason})`
+        : ruleName
+          ? `${action} (${ruleName})`
+          : reason
+            ? `${action} (${reason})`
+            : action;
+    const shortReason = ruleName || reason || action;
+
+    const nativeDetails: string[] = [`action: ${action}`];
+    if (ruleName) nativeDetails.push(`rule_name: ${ruleName}`);
+    if (reason) nativeDetails.push(`reason: ${reason}`);
+    if (srcZone) nativeDetails.push(`src_zone: ${srcZone}`);
+    if (device) nativeDetails.push(`device: ${device}`);
+    nativeDetails.push(`sourcetype: ${sourcetype}`);
+
+    return {
+      enforcerKind: "mcd",
+      enforcerLabel: ENFORCER_LABELS.mcd,
+      sourcetype,
+      timestamp,
+      device,
+      srcIp,
+      destIp,
+      ...(srcPort !== undefined ? { srcPort } : {}),
+      ...(destPort !== undefined ? { destPort } : {}),
+      ...(protocol ? { protocol } : {}),
+      serviceKey,
+      ...(serviceLabel ? { serviceLabel } : {}),
+      nativeReason,
+      shortReason,
+      attributed,
+      ...(packets !== undefined ? { packets } : {}),
+      ...(bytes !== undefined ? { bytes } : {}),
+      nativeDetails,
+    };
+  }
+
   // Generic Firewall / Cloud Flow-Log Denies
   const action = asString(row.action ?? row.verdict);
   if (!GENERIC_DENY_RE.test(action)) return undefined;
@@ -1244,8 +2671,17 @@ export function buildDropsAnalysis(options: {
   latest: number;
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  unqualifiedOnly?: boolean;
 }): DropsInvestigationResult {
-  const { events, thresholds, earliest, latest, outcomes, capped } = options;
+  const {
+    events,
+    thresholds,
+    earliest,
+    latest,
+    outcomes,
+    capped,
+    unqualifiedOnly = false,
+  } = options;
   const nowSec = Math.floor(Date.now() / 1000);
 
   const anyBlocked = outcomes.some((o) => o.state === "blocked");
@@ -1326,6 +2762,27 @@ export function buildDropsAnalysis(options: {
         bannerState: "partial",
         bannerReason:
           "Search hit row cap with zero matching drop events; narrow the UTC window or filter.",
+        checkedAt: nowSec,
+      };
+    }
+    if (unqualifiedOnly) {
+      return {
+        verdict:
+          "Juniper SRX, Check Point, NSX DFW, PAN-OS, FortiGate, Cloudflare, and Multicloud Defense drop feeds are unqualified until live readback — those sources are not covered.",
+        verdictStatus: "not_covered",
+        coverageStatus: "not_covered",
+        coverageLabel: "Not covered",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        timelineEvents: [],
+        outcomes,
+        capped: false,
+        bannerState: "unavailable",
+        bannerReason:
+          "Unqualified multi-vendor drop TAs stay fail-closed until live schema readback.",
         checkedAt: nowSec,
       };
     }
@@ -1703,6 +3160,12 @@ export function buildDropsAnalysis(options: {
     verdict = `${rows.length} ${flowNoun} observed without native rule or drop reason.`;
     verdictStatus = "attention";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial ? "attention" : "ok";
   const activeCount = outcomes.filter(
@@ -1748,6 +3211,24 @@ export interface InvestigateDropsOptions {
   profileValidators?: Partial<Record<ProtocolLensId, LensProfileValidator>>;
 }
 
+const DROPS_AUTO_QUALIFIED_KINDS: readonly DropsEnforcerKind[] = [
+  "ftd",
+  "hubble",
+  "nd",
+  "aci",
+  "firewall",
+];
+
+const DROPS_UNQUALIFIED_KINDS = new Set<DropsEnforcerKind>([
+  "juniper_srx",
+  "checkpoint",
+  "nsx_dfw",
+  "panos",
+  "fortigate",
+  "cloudflare_waf",
+  "mcd",
+]);
+
 function resolveSourcesForProfile(
   thresholds: ResolvedDropsThresholds,
 ): DropsEnforcerKind[] {
@@ -1760,9 +3241,16 @@ function resolveSourcesForProfile(
     if (st === "cilium:hubble:flow") return ["hubble"];
     if (st === "cisco:dc:nd:flows") return ["nd"];
     if (st.startsWith("cisco:dc:aci")) return ["aci"];
+    if (JUNIPER_SRX_ST_SET.has(st)) return ["juniper_srx"];
+    if (CHECKPOINT_ST_SET.has(st)) return ["checkpoint"];
+    if (NSX_DFW_ST_SET.has(st)) return ["nsx_dfw"];
+    if (st === "pan:traffic") return ["panos"];
+    if (FORTIGATE_ST_SET.has(st)) return ["fortigate"];
+    if (st.startsWith("cloudflare:")) return ["cloudflare_waf"];
+    if (st.startsWith("cisco:multicloud:defense")) return ["mcd"];
     return ["firewall"];
   }
-  return ["ftd", "hubble", "nd", "aci", "firewall"];
+  return [...DROPS_AUTO_QUALIFIED_KINDS];
 }
 
 function buildSearchForKind(options: {
@@ -1781,6 +3269,20 @@ function buildSearchForKind(options: {
       return buildDropsNdSearch(options);
     case "aci":
       return buildDropsAciSearch(options);
+    case "juniper_srx":
+      return buildDropsJuniperSrxSearch(options);
+    case "checkpoint":
+      return buildDropsCheckpointSearch(options);
+    case "nsx_dfw":
+      return buildDropsNsxDfwSearch(options);
+    case "panos":
+      return buildDropsPanosSearch(options);
+    case "fortigate":
+      return buildDropsFortigateSearch(options);
+    case "cloudflare_waf":
+      return buildDropsCloudflareWafSearch(options);
+    case "mcd":
+      return buildDropsMcdSearch(options);
     case "firewall":
       return buildDropsFirewallSearch(options);
   }
@@ -1830,11 +3332,13 @@ export async function investigateDrops(
     const collected: { event: NormalizedDropEvent; indexName: string }[] = [];
     let capped = false;
     const primaryThresholds = resolveDropsThresholds(scoped[0]);
+    const dispatchedKinds = new Set<DropsEnforcerKind>();
 
     for (const profile of scoped) {
       signal.throwIfAborted();
       const thresholds = resolveDropsThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
+      for (const kind of kinds) dispatchedKinds.add(kind);
 
       for (const kind of kinds) {
         signal.throwIfAborted();
@@ -1870,6 +3374,9 @@ export async function investigateDrops(
       latest: request.latest,
       outcomes,
       capped,
+      unqualifiedOnly:
+        dispatchedKinds.size > 0 &&
+        [...dispatchedKinds].every((kind) => DROPS_UNQUALIFIED_KINDS.has(kind)),
     });
   };
 

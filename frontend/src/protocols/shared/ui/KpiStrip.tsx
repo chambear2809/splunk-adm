@@ -84,7 +84,7 @@ export function KpiStrip({ tiles }: { tiles: readonly ProtocolKpi[] }) {
               ) : null}
             </div>
             <div className="pl-kpi-bottom" data-pl-data="true">
-              <span className="pl-kpi-value">
+              <span className="pl-kpi-value" title={tile.hint || undefined}>
                 {tile.value}
                 {tile.unit ? (
                   <span className="pl-kpi-unit"> {tile.unit}</span>

@@ -45,3 +45,46 @@ Verified against `cisco_nexus_9k.py` (`cisco:dc:nexus9k:dme`, `Row_info` DME att
 ### Excluded Sensitive Fields
 
 BGP peer `password` fields, `_raw`, and all global `FORBIDDEN_SENSITIVE_FIELDS` are never projected by `buildRoutingDmeSearch` (`| head ... | eval ... | table ...`) and are stripped client-side by `projectRowToLensAllowlist("routing", ...)`.
+
+## `sc4snmp_routing_metrics.ndjson` (SC4SNMP BGP4-MIB & OSPF-MIB `| mstats`)
+
+| Field | MIB / Metric Source | Meaning in `routing` |
+| --- | --- | --- |
+| `host` | SC4SNMP agent dimension (`<host>` or `<ip>:161`) | Reporting router or switch |
+| `peer_ip` | BGP4-MIB peer dimension (mapped from `bgpPeerRemoteAddr` at ingest/Smart Profile) | BGP neighbor IP |
+| `neighbor_ip` | OSPF-MIB neighbor dimension | OSPF neighbor IP |
+| `bgpPeerState` | `sc4snmp.BGP4-MIB.bgpPeerState` (`latest()`) | RFC 4273 state (`1` Idle, `2` Connect, `3` Active, `4` OpenSent, `5` OpenConfirm, `6` Established) |
+| `bgpPeerRemoteAs` | `sc4snmp.BGP4-MIB.bgpPeerRemoteAs` (`latest()`) | Remote BGP AS number |
+| `ospfNbrState` | `sc4snmp.OSPF-MIB.ospfNbrState` (`latest()`) | RFC 4750 state (`1` Down..`7` Loading, `8` Full) |
+
+**Coverage & Grounding Note:** `sc4snmp.BGP4-MIB.*` and `sc4snmp.OSPF-MIB.*` metric names and `peer_ip`/`neighbor_ip` dimension mappings are grounded in RFC 4273 / RFC 4750 and SC4SNMP Smart Profile conventions, **not yet verified in a deployed live SC4SNMP metrics feed**. Prefix counts (`prefixes_received`) are not collected by SNMP peer-state polls and stay **Not covered** (`undefined`).
+
+## `sc4snmp_routing_traps.ndjson` (SC4SNMP `sc4snmp:traps` / `sc4snmp:event`)
+
+| Field | Grounding | Meaning in `routing` |
+| --- | --- | --- |
+| `_time`, `host`, `sourcetype` | `sc4snmp:traps` / `sc4snmp:event` | Trap arrival epoch, agent host, sourcetype |
+| `trap_name` | Allowlisted trap identifier | `bgpBackwardTransition` or `ospfNbrStateChange` |
+| `peer_ip`, `neighbor_ip` | Trap varbind projection | BGP/OSPF neighbor IP |
+| `bgpPeerState`, `bgpPeerRemoteAs`, `ospfNbrState` | RFC 4273 / RFC 4750 varbind values | Reported FSM state / remote AS at trap emission |
+| `descr`, `syslog_msg` | Optional operational summary | Trap description |
+
+**Excluded Sensitive Fields:** `community`, `value_raw`, `varbind_list`, and `_raw` are never selected, projected, or included in fixtures. Live `sc4snmp:traps` / `sc4snmp:event` varbind extraction remains **not yet verified in a deployed feed**.
+
+## `multi_vendor_routing_syslog.ndjson` (SC4S Multi-Vendor Operational Syslog)
+
+Grounded in `frontend/src/protocols/shared/adapters/multiVendorSyslog.ts` (`buildMultiVendorSyslogSearches`, `normalizeMultiVendorSyslogRow`):
+- `arista:eos` (`ARISTA_OPERATIONAL_CATEGORIES`; excludes `SYS` / `CONFIG_E`)
+- `juniper:junos:structured` (`rpd`, `bfdd`, `chassisd`, `l2ald`, `mib2d`; excludes `mgd`/`sshd`)
+- `pan:system` (`subtype` in `routing`, `ha`, `vpn`; excludes `subtype=general` logins/commits)
+- `fortigate_event` / `fgt_event` (operational `logid` prefixes `01000203*` etc.; excludes admin/VPN login logids)
+
+Routing normalization retains only routing domains (`BGP`, `OSPF`, `BFD`, `ISIS`, `HSRP`, `VRRP`). Prefix counts and `peer_asn` remain **Not covered** unless `peer_asn` is explicitly present. Live emission against deployed vendor SC4S feeds remains **not yet verified**.
+
+## `sflow_bgp_context.ndjson` (`stream:sflow` AS-Path Context)
+
+Grounded in `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/sflow` and `frontend/src/data/sflowProfile.ts`:
+- Projects only allowlisted fields: `_time`, `host`, `sourcetype`, `exporter_ip`, `src_ip`, `dest_ip`, `as_path`, `dest_path_as_nums`, `next_hop_address`, `bytes`, `packets`.
+- Strictly excludes `http_url`, `src_user`, `dest_user`, and `_raw`.
+- Represents **AS-path / next-hop context only**, never BGP session health (`stateStatus` and `status` remain `not_covered`). Live `stream:sflow` AS-path population (`dest_path_as_nums`, `next_hop_address`) remains **not yet verified in a deployed feed**.
+

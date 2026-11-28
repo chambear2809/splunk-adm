@@ -28,9 +28,17 @@ describe("Stream Estimate-mode readiness check", () => {
       expect.objectContaining({
         allowEmpty: true,
         overflow: "truncate",
-        search: expect.stringContaining("senders{}.streams{}.stats_only"),
+        search: expect.stringContaining(
+          "spath output=stream_obj path=senders{}.streams{}",
+        ),
+        earliest: "-15m",
+        latest: "now",
       }),
     );
+    expect(search.mock.calls[0][0].search).toContain(
+      "spath input=stream_obj path=stats_only output=stats_only",
+    );
+    expect(search.mock.calls[0][0].search).not.toContain("mvzip");
     expect(entries.map((e) => [e.streamId, e.state])).toEqual([
       ["tcp", "estimate_only"],
       ["dns", "enabled"],
@@ -38,6 +46,39 @@ describe("Stream Estimate-mode readiness check", () => {
       ["dhcp", "unknown"],
     ]);
     expect(entries[2].detail).toContain("Mixed");
+  });
+
+  it("checks the investigated window, at least 15 minutes back from latest", async () => {
+    const search = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await checkStreamEstimateMode(
+      { search },
+      ["tcp"],
+      new AbortController().signal,
+      { earliest: 1800000000, latest: 1800000300 },
+    );
+    expect(search.mock.calls[0][0]).toMatchObject({
+      earliest: String(1800000300 - 900),
+      latest: "1800000300",
+    });
+  });
+
+  it("does not report Enabled when forwarder rows were truncated", async () => {
+    const rows = Array.from({ length: 257 }, (_, i) => ({
+      host: `fwd-${i}`,
+      stream_id: "tcp",
+      stats_only: "false",
+    }));
+    const [entry] = await checkStreamEstimateMode(
+      {
+        search: vi.fn().mockResolvedValue({ rows, warnings: [], errors: [] }),
+      },
+      ["tcp"],
+      new AbortController().signal,
+    );
+    expect(entry.state).toBe("unknown");
+    expect(entry.detail).toMatch(/others may be in Estimate mode/);
   });
 
   it("returns unknown when caller lacks _internal access", async () => {

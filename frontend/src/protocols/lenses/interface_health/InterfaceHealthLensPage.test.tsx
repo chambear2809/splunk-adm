@@ -10,6 +10,7 @@ import {
   buildInterfaceHealthAnalysis,
   normalizeInterfaceDmeRow,
   normalizeInterfaceSyslogRow,
+  normalizeSc4snmpMetricRow,
   resolveInterfaceHealthThresholds,
   type InterfaceHealthInvestigationResult,
 } from "./index";
@@ -385,5 +386,129 @@ describe("InterfaceHealthLensPage", () => {
       .trim();
     const words = stripped.split(/\s+/).filter(Boolean);
     expect(words.length).toBeLessThan(60);
+  });
+
+  it("enables 24h/7d metricsPresets ONLY when active scoped profiles are all sc4snmp_metrics", () => {
+    const metricsProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "intf-metrics",
+      scope: "campus:metrics",
+      index: "netmetrics",
+      extra: { sourceKind: "sc4snmp_metrics" },
+    };
+    const catalystProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "intf-cat",
+      scope: "campus:cat",
+      index: "cisco_catalyst",
+      extra: { sourceKind: "catalyst_interface" },
+    };
+    const merakiProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "intf-meraki",
+      scope: "branch:meraki",
+      index: "cisco_meraki",
+      extra: { sourceKind: "meraki_switch" },
+    };
+    const mixedConfig: ProtocolConfiguration = {
+      profiles: [
+        PROFILE,
+        metricsProfile,
+        catalystProfile,
+        merakiProfile,
+        {
+          ...PROFILE,
+          id: "intf-mixed-dme",
+          scope: "mixed:scope",
+          extra: { sourceKind: "dme" },
+        },
+        {
+          ...metricsProfile,
+          id: "intf-mixed-metrics",
+          scope: "mixed:scope",
+        },
+      ],
+      fingerprint: "fp-presets",
+    };
+
+    const metricsHtml = renderToStaticMarkup(
+      <InterfaceHealthLensPage
+        live
+        scope="campus:metrics"
+        scopes={["campus:metrics", "prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={mixedConfig}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(metricsHtml).toContain("1d");
+    expect(metricsHtml).toContain("7d");
+
+    for (const nonMetricsScope of [
+      "prod:dc1",
+      "campus:cat",
+      "branch:meraki",
+      "mixed:scope",
+    ]) {
+      const eventHtml = renderToStaticMarkup(
+        <InterfaceHealthLensPage
+          live
+          scope={nonMetricsScope}
+          scopes={["campus:metrics", nonMetricsScope]}
+          earliest={EARLIEST}
+          latest={NOW}
+          view="overview"
+          configuration={mixedConfig}
+          onChangeParams={noop}
+          onBackToHub={noop}
+          onRefreshConfig={noop}
+        />,
+      );
+      expect(eventHtml).not.toContain(">1d<");
+      expect(eventHtml).not.toContain(">7d<");
+      expect(eventHtml).toContain(">15m<");
+      expect(eventHtml).toContain(">60m<");
+    }
+
+    // Drawer displays missing directional utilization as Not covered (never 0%)
+    const partialMetric = normalizeSc4snmpMetricRow({
+      host: "dist-sw-01",
+      ifName: "TenGigabitEthernet1/1/3",
+      ifIndex: 103,
+      ifHighSpeed: 10000,
+      ifInOctets_rate: -120.5,
+      ifOutOctets_rate: 250_000_000,
+    })!;
+    const metricResult = buildInterfaceHealthAnalysis({
+      dmeEvents: [{ event: partialMetric, indexName: "netmetrics" }],
+      syslogEvents: [],
+      thresholds: resolveInterfaceHealthThresholds(metricsProfile),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_interface_health", state: "complete" }],
+      capped: false,
+    });
+    const drawerHtml = renderToStaticMarkup(
+      <InterfaceHealthLensPage
+        live
+        scope="campus:metrics"
+        scopes={["campus:metrics"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={metricResult.rows[0].id}
+        configuration={mixedConfig}
+        initialResult={metricResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain("SC4SNMP IF-MIB | mstats");
+    expect(drawerHtml).toContain("Not covered / 20.0%");
   });
 });

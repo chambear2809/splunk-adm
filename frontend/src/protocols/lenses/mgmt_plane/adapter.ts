@@ -7,6 +7,7 @@ import {
 } from "../../shared/adapters/nxosSyslog";
 import {
   MAX_INPUT_ROWS,
+  type BaseProtocolProfile,
   type LensProfileValidator,
   type ProtocolConfiguration,
   type ProtocolDistributionMetric,
@@ -20,11 +21,23 @@ import {
   type ProtocolStatus,
   type ProtocolTimelineEvent,
 } from "../../shared/contract";
-import { buildAllowedFieldsClause } from "../../shared/fields";
+import {
+  buildAllowedFieldsClause,
+  isFieldAllowedForLens,
+} from "../../shared/fields";
 import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
 import { formatBytes, formatCount } from "../../shared/format";
 import {
+  METRIC_NAME_RE,
+  buildBoundedMstatsSummarySpl,
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+  type MetricSeriesSpec,
+} from "../../shared/metricsRunner";
+import {
   ProtocolConfigurationChangedError,
+  qualifyVerdictForDegradedSources,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
@@ -52,18 +65,72 @@ export {
   type ResolvedMgmtPlaneThresholds,
 };
 
+export const ATLAS_HANDOFF_WINDOW_MS = 1000;
+
+/** Flip after live OTel PTP/NTP/chrony readback. Until then clock_sync is not_covered. */
+export const CLOCK_SYNC_SCHEMA_QUALIFIED = false;
+
+const CLOCK_SYNC_UNQUALIFIED_DETAIL =
+  "OTel clock-sync is not covered until its schema is verified.";
+
+function isClockSyncUnqualifiedOutcome(o: ProtocolSourceOutcome): boolean {
+  return (
+    typeof o.detail === "string" &&
+    /unqualified until live readback|not covered until its schema/i.test(
+      o.detail,
+    )
+  );
+}
+
+export type ClockSyncProtocol = "ptp" | "ntp" | "chrony";
+export type ClockSyncSourcetype = "otel:ptp" | "otel:ntp" | "otel:chrony";
+
 export type MgmtPlaneSourcetype =
-  "stream:snmp" | "stream:ftp" | "stream:netflow" | AllowedSyslogSourcetype;
+  | "stream:snmp"
+  | "stream:ftp"
+  | "stream:netflow"
+  | AllowedSyslogSourcetype
+  | ClockSyncSourcetype;
 
 export type MgmtPlaneCategory =
   | "snmp_v1_v2c"
   | "snmp_set"
   | "cleartext"
   | "receipt_gap"
+  | "clock_ptp"
+  | "clock_ntp"
+  | "clock_chrony"
   | "snmp_v3"
   | "netflow_snmp"
   | "syslog_ok"
   | "syslog_baseline";
+
+export const OTEL_PTP_METRICS: readonly MetricSeriesSpec[] = [
+  { metric: "ptp.offset", agg: "latest", alias: "offset_ns" },
+  { metric: "ptp.path_delay", agg: "latest", alias: "path_delay_ns" },
+  { metric: "ptp.clock_class", agg: "latest", alias: "clock_class" },
+] as const;
+
+export const OTEL_PTP_DIMENSIONS = [
+  "host",
+  "grandmaster",
+  "ptp_state",
+] as const;
+
+export const OTEL_NTP_METRICS: readonly MetricSeriesSpec[] = [
+  { metric: "ntp.offset", agg: "latest", alias: "drift_ms" },
+  { metric: "ntp.stratum", agg: "latest", alias: "stratum" },
+] as const;
+
+export const OTEL_NTP_DIMENSIONS = ["host", "ntp_source"] as const;
+
+export const OTEL_CHRONY_METRICS: readonly MetricSeriesSpec[] = [
+  { metric: "chrony.offset", agg: "latest", alias: "drift_ms" },
+  { metric: "chrony.stratum", agg: "latest", alias: "stratum" },
+  { metric: "chrony.reach", agg: "latest", alias: "chrony_reach" },
+] as const;
+
+export const OTEL_CHRONY_DIMENSIONS = ["host", "ntp_source"] as const;
 
 export const SNMP_PROJECTED_FIELDS = [
   "_time",
@@ -355,7 +422,143 @@ export function buildMgmtSyslogSearch(options: {
 }
 
 /**
- * Builds a `literal()`-quoted Splunk Search URL for raw events of a selected finding row.
+ * Pre-dispatch validation of OTel clock-sync `| mstats` metric names, aliases,
+ * dimensions, and filters against `METRIC_NAME_RE` (no wildcards) and
+ * `isFieldAllowedForLens("mgmt_plane", ...)`.
+ */
+export function assertClockSyncMetricsAllowlisted(options: {
+  metrics: readonly MetricSeriesSpec[];
+  dimensions: readonly string[];
+  filters?: readonly MetricFilterClause[];
+}): void {
+  for (const spec of options.metrics) {
+    if (spec.metric.includes("*") || !METRIC_NAME_RE.test(spec.metric)) {
+      throw new Error(
+        `Invalid clock_sync metric name "${spec.metric}"; wildcards and operators are forbidden.`,
+      );
+    }
+    if (!isFieldAllowedForLens("mgmt_plane", spec.alias)) {
+      throw new Error(
+        `clock_sync metric alias "${spec.alias}" is not allowlisted for mgmt_plane.`,
+      );
+    }
+  }
+  for (const dim of options.dimensions) {
+    if (!isFieldAllowedForLens("mgmt_plane", dim)) {
+      throw new Error(
+        `clock_sync dimension "${dim}" is not allowlisted for mgmt_plane.`,
+      );
+    }
+  }
+  for (const clause of options.filters ?? []) {
+    if (!isFieldAllowedForLens("mgmt_plane", clause.field)) {
+      throw new Error(
+        `clock_sync filter field "${clause.field}" is not allowlisted for mgmt_plane.`,
+      );
+    }
+  }
+}
+
+/**
+ * Builds isolated `metricsRunner.ts` summary options for OTel `ptp`, `ntp`, or
+ * `chrony` metrics from `splunk-otel-collector` `v0.163.1+` (UNQUALIFIED / not
+ * live-verified). Strictly opt-in (`sourceKind: "clock_sync"`), never mixed
+ * with event searches, and pre-validated with `isFieldAllowedForLens`.
+ */
+export function buildClockSyncSummaryOptions(
+  protocol: ClockSyncProtocol,
+  options: {
+    profile: BaseProtocolProfile;
+    earliest: number;
+    latest: number;
+    filter?: ProtocolFilter;
+    maxRows?: number;
+  },
+): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const metrics =
+    protocol === "ptp"
+      ? OTEL_PTP_METRICS
+      : protocol === "ntp"
+        ? OTEL_NTP_METRICS
+        : OTEL_CHRONY_METRICS;
+  const dimensions =
+    protocol === "ptp"
+      ? OTEL_PTP_DIMENSIONS
+      : protocol === "ntp"
+        ? OTEL_NTP_DIMENSIONS
+        : OTEL_CHRONY_DIMENSIONS;
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (options.filter?.dst) {
+    filters.push({
+      field: protocol === "ptp" ? "grandmaster" : "ntp_source",
+      op: "=",
+      values: [options.filter.dst],
+    });
+  }
+  assertClockSyncMetricsAllowlisted({
+    metrics,
+    dimensions,
+    filters,
+  });
+  return {
+    lens: "mgmt_plane",
+    profile: options.profile,
+    metrics,
+    dimensions,
+    ...(filters.length ? { filters } : {}),
+    rankBy: metrics[0].alias,
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(
+      MAX_INPUT_ROWS,
+      Math.max(1, Math.trunc(options.maxRows ?? MAX_INPUT_ROWS)),
+    ),
+  };
+}
+
+export function buildClockSyncSummarySpl(
+  protocol: ClockSyncProtocol,
+  options: {
+    profile?: BaseProtocolProfile;
+    index?: string;
+    earliest: number;
+    latest: number;
+    filter?: ProtocolFilter;
+    maxRows?: number;
+  },
+): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: `otel-clock-sync-${protocol}`,
+    source: "protocol_mgmt_plane",
+    lens: "mgmt_plane",
+    scope: "default",
+    index: options.index ?? "otel_metrics",
+    observer: "otel-collector",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+    extra: { sourceKind: "clock_sync" },
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildClockSyncSummaryOptions(protocol, {
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
+ * Builds a `literal()`-quoted Splunk Search URL for raw events (or `| mstats`
+ * metrics for OTel `clock_sync` rows) of a selected finding row.
  */
 export function buildMgmtPlaneRawEventsUrl(options: {
   index: string;
@@ -376,9 +579,25 @@ export function buildMgmtPlaneRawEventsUrl(options: {
       ? `sourcetype="${literal(sts[0], 64)}"`
       : `(${sts.map((s) => `sourcetype="${literal(s, 64)}"`).join(" OR ")})`;
   const target = literal(options.targetDevice, 128);
-  let targetClause: string;
-  if (options.isSyslog) {
-    targetClause = `host="${target}"`;
+
+  const isClockSync = sts.some(
+    (s) => s === "otel:ptp" || s === "otel:ntp" || s === "otel:chrony",
+  );
+  let q: string;
+  if (isClockSync) {
+    if (sts.includes("otel:ptp")) {
+      q = `| mstats latest("ptp.offset") AS offset_ns latest("ptp.path_delay") AS path_delay_ns latest("ptp.clock_class") AS clock_class WHERE index=${index} AND host="${target}" BY host grandmaster ptp_state | head 256`;
+    } else if (sts.includes("otel:chrony")) {
+      q = `| mstats latest("chrony.offset") AS drift_ms latest("chrony.stratum") AS stratum latest("chrony.reach") AS chrony_reach WHERE index=${index} AND host="${target}" BY host ntp_source | head 256`;
+    } else {
+      q = `| mstats latest("ntp.offset") AS drift_ms latest("ntp.stratum") AS stratum WHERE index=${index} AND host="${target}" BY host ntp_source | head 256`;
+    }
+  } else if (options.isSyslog) {
+    const targetClause = `host="${target}"`;
+    const excludedCategories = EXCLUDED_AUTH_CATEGORIES.map(
+      (c) => `"${c}"`,
+    ).join(", ");
+    q = `search index=${index} ${stClause} ${targetClause} | rex "%(?<sc4s_cat>[A-Za-z0-9_]+)(?:-[A-Za-z0-9_]+)?-[0-7]-" | eval _cat=upper(coalesce(category, facility, sc4s_cat)) | where isnull(_cat) OR NOT (_cat IN (${excludedCategories}))`;
   } else {
     const src =
       options.sourceManager && options.sourceManager !== "Syslog peer baseline"
@@ -388,17 +607,9 @@ export function buildMgmtPlaneRawEventsUrl(options: {
       options.destPort !== undefined
         ? ` dest_port=${Math.trunc(options.destPort)}`
         : "";
-    targetClause = src
+    const targetClause = src
       ? `src_ip="${src}" dest_ip="${target}"${portClause}`
       : `dest_ip="${target}"${portClause}`;
-  }
-  let q: string;
-  if (options.isSyslog) {
-    const excludedCategories = EXCLUDED_AUTH_CATEGORIES.map(
-      (c) => `"${c}"`,
-    ).join(", ");
-    q = `search index=${index} ${stClause} ${targetClause} | rex "%(?<sc4s_cat>[A-Za-z0-9_]+)(?:-[A-Za-z0-9_]+)?-[0-7]-" | eval _cat=upper(coalesce(category, facility, sc4s_cat)) | where isnull(_cat) OR NOT (_cat IN (${excludedCategories}))`;
-  } else {
     const hasSensitiveWire = sts.some(
       (s) => s === "stream:snmp" || s === "stream:ftp",
     );
@@ -520,11 +731,29 @@ export interface NormalizedSyslogReceiptEvent {
   category: string;
 }
 
+export interface NormalizedClockSyncEvent {
+  sourceType: ClockSyncSourcetype;
+  clockProtocol: ClockSyncProtocol;
+  timestamp: number | undefined;
+  host: string;
+  device: string;
+  offsetNs?: number;
+  pathDelayNs?: number;
+  driftMs?: number;
+  stratum?: number;
+  grandmaster?: string;
+  clockClass?: number;
+  ptpState?: string;
+  ntpSource?: string;
+  chronyReach?: number;
+}
+
 export type NormalizedMgmtPlaneEvent =
   | NormalizedSnmpEvent
   | NormalizedFtpEvent
   | NormalizedNetflowMgmtEvent
-  | NormalizedSyslogReceiptEvent;
+  | NormalizedSyslogReceiptEvent
+  | NormalizedClockSyncEvent;
 
 function asString(value: unknown): string {
   if (typeof value === "string") return value.trim();
@@ -564,9 +793,96 @@ function isSyslogSourcetype(st: string): st is AllowedSyslogSourcetype {
   return (ALLOWED_SYSLOG_SOURCETYPES as readonly string[]).includes(st);
 }
 
+export function isClockSyncSourcetype(st: string): st is ClockSyncSourcetype {
+  return st === "otel:ptp" || st === "otel:ntp" || st === "otel:chrony";
+}
+
+function clockProtocolToSourcetype(
+  protocol: ClockSyncProtocol,
+): ClockSyncSourcetype {
+  return protocol === "ptp"
+    ? "otel:ptp"
+    : protocol === "chrony"
+      ? "otel:chrony"
+      : "otel:ntp";
+}
+
+/**
+ * Normalizes a single OTel `| mstats` (or fixture) row from `ptp`, `ntp`, or
+ * `chrony` receivers (`splunk-otel-collector` `v0.163.1+`).
+ */
+export function normalizeClockSyncRow(
+  row: ProtocolRow,
+  defaultProtocol: ClockSyncProtocol = "ptp",
+): NormalizedClockSyncEvent | undefined {
+  const host = asString(row.host) || asString(row.device);
+  if (!host) return undefined;
+
+  const stRaw = asString(row.sourcetype).toLowerCase();
+  const offsetNs = asFiniteNumber(row.offset_ns);
+  const pathDelayNs = asFiniteNumber(row.path_delay_ns);
+  const driftMs = asFiniteNumber(row.drift_ms);
+  const stratum = asFiniteNumber(row.stratum);
+  const grandmaster = asString(row.grandmaster) || undefined;
+  const clockClass = asFiniteNumber(row.clock_class);
+  const ptpState = asString(row.ptp_state)
+    ? asString(row.ptp_state).toUpperCase()
+    : undefined;
+  const ntpSource = asString(row.ntp_source) || undefined;
+  const chronyReach = asFiniteNumber(row.chrony_reach);
+
+  const hasAnyMetricOrState =
+    offsetNs !== undefined ||
+    pathDelayNs !== undefined ||
+    driftMs !== undefined ||
+    stratum !== undefined ||
+    grandmaster !== undefined ||
+    clockClass !== undefined ||
+    ptpState !== undefined ||
+    ntpSource !== undefined ||
+    chronyReach !== undefined;
+  if (!hasAnyMetricOrState) return undefined;
+
+  let clockProtocol: ClockSyncProtocol = defaultProtocol;
+  if (stRaw === "otel:ptp" || stRaw === "ptp") {
+    clockProtocol = "ptp";
+  } else if (stRaw === "otel:chrony" || stRaw === "chrony") {
+    clockProtocol = "chrony";
+  } else if (stRaw === "otel:ntp" || stRaw === "ntp") {
+    clockProtocol = "ntp";
+  } else if (
+    offsetNs !== undefined ||
+    pathDelayNs !== undefined ||
+    grandmaster !== undefined ||
+    clockClass !== undefined ||
+    ptpState !== undefined
+  ) {
+    clockProtocol = "ptp";
+  } else if (chronyReach !== undefined) {
+    clockProtocol = "chrony";
+  }
+
+  return {
+    sourceType: clockProtocolToSourcetype(clockProtocol),
+    clockProtocol,
+    timestamp: asEpochSeconds(row._time ?? row.last_seen),
+    host,
+    device: shortenDeviceLabel(host),
+    ...(offsetNs !== undefined ? { offsetNs } : {}),
+    ...(pathDelayNs !== undefined ? { pathDelayNs } : {}),
+    ...(driftMs !== undefined ? { driftMs } : {}),
+    ...(stratum !== undefined ? { stratum } : {}),
+    ...(grandmaster !== undefined ? { grandmaster } : {}),
+    ...(clockClass !== undefined ? { clockClass } : {}),
+    ...(ptpState !== undefined ? { ptpState } : {}),
+    ...(ntpSource !== undefined ? { ntpSource } : {}),
+    ...(chronyReach !== undefined ? { chronyReach } : {}),
+  };
+}
+
 /**
  * Normalizes a single allowlist-projected `stream:snmp`, `stream:ftp`,
- * `stream:netflow`, or syslog receipt row.
+ * `stream:netflow`, syslog receipt, or OTel `clock_sync` row.
  */
 export function normalizeMgmtPlaneRow(
   row: ProtocolRow,
@@ -582,7 +898,19 @@ export function normalizeMgmtPlaneRow(
           ? "stream:netflow"
           : isSyslogSourcetype(stRaw)
             ? stRaw
-            : defaultSourcetype;
+            : isClockSyncSourcetype(stRaw)
+              ? stRaw
+              : defaultSourcetype;
+
+  if (isClockSyncSourcetype(sourceType)) {
+    const defaultProtocol: ClockSyncProtocol =
+      sourceType === "otel:ptp"
+        ? "ptp"
+        : sourceType === "otel:chrony"
+          ? "chrony"
+          : "ntp";
+    return normalizeClockSyncRow(row, defaultProtocol);
+  }
 
   const host = asString(row.host) || "unknown";
 
@@ -733,10 +1061,53 @@ export interface MgmtPlaneFindingRow {
   reasons: string[];
   remediationNote: string;
   isSyslog: boolean;
+  isClockSync?: boolean;
+  isExperimentalPtp?: boolean;
+  clockProtocol?: ClockSyncProtocol;
+  offsetMs?: number;
+  offsetNs?: number;
+  pathDelayNs?: number;
+  stratum?: number;
+  grandmaster?: string;
+  clockClass?: number;
+  ptpState?: string;
+  ntpSource?: string;
+  chronyReach?: number;
+  threatensHandoffWindow?: boolean;
   indexName: string;
   sourcetypes: MgmtPlaneSourcetype[];
   firstSeen?: number;
   lastSeen?: number;
+}
+
+export interface ClockSkewHostSummary {
+  host: string;
+  protocol: ClockSyncProtocol;
+  offsetMs?: number;
+  offsetNs?: number;
+  pathDelayNs?: number;
+  stratum?: number;
+  grandmaster?: string;
+  ptpState?: string;
+  ntpSource?: string;
+  chronyReach?: number;
+  status: ProtocolStatus;
+  threatensHandoffWindow: boolean;
+  reason?: string;
+}
+
+export interface ClockSkewSummary {
+  status: ProtocolStatus;
+  summary: string;
+  handoffWindowMs: number;
+  warnThresholdMs: number;
+  hostCount: number;
+  skewedHostCount: number;
+  ptpUnlockedCount: number;
+  maxAbsOffsetMs?: number;
+  hasExperimentalPtp: boolean;
+  hosts: ClockSkewHostSummary[];
+  checkedAt: number;
 }
 
 export interface MgmtPlaneInvestigationResult {
@@ -748,6 +1119,8 @@ export interface MgmtPlaneInvestigationResult {
   hasActiveFtp: boolean;
   hasActiveNetflow: boolean;
   hasSyslogBaseline: boolean;
+  clockSyncConfigured?: boolean;
+  clockSkew?: ClockSkewSummary;
   kpis: ProtocolKpi[];
   distribution: ProtocolDistributionMetric[];
   rows: MgmtPlaneFindingRow[];
@@ -816,10 +1189,661 @@ function statusPriority(status: ProtocolStatus): number {
   }
 }
 
+const PTP_UNLOCKED_STATES = new Set<string>([
+  "UNLOCKED",
+  "UNCALIBRATED",
+  "FAULTY",
+  "LISTENING",
+  "INITIALIZING",
+  "DISABLED",
+  "HOLDOVER",
+  "FREERUN",
+  "FREE_RUN",
+  "PRE_MASTER",
+]);
+
+const PTP_HEALTHY_STATES = new Set<string>([
+  "SLAVE",
+  "LOCKED",
+  "MASTER",
+  "PASSIVE",
+]);
+
+const PTP_DEGRADED_CLOCK_CLASSES = new Set<number>([52, 187, 193]);
+
+function isMissingGrandmaster(gm: string | undefined): boolean {
+  if (!gm) return true;
+  const norm = gm.trim().toLowerCase();
+  return (
+    !norm ||
+    norm === "none" ||
+    norm === "unknown" ||
+    norm === "00:00:00:00:00:00:00:00" ||
+    norm === "00-00-00-00-00-00-00-00"
+  );
+}
+
+function formatClockOffsetValue(options: {
+  clockProtocol: ClockSyncProtocol;
+  offsetNs?: number;
+  offsetMs?: number;
+}): string {
+  if (options.clockProtocol === "ptp" && options.offsetNs !== undefined) {
+    const absNs = Math.abs(options.offsetNs);
+    const sign = options.offsetNs > 0 ? "+" : options.offsetNs < 0 ? "-" : "";
+    if (absNs >= 1_000_000) {
+      return `${sign}${(absNs / 1_000_000).toFixed(1)} ms`;
+    }
+    return `${sign}${formatCount(Math.round(absNs))} ns`;
+  }
+  if (options.offsetMs !== undefined) {
+    const absMs = Math.abs(options.offsetMs);
+    const sign = options.offsetMs > 0 ? "+" : options.offsetMs < 0 ? "-" : "";
+    return absMs >= 10
+      ? `${sign}${Math.round(absMs)} ms`
+      : `${sign}${absMs.toFixed(1)} ms`;
+  }
+  return "Not covered";
+}
+
+interface EvaluatedClockSyncGroup {
+  row: MgmtPlaneFindingRow;
+  hostSummary: ClockSkewHostSummary;
+  absOffsetMs?: number;
+  ptpUnlockedOrFailover: boolean;
+  skewed: boolean;
+  timelineEvents: { event: ProtocolTimelineEvent; rowId: string }[];
+}
+
+function evaluateClockSyncGroups(options: {
+  clockEvents: readonly {
+    event: NormalizedClockSyncEvent;
+    indexName: string;
+  }[];
+  thresholds: ResolvedMgmtPlaneThresholds;
+  clockSyncDegraded: boolean;
+}): EvaluatedClockSyncGroup[] {
+  const { clockEvents, thresholds, clockSyncDegraded } = options;
+  const groups = new Map<
+    string,
+    {
+      protocol: ClockSyncProtocol;
+      host: string;
+      device: string;
+      indexName: string;
+      events: NormalizedClockSyncEvent[];
+    }
+  >();
+
+  for (const entry of clockEvents) {
+    const ev = entry.event;
+    const key = `${ev.clockProtocol}\0${ev.device}`;
+    const existing = groups.get(key) ?? {
+      protocol: ev.clockProtocol,
+      host: ev.host,
+      device: ev.device,
+      indexName: entry.indexName,
+      events: [],
+    };
+    existing.events.push(ev);
+    groups.set(key, existing);
+  }
+
+  const out: EvaluatedClockSyncGroup[] = [];
+
+  for (const group of groups.values()) {
+    const rowId = makeMgmtPlaneRowId("clock", group.protocol, group.device);
+    const isPtp = group.protocol === "ptp";
+
+    const offsetNsValues = group.events
+      .map((e) => e.offsetNs)
+      .filter((v): v is number => v !== undefined);
+    const driftMsValues = group.events
+      .map((e) => e.driftMs)
+      .filter((v): v is number => v !== undefined);
+    const pathDelayValues = group.events
+      .map((e) => e.pathDelayNs)
+      .filter((v): v is number => v !== undefined);
+
+    const worstOffsetNs = offsetNsValues.length
+      ? offsetNsValues.reduce((worst, v) =>
+          Math.abs(v) > Math.abs(worst) ? v : worst,
+        )
+      : undefined;
+    const worstDriftMs = driftMsValues.length
+      ? driftMsValues.reduce((worst, v) =>
+          Math.abs(v) > Math.abs(worst) ? v : worst,
+        )
+      : undefined;
+    const offsetMs =
+      worstDriftMs !== undefined
+        ? worstDriftMs
+        : worstOffsetNs !== undefined
+          ? worstOffsetNs / 1e6
+          : undefined;
+    const absOffsetMs = offsetMs !== undefined ? Math.abs(offsetMs) : undefined;
+    const maxPathDelayNs = pathDelayValues.length
+      ? Math.max(...pathDelayValues)
+      : undefined;
+
+    const validGrandmasters = [
+      ...new Set(
+        group.events
+          .map((e) => e.grandmaster)
+          .filter((gm): gm is string => !isMissingGrandmaster(gm)),
+      ),
+    ];
+    const ptpStates = [
+      ...new Set(
+        group.events
+          .map((e) => e.ptpState)
+          .filter((s): s is string => Boolean(s)),
+      ),
+    ];
+    const clockClasses = [
+      ...new Set(
+        group.events
+          .map((e) => e.clockClass)
+          .filter((c): c is number => c !== undefined),
+      ),
+    ];
+    const strata = [
+      ...new Set(
+        group.events
+          .map((e) => e.stratum)
+          .filter((s): s is number => s !== undefined),
+      ),
+    ];
+    const ntpSources = [
+      ...new Set(
+        group.events
+          .map((e) => e.ntpSource)
+          .filter((s): s is string => Boolean(s)),
+      ),
+    ];
+    const reaches = group.events
+      .map((e) => e.chronyReach)
+      .filter((r): r is number => r !== undefined);
+
+    const reasons: string[] = [];
+    let ptpUnlocked = false;
+    let ptpFailover = false;
+
+    if (isPtp) {
+      const unlockedState = ptpStates.find((s) => PTP_UNLOCKED_STATES.has(s));
+      const allUnknownState =
+        ptpStates.length > 0 &&
+        ptpStates.every(
+          (s) => !PTP_HEALTHY_STATES.has(s) && !PTP_UNLOCKED_STATES.has(s),
+        );
+      const degradedClass = clockClasses.find(
+        (c) =>
+          PTP_DEGRADED_CLOCK_CLASSES.has(c) ||
+          (c === 248 &&
+            !ptpStates.includes("SLAVE") &&
+            !ptpStates.includes("LOCKED")),
+      );
+      const missingGmOnSlave =
+        ptpStates.some((s) => s === "SLAVE" || s === "LOCKED") &&
+        validGrandmasters.length === 0;
+
+      if (unlockedState) {
+        ptpUnlocked = true;
+        reasons.push(
+          `PTP grandmaster unlock: port state ${unlockedState}${degradedClass !== undefined ? ` (clock_class ${degradedClass})` : ""}. Clock sync is timing hygiene, not a host outage.`,
+        );
+      } else if (degradedClass !== undefined) {
+        ptpUnlocked = true;
+        reasons.push(
+          `PTP clock degraded (clock_class ${degradedClass}): not locked to primary grandmaster. Clock sync is timing hygiene, not a host outage.`,
+        );
+      } else if (missingGmOnSlave) {
+        ptpUnlocked = true;
+        reasons.push(
+          "PTP grandmaster identity missing while servo reports slave lock. Clock sync is timing hygiene, not a host outage.",
+        );
+      } else if (allUnknownState) {
+        reasons.push(
+          `Unrecognized PTP state (${ptpStates.join(", ")}); lock state unverified.`,
+        );
+      }
+
+      if (validGrandmasters.length > 1) {
+        ptpFailover = true;
+        reasons.push(
+          `PTP grandmaster failover across ${validGrandmasters.length} grandmasters (${validGrandmasters.join(" → ")}).`,
+        );
+      }
+    }
+
+    const badStratum = strata.find((s) => s <= 0 || s >= 16);
+    if (badStratum !== undefined) {
+      reasons.push(
+        `Stratum ${badStratum} indicates unsynchronized clock (clock skew is hygiene, not a host outage).`,
+      );
+    }
+
+    const unreachableChrony = reaches.some((r) => r === 0);
+    if (unreachableChrony) {
+      reasons.push(
+        "Chrony peer reachability is 0 (unreachable upstream time source; timing hygiene, not a host outage).",
+      );
+    }
+
+    const breachesHandoffWindow =
+      absOffsetMs !== undefined && absOffsetMs >= ATLAS_HANDOFF_WINDOW_MS;
+    const exceedsSkewWarn =
+      absOffsetMs !== undefined && absOffsetMs >= thresholds.clockSkewWarnMs;
+    const threatensHandoffWindow = breachesHandoffWindow || exceedsSkewWarn;
+
+    const offsetLabel = formatClockOffsetValue({
+      clockProtocol: group.protocol,
+      offsetNs: worstOffsetNs,
+      offsetMs,
+    });
+
+    if (breachesHandoffWindow) {
+      reasons.push(
+        `Clock offset ${offsetLabel} breaches Atlas 1s adm_handoff_window (${ATLAS_HANDOFF_WINDOW_MS} ms). Clock skew is hygiene, not a host outage.`,
+      );
+    } else if (exceedsSkewWarn) {
+      reasons.push(
+        `Clock drift ${offsetLabel} (≥ ${thresholds.clockSkewWarnMs} ms threshold) threatens Atlas 1s adm_handoff_window. Clock skew is hygiene, not a host outage.`,
+      );
+    }
+
+    const attention =
+      ptpUnlocked ||
+      ptpFailover ||
+      threatensHandoffWindow ||
+      badStratum !== undefined ||
+      unreachableChrony;
+
+    const hasLockCoverage = isPtp
+      ? ptpStates.some((s) => PTP_HEALTHY_STATES.has(s)) ||
+        validGrandmasters.length > 0
+      : true;
+    const hasOffsetCoverage = offsetMs !== undefined;
+    const coveredForHealthy = hasOffsetCoverage && hasLockCoverage;
+
+    const status: ProtocolStatus = attention
+      ? "attention"
+      : clockSyncDegraded
+        ? "unknown"
+        : coveredForHealthy
+          ? "ok"
+          : "not_covered";
+
+    if (status === "not_covered" && reasons.length === 0) {
+      reasons.push(
+        isPtp
+          ? "PTP offset or grandmaster lock state was not reported; lock posture is not covered."
+          : "Clock offset metric was not reported; drift posture is not covered.",
+      );
+    } else if (status === "unknown" && reasons.length === 0) {
+      reasons.push(
+        "Clock-sync metrics search was capped or degraded; completeness is unknown.",
+      );
+    }
+
+    const protoName = isPtp
+      ? "PTP"
+      : group.protocol === "chrony"
+        ? "Chrony"
+        : "NTP";
+    const findingLabel = ptpUnlocked
+      ? "PTP GM unlock"
+      : ptpFailover
+        ? "PTP GM failover"
+        : threatensHandoffWindow
+          ? `${protoName} clock skew`
+          : badStratum !== undefined || unreachableChrony
+            ? `${protoName} unsynced`
+            : `${protoName} sync`;
+
+    const sourceManager = isPtp
+      ? (validGrandmasters[validGrandmasters.length - 1] ?? "Local PTP clock")
+      : (ntpSources[ntpSources.length - 1] ?? `${protoName} source`);
+
+    const detailParts: string[] = [];
+    if (isPtp) {
+      if (ptpStates.length) detailParts.push(ptpStates.join("/"));
+      if (validGrandmasters.length) {
+        detailParts.push(
+          `GM ${validGrandmasters[validGrandmasters.length - 1]}`,
+        );
+      }
+      if (maxPathDelayNs !== undefined) {
+        detailParts.push(`delay ${formatCount(Math.round(maxPathDelayNs))} ns`);
+      }
+      if (clockClasses.length) {
+        detailParts.push(`class ${clockClasses[clockClasses.length - 1]}`);
+      }
+    } else {
+      if (strata.length)
+        detailParts.push(`stratum ${strata[strata.length - 1]}`);
+      if (reaches.length)
+        detailParts.push(`reach ${reaches[reaches.length - 1]}`);
+      if (ntpSources.length) {
+        detailParts.push(`source ${ntpSources[ntpSources.length - 1]}`);
+      }
+    }
+
+    const timestamps = group.events
+      .map((e) => e.timestamp)
+      .filter((t): t is number => t !== undefined);
+    const sourcetypes = [...new Set(group.events.map((e) => e.sourceType))];
+
+    const row: MgmtPlaneFindingRow = {
+      id: rowId,
+      attention,
+      category: isPtp
+        ? "clock_ptp"
+        : group.protocol === "chrony"
+          ? "clock_chrony"
+          : "clock_ntp",
+      findingLabel,
+      sourceManager,
+      targetDevice: group.device,
+      rawTargetHost: group.host,
+      countOrGapLabel: offsetLabel,
+      eventCount: group.events.length,
+      totalBytes: 0,
+      detail: detailParts.join(" · ") || `${protoName} metrics`,
+      status,
+      reasons,
+      remediationNote: isPtp
+        ? "Verify PTP grandmaster reachability, boundary-clock domain, and servo lock; keep clock offset well under Atlas 1s adm_handoff_window. Clock skew is timing hygiene, not a host outage."
+        : "Verify NTP/chrony upstream reachability, stratum, and slewing rate so host clocks stay well below clockSkewWarnMs and Atlas 1s adm_handoff_window. Clock skew is timing hygiene, not a host outage.",
+      isSyslog: false,
+      isClockSync: true,
+      isExperimentalPtp: isPtp,
+      clockProtocol: group.protocol,
+      ...(offsetMs !== undefined ? { offsetMs } : {}),
+      ...(worstOffsetNs !== undefined ? { offsetNs: worstOffsetNs } : {}),
+      ...(maxPathDelayNs !== undefined ? { pathDelayNs: maxPathDelayNs } : {}),
+      ...(strata.length ? { stratum: strata[strata.length - 1] } : {}),
+      ...(validGrandmasters.length
+        ? { grandmaster: validGrandmasters[validGrandmasters.length - 1] }
+        : {}),
+      ...(clockClasses.length
+        ? { clockClass: clockClasses[clockClasses.length - 1] }
+        : {}),
+      ...(ptpStates.length
+        ? { ptpState: ptpStates[ptpStates.length - 1] }
+        : {}),
+      ...(ntpSources.length
+        ? { ntpSource: ntpSources[ntpSources.length - 1] }
+        : {}),
+      ...(reaches.length ? { chronyReach: reaches[reaches.length - 1] } : {}),
+      threatensHandoffWindow,
+      indexName: group.indexName,
+      sourcetypes,
+      ...(timestamps.length ? { firstSeen: Math.min(...timestamps) } : {}),
+      ...(timestamps.length ? { lastSeen: Math.max(...timestamps) } : {}),
+    };
+
+    const hostSummary: ClockSkewHostSummary = {
+      host: group.device,
+      protocol: group.protocol,
+      ...(offsetMs !== undefined ? { offsetMs } : {}),
+      ...(worstOffsetNs !== undefined ? { offsetNs: worstOffsetNs } : {}),
+      ...(maxPathDelayNs !== undefined ? { pathDelayNs: maxPathDelayNs } : {}),
+      ...(strata.length ? { stratum: strata[strata.length - 1] } : {}),
+      ...(validGrandmasters.length
+        ? { grandmaster: validGrandmasters[validGrandmasters.length - 1] }
+        : {}),
+      ...(ptpStates.length
+        ? { ptpState: ptpStates[ptpStates.length - 1] }
+        : {}),
+      ...(ntpSources.length
+        ? { ntpSource: ntpSources[ntpSources.length - 1] }
+        : {}),
+      ...(reaches.length ? { chronyReach: reaches[reaches.length - 1] } : {}),
+      status,
+      threatensHandoffWindow,
+      ...(reasons[0] ? { reason: reasons[0] } : {}),
+    };
+
+    const timelineEvents: { event: ProtocolTimelineEvent; rowId: string }[] =
+      [];
+    for (let i = 0; i < group.events.length; i += 1) {
+      const ev = group.events[i];
+      if (ev.timestamp === undefined) continue;
+      const evOffsetMs =
+        ev.driftMs !== undefined
+          ? ev.driftMs
+          : ev.offsetNs !== undefined
+            ? ev.offsetNs / 1e6
+            : undefined;
+      const evFlagged =
+        Boolean(ev.ptpState && PTP_UNLOCKED_STATES.has(ev.ptpState)) ||
+        (evOffsetMs !== undefined &&
+          Math.abs(evOffsetMs) >= thresholds.clockSkewWarnMs) ||
+        ev.chronyReach === 0 ||
+        (ev.stratum !== undefined && (ev.stratum <= 0 || ev.stratum >= 16));
+      timelineEvents.push({
+        event: {
+          id: `clock_${rowId}_${i}_${ev.timestamp}`,
+          lane: group.device,
+          timestamp: ev.timestamp,
+          kind: evFlagged ? "attention" : "ok",
+          label: evFlagged ? findingLabel : `${protoName} sync`,
+          detail: reasons[0] ?? detailParts.join(" · "),
+        },
+        rowId,
+      });
+    }
+
+    out.push({
+      row,
+      hostSummary,
+      absOffsetMs,
+      ptpUnlockedOrFailover: ptpUnlocked || ptpFailover,
+      skewed:
+        threatensHandoffWindow || badStratum !== undefined || unreachableChrony,
+      timelineEvents,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Builds a compact `ClockSkewSummary` for Admin -> Data Health from normalized
+ * OTel `ptp`, `ntp`, and `chrony` clock-sync events.
+ */
+export function buildClockSkewSummary(options: {
+  events: readonly NormalizedClockSyncEvent[];
+  thresholds?: ResolvedMgmtPlaneThresholds;
+  outcomes?: readonly ProtocolSourceOutcome[];
+  capped?: boolean;
+  checkedAt?: number;
+}): ClockSkewSummary {
+  const thresholds = options.thresholds ?? DEFAULT_MGMT_PLANE_THRESHOLDS;
+  const outcomes = options.outcomes ?? [];
+  const capped = Boolean(options.capped);
+  const checkedAt = options.checkedAt ?? Math.floor(Date.now() / 1000);
+  const clockSyncDegraded =
+    capped ||
+    outcomes.some(
+      (o) =>
+        !isClockSyncUnqualifiedOutcome(o) &&
+        (o.state === "blocked" ||
+          o.state === "unavailable" ||
+          o.state === "partial" ||
+          Boolean(o.capped)),
+    );
+
+  if (!options.events.length) {
+    const status: ProtocolStatus = clockSyncDegraded
+      ? "unknown"
+      : CLOCK_SYNC_SCHEMA_QUALIFIED && outcomes.length > 0
+        ? "none_observed"
+        : "not_covered";
+    const summary =
+      status === "unknown"
+        ? "Clock-sync telemetry could not be confirmed due to degraded or capped metrics query."
+        : status === "none_observed"
+          ? "No OTel PTP, NTP, or chrony clock-sync metrics observed in this UTC window."
+          : CLOCK_SYNC_UNQUALIFIED_DETAIL;
+    return {
+      status,
+      summary,
+      handoffWindowMs: ATLAS_HANDOFF_WINDOW_MS,
+      warnThresholdMs: thresholds.clockSkewWarnMs,
+      hostCount: 0,
+      skewedHostCount: 0,
+      ptpUnlockedCount: 0,
+      hasExperimentalPtp: false,
+      hosts: [],
+      checkedAt,
+    };
+  }
+
+  const evaluated = evaluateClockSyncGroups({
+    clockEvents: options.events.map((event) => ({
+      event,
+      indexName: "otel_metrics",
+    })),
+    thresholds,
+    clockSyncDegraded,
+  });
+
+  const sortedHosts = evaluated
+    .map((e) => e.hostSummary)
+    .sort((a, b) => {
+      const pDiff = statusPriority(b.status) - statusPriority(a.status);
+      if (pDiff !== 0) return pDiff;
+      return (
+        Math.abs(b.offsetMs ?? 0) - Math.abs(a.offsetMs ?? 0) ||
+        a.host.localeCompare(b.host)
+      );
+    });
+
+  const skewedHostCount = evaluated.filter((e) => e.skewed).length;
+  const ptpUnlockedCount = evaluated.filter(
+    (e) => e.ptpUnlockedOrFailover,
+  ).length;
+  const absOffsets = evaluated
+    .map((e) => e.absOffsetMs)
+    .filter((v): v is number => v !== undefined);
+  const maxAbsOffsetMs = absOffsets.length
+    ? Math.max(...absOffsets)
+    : undefined;
+  const hasExperimentalPtp = sortedHosts.some((h) => h.protocol === "ptp");
+  const anyAttention = sortedHosts.some((h) => h.status === "attention");
+  const allNotCovered = sortedHosts.every((h) => h.status === "not_covered");
+
+  const status: ProtocolStatus = anyAttention
+    ? "attention"
+    : clockSyncDegraded
+      ? "unknown"
+      : allNotCovered
+        ? "not_covered"
+        : "ok";
+
+  const summary = anyAttention
+    ? `${skewedHostCount + ptpUnlockedCount > 0 ? sortedHosts.filter((h) => h.status === "attention").length : 1} of ${sortedHosts.length} clock-sync hosts need timing hygiene attention (Atlas adm_handoff_window ${ATLAS_HANDOFF_WINDOW_MS} ms).`
+    : status === "unknown"
+      ? `${sortedHosts.length} clock-sync hosts checked, but metrics query was degraded or capped.`
+      : status === "not_covered"
+        ? `${sortedHosts.length} clock-sync hosts observed without offset/lock coverage.`
+        : `All ${sortedHosts.length} clock-sync hosts within ${thresholds.clockSkewWarnMs} ms (Atlas 1s adm_handoff_window safe).`;
+
+  return {
+    status,
+    summary,
+    handoffWindowMs: ATLAS_HANDOFF_WINDOW_MS,
+    warnThresholdMs: thresholds.clockSkewWarnMs,
+    hostCount: sortedHosts.length,
+    skewedHostCount,
+    ptpUnlockedCount,
+    ...(maxAbsOffsetMs !== undefined ? { maxAbsOffsetMs } : {}),
+    hasExperimentalPtp,
+    hosts: sortedHosts.slice(0, 32),
+    checkedAt,
+  };
+}
+
+/**
+ * Extracts a compact `ClockSkewSummary` from an existing `MgmtPlaneInvestigationResult`
+ * for Admin -> Data Health integration.
+ */
+export function extractClockSkewSummary(
+  result: MgmtPlaneInvestigationResult,
+  warnThresholdMs = DEFAULT_MGMT_PLANE_THRESHOLDS.clockSkewWarnMs,
+): ClockSkewSummary {
+  if (result.clockSkew) return result.clockSkew;
+  const clockRows = result.rows.filter((r) => r.isClockSync);
+  if (!clockRows.length) {
+    const qualifiedEmpty =
+      Boolean(result.clockSyncConfigured) && CLOCK_SYNC_SCHEMA_QUALIFIED;
+    return {
+      status: qualifiedEmpty ? "none_observed" : "not_covered",
+      summary: qualifiedEmpty
+        ? "No OTel PTP, NTP, or chrony clock-sync metrics observed in this UTC window."
+        : CLOCK_SYNC_UNQUALIFIED_DETAIL,
+      handoffWindowMs: ATLAS_HANDOFF_WINDOW_MS,
+      warnThresholdMs,
+      hostCount: 0,
+      skewedHostCount: 0,
+      ptpUnlockedCount: 0,
+      hasExperimentalPtp: false,
+      hosts: [],
+      checkedAt: result.checkedAt,
+    };
+  }
+  const hosts: ClockSkewHostSummary[] = clockRows.map((r) => ({
+    host: r.targetDevice,
+    protocol: r.clockProtocol ?? "ntp",
+    ...(r.offsetMs !== undefined ? { offsetMs: r.offsetMs } : {}),
+    ...(r.offsetNs !== undefined ? { offsetNs: r.offsetNs } : {}),
+    ...(r.pathDelayNs !== undefined ? { pathDelayNs: r.pathDelayNs } : {}),
+    ...(r.stratum !== undefined ? { stratum: r.stratum } : {}),
+    ...(r.grandmaster ? { grandmaster: r.grandmaster } : {}),
+    ...(r.ptpState ? { ptpState: r.ptpState } : {}),
+    ...(r.ntpSource ? { ntpSource: r.ntpSource } : {}),
+    ...(r.chronyReach !== undefined ? { chronyReach: r.chronyReach } : {}),
+    status: r.status,
+    threatensHandoffWindow: Boolean(r.threatensHandoffWindow),
+    ...(r.reasons[0] ? { reason: r.reasons[0] } : {}),
+  }));
+  const skewedHostCount = hosts.filter((h) => h.threatensHandoffWindow).length;
+  const ptpUnlockedCount = clockRows.filter(
+    (r) =>
+      r.findingLabel === "PTP GM unlock" ||
+      r.findingLabel === "PTP GM failover",
+  ).length;
+  const absOffsets = hosts
+    .map((h) => (h.offsetMs !== undefined ? Math.abs(h.offsetMs) : undefined))
+    .filter((v): v is number => v !== undefined);
+  const maxAbsOffsetMs = absOffsets.length
+    ? Math.max(...absOffsets)
+    : undefined;
+  const anyAttention = hosts.some((h) => h.status === "attention");
+  return {
+    status: anyAttention ? "attention" : "ok",
+    summary: anyAttention
+      ? `${hosts.filter((h) => h.status === "attention").length} of ${hosts.length} clock-sync hosts need timing hygiene attention.`
+      : `All ${hosts.length} clock-sync hosts within ${warnThresholdMs} ms.`,
+    handoffWindowMs: ATLAS_HANDOFF_WINDOW_MS,
+    warnThresholdMs,
+    hostCount: hosts.length,
+    skewedHostCount,
+    ptpUnlockedCount,
+    ...(maxAbsOffsetMs !== undefined ? { maxAbsOffsetMs } : {}),
+    hasExperimentalPtp: hosts.some((h) => h.protocol === "ptp"),
+    hosts: hosts.slice(0, 32),
+    checkedAt: result.checkedAt,
+  };
+}
+
 /**
  * Pure aggregation of normalized `stream:snmp`, `stream:ftp`, `stream:netflow`,
- * and syslog receipt events into Overview rows, KPI tiles, `DistributionBar`,
- * Manager × Target `HeatMatrix`, `SwimlaneTimeline`, and a single-sentence verdict.
+ * syslog receipt, and OTel `clock_sync` events into Overview rows, KPI tiles,
+ * `DistributionBar`, Manager × Target `HeatMatrix`, `SwimlaneTimeline`, and a
+ * single-sentence verdict.
  */
 export function buildMgmtPlaneAnalysis(options: {
   events: readonly { event: NormalizedMgmtPlaneEvent; indexName: string }[];
@@ -833,10 +1857,12 @@ export function buildMgmtPlaneAnalysis(options: {
   ftpConfigured?: boolean;
   netflowConfigured?: boolean;
   syslogConfigured?: boolean;
+  clockSyncConfigured?: boolean;
   snmpOutcomes?: readonly ProtocolSourceOutcome[];
   ftpOutcomes?: readonly ProtocolSourceOutcome[];
   netflowOutcomes?: readonly ProtocolSourceOutcome[];
   syslogOutcomes?: readonly ProtocolSourceOutcome[];
+  clockSyncOutcomes?: readonly ProtocolSourceOutcome[];
   streamReadiness?: StreamReadinessEntry[];
 }): MgmtPlaneInvestigationResult {
   const {
@@ -851,16 +1877,20 @@ export function buildMgmtPlaneAnalysis(options: {
     ftpConfigured = false,
     netflowConfigured = false,
     syslogConfigured = false,
+    clockSyncConfigured = false,
     snmpOutcomes,
     ftpOutcomes,
     netflowOutcomes,
     syslogOutcomes,
+    clockSyncOutcomes,
     streamReadiness,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
 
   const anyBlocked = outcomes.some((o) => o.state === "blocked");
-  const anyUnavailable = outcomes.some((o) => o.state === "unavailable");
+  const anyUnavailable = outcomes.some(
+    (o) => o.state === "unavailable" && !isClockSyncUnqualifiedOutcome(o),
+  );
   const anyPartialOutcome = outcomes.some(
     (o) => o.state === "partial" || Boolean(o.capped),
   );
@@ -883,6 +1913,10 @@ export function buildMgmtPlaneAnalysis(options: {
     (e): e is { event: NormalizedSyslogReceiptEvent; indexName: string } =>
       isSyslogSourcetype(e.event.sourceType),
   );
+  const clockSyncEvents = events.filter(
+    (e): e is { event: NormalizedClockSyncEvent; indexName: string } =>
+      isClockSyncSourcetype(e.event.sourceType),
+  );
 
   const isSourceDegraded = (
     configured: boolean,
@@ -897,10 +1931,11 @@ export function buildMgmtPlaneAnalysis(options: {
     return (
       list.some(
         (o) =>
-          o.state === "blocked" ||
-          o.state === "unavailable" ||
-          o.state === "partial" ||
-          Boolean(o.capped),
+          !isClockSyncUnqualifiedOutcome(o) &&
+          (o.state === "blocked" ||
+            o.state === "unavailable" ||
+            o.state === "partial" ||
+            Boolean(o.capped)),
       ) ||
       (configured && srcOutcomes === undefined && capped)
     );
@@ -921,6 +1956,20 @@ export function buildMgmtPlaneAnalysis(options: {
   const ftpDegraded = isSourceDegraded(ftpConfigured, ftpOutcomes, "ftp");
   const netflowDegraded = isSourceDegraded(netflowConfigured, netflowOutcomes);
   const syslogDegraded = isSourceDegraded(syslogConfigured, syslogOutcomes);
+  const clockSyncDegraded = isSourceDegraded(
+    clockSyncConfigured,
+    clockSyncOutcomes,
+  );
+  const isClockSyncOnly =
+    (clockSyncConfigured || clockSyncEvents.length > 0) &&
+    !snmpConfigured &&
+    !ftpConfigured &&
+    !netflowConfigured &&
+    !syslogConfigured &&
+    snmpEvents.length === 0 &&
+    ftpEvents.length === 0 &&
+    netflowEvents.length === 0 &&
+    syslogEvents.length === 0;
 
   const hasActiveSnmp =
     (snmpEvents.length > 0 && !snmpDegraded) ||
@@ -931,6 +1980,19 @@ export function buildMgmtPlaneAnalysis(options: {
   const hasActiveNetflow =
     (netflowEvents.length > 0 && !netflowDegraded) ||
     isSourceHealthyComplete(netflowConfigured, netflowOutcomes);
+  const hasActiveClockSync =
+    (clockSyncEvents.length > 0 && !clockSyncDegraded) ||
+    isSourceHealthyComplete(clockSyncConfigured, clockSyncOutcomes);
+
+  const emptyClockSkew: ClockSkewSummary | undefined = clockSyncConfigured
+    ? buildClockSkewSummary({
+        events: [],
+        thresholds,
+        outcomes: clockSyncOutcomes ?? outcomes,
+        capped,
+        checkedAt: nowSec,
+      })
+    : undefined;
 
   const estimateEntries = (streamReadiness ?? []).filter(
     (e) => e.state === "estimate_only",
@@ -949,6 +2011,8 @@ export function buildMgmtPlaneAnalysis(options: {
         hasActiveFtp: false,
         hasActiveNetflow,
         hasSyslogBaseline: false,
+        ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+        ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
         kpis: [],
         distribution: [],
         rows: [],
@@ -975,6 +2039,8 @@ export function buildMgmtPlaneAnalysis(options: {
         hasActiveFtp,
         hasActiveNetflow,
         hasSyslogBaseline: false,
+        ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+        ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
         kpis: [],
         distribution: [],
         rows: [],
@@ -1003,6 +2069,8 @@ export function buildMgmtPlaneAnalysis(options: {
         hasActiveFtp,
         hasActiveNetflow,
         hasSyslogBaseline: false,
+        ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+        ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
         kpis: [],
         distribution: [],
         rows: [],
@@ -1032,6 +2100,8 @@ export function buildMgmtPlaneAnalysis(options: {
         hasActiveFtp,
         hasActiveNetflow,
         hasSyslogBaseline: false,
+        ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+        ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
         kpis: [],
         distribution: [],
         rows: [],
@@ -1060,6 +2130,8 @@ export function buildMgmtPlaneAnalysis(options: {
         hasActiveFtp: false,
         hasActiveNetflow: false,
         hasSyslogBaseline: false,
+        ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+        ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
         kpis: [],
         distribution: [],
         rows: [],
@@ -1076,16 +2148,28 @@ export function buildMgmtPlaneAnalysis(options: {
         checkedAt: nowSec,
       };
     }
+    const clockSyncUnqualified = outcomes.some((o) =>
+      isClockSyncUnqualifiedOutcome(o),
+    );
+    const clockSyncEmptyNotCovered =
+      isClockSyncOnly && (!CLOCK_SYNC_SCHEMA_QUALIFIED || clockSyncUnqualified);
     return {
-      verdict:
-        "No cleartext management traffic, legacy SNMP, or syslog receipt gaps observed in this UTC window.",
-      verdictStatus: "none_observed",
-      coverageStatus: "none_observed",
-      coverageLabel: "None observed",
+      verdict: clockSyncEmptyNotCovered
+        ? CLOCK_SYNC_UNQUALIFIED_DETAIL
+        : isClockSyncOnly
+          ? "No OTel PTP, NTP, or chrony clock-sync metrics observed in this UTC window."
+          : "No cleartext management traffic, legacy SNMP, or syslog receipt gaps observed in this UTC window.",
+      verdictStatus: clockSyncEmptyNotCovered ? "not_covered" : "none_observed",
+      coverageStatus: clockSyncEmptyNotCovered
+        ? "not_covered"
+        : "none_observed",
+      coverageLabel: clockSyncEmptyNotCovered ? "Not covered" : "None observed",
       hasActiveSnmp,
       hasActiveFtp,
       hasActiveNetflow,
       hasSyslogBaseline: false,
+      ...(clockSyncConfigured ? { clockSyncConfigured: true } : {}),
+      ...(emptyClockSkew ? { clockSkew: emptyClockSkew } : {}),
       kpis: [],
       distribution: [],
       rows: [],
@@ -1098,7 +2182,11 @@ export function buildMgmtPlaneAnalysis(options: {
       capped,
       streamReadiness,
       bannerState: "empty",
-      bannerReason: "No matching management-plane events in this UTC window.",
+      bannerReason: clockSyncEmptyNotCovered
+        ? CLOCK_SYNC_UNQUALIFIED_DETAIL
+        : isClockSyncOnly
+          ? "No matching OTel clock-sync metrics in this UTC window."
+          : "No matching management-plane events in this UTC window.",
       checkedAt: nowSec,
     };
   }
@@ -1640,6 +2728,27 @@ export function buildMgmtPlaneAnalysis(options: {
     }
   }
 
+  // 5. OTel PTP / NTP / Chrony clock-sync hygiene (opt-in sourceKind="clock_sync")
+  const evaluatedClockGroups = evaluateClockSyncGroups({
+    clockEvents: clockSyncEvents,
+    thresholds,
+    clockSyncDegraded,
+  });
+  for (const grp of evaluatedClockGroups) {
+    rows.push(grp.row);
+    timelineEntries.push(...grp.timelineEvents);
+  }
+  const clockSkew: ClockSkewSummary | undefined =
+    clockSyncConfigured || clockSyncEvents.length > 0
+      ? buildClockSkewSummary({
+          events: clockSyncEvents.map((e) => e.event),
+          thresholds,
+          outcomes: clockSyncOutcomes ?? outcomes,
+          capped,
+          checkedAt: nowSec,
+        })
+      : undefined;
+
   // Flagged-first sorting
   rows.sort((a, b) => {
     if (a.attention !== b.attention) return a.attention ? -1 : 1;
@@ -1648,6 +2757,9 @@ export function buildMgmtPlaneAnalysis(options: {
     if ((b.gapMinutes ?? 0) !== (a.gapMinutes ?? 0)) {
       return (b.gapMinutes ?? 0) - (a.gapMinutes ?? 0);
     }
+    const bOffset = b.offsetMs !== undefined ? Math.abs(b.offsetMs) : -1;
+    const aOffset = a.offsetMs !== undefined ? Math.abs(a.offsetMs) : -1;
+    if (bOffset !== aOffset) return bOffset - aOffset;
     if (b.eventCount !== a.eventCount) return b.eventCount - a.eventCount;
     return a.id.localeCompare(b.id);
   });
@@ -1675,6 +2787,12 @@ export function buildMgmtPlaneAnalysis(options: {
             (e.event.destPort !== 80 || thresholds.flagHttpPort80),
         )
         .map((e) => ({ timestamp: e.event.timestamp, value: 1 })),
+      ...evaluatedClockGroups
+        .filter((g) => g.row.attention)
+        .map((g) => ({
+          timestamp: g.row.lastSeen ?? g.row.firstSeen,
+          value: 1,
+        })),
     ],
     earliest,
     latest,
@@ -1718,107 +2836,281 @@ export function buildMgmtPlaneAnalysis(options: {
     latest,
   );
 
+  const clockSkewSpark = buildSparklineBuckets(
+    clockSyncEvents
+      .map((e) => {
+        const ms =
+          e.event.driftMs !== undefined
+            ? Math.abs(e.event.driftMs)
+            : e.event.offsetNs !== undefined
+              ? Math.abs(e.event.offsetNs / 1e6)
+              : undefined;
+        return ms !== undefined
+          ? { timestamp: e.event.timestamp, value: ms }
+          : undefined;
+      })
+      .filter((x): x is { timestamp: number | undefined; value: number } =>
+        Boolean(x),
+      ),
+    earliest,
+    latest,
+  );
+
   const allNotCovered = rows.every((r) => r.status === "not_covered");
 
-  const kpis: ProtocolKpi[] = [
-    {
-      id: "findings",
-      label: "Hygiene Findings",
-      value:
-        flaggedRows.length > 0
-          ? formatCount(flaggedRows.length)
-          : anyDegraded
-            ? "Unknown"
-            : allNotCovered
-              ? "Not covered"
-              : "0",
-      ...(flaggedRows.length > 0 || (!anyDegraded && !allNotCovered)
-        ? { unit: flaggedRows.length === 1 ? "finding" : "findings" }
-        : {}),
-      status:
-        flaggedRows.length > 0
-          ? "attention"
-          : anyDegraded
-            ? "unknown"
-            : allNotCovered
-              ? "not_covered"
-              : "ok",
-      ...(findingSpark.length ? { sparkline: findingSpark } : {}),
-    },
-    {
-      id: "snmp-legacy",
-      label: "SNMPv1/v2c & SET",
-      value:
-        snmpLegacyOrSetEventCount > 0
-          ? formatCount(snmpLegacyOrSetEventCount)
-          : snmpDegraded
-            ? "Unknown"
-            : hasActiveSnmp
-              ? "0"
-              : "Not covered",
-      ...(snmpLegacyOrSetEventCount > 0 || (hasActiveSnmp && !snmpDegraded)
-        ? { unit: snmpLegacyOrSetEventCount === 1 ? "event" : "events" }
-        : {}),
-      status:
-        snmpLegacyOrSetEventCount > 0
-          ? "attention"
-          : snmpDegraded
-            ? "unknown"
-            : hasActiveSnmp
-              ? "ok"
-              : "not_covered",
-      ...(snmpSpark.length ? { sparkline: snmpSpark } : {}),
-    },
-    {
-      id: "cleartext",
-      label: "Cleartext Sessions",
-      value:
-        cleartextSessionCount > 0
-          ? formatCount(cleartextSessionCount)
-          : cleartextDegraded
-            ? "Unknown"
-            : hasCleartextCoverage
-              ? "0"
-              : "Not covered",
-      ...(cleartextSessionCount > 0 ||
-      (hasCleartextCoverage && !cleartextDegraded)
-        ? { unit: cleartextSessionCount === 1 ? "session" : "sessions" }
-        : {}),
-      status:
-        cleartextSessionCount > 0
-          ? "attention"
-          : cleartextDegraded
-            ? "unknown"
-            : hasCleartextCoverage
-              ? "ok"
-              : "not_covered",
-      ...(cleartextSpark.length ? { sparkline: cleartextSpark } : {}),
-    },
-    {
-      id: "receipt-gaps",
-      label: "Receipt Gaps",
-      value:
-        receiptGapDevices.length > 0
-          ? formatCount(receiptGapDevices.length)
-          : syslogDegraded
-            ? "Unknown"
-            : hasSyslogBaseline
-              ? "0"
-              : "Not covered",
-      ...(receiptGapDevices.length > 0 || (hasSyslogBaseline && !syslogDegraded)
-        ? { unit: receiptGapDevices.length === 1 ? "device" : "devices" }
-        : {}),
-      status:
-        receiptGapDevices.length > 0
-          ? "attention"
-          : syslogDegraded
-            ? "unknown"
-            : hasSyslogBaseline
-              ? "ok"
-              : "not_covered",
-      ...(gapSpark.length ? { sparkline: gapSpark } : {}),
-    },
-  ];
+  const ptpRows = evaluatedClockGroups.filter(
+    (g) => g.row.clockProtocol === "ptp",
+  );
+  const skewedClockHostsCount = clockSkew?.skewedHostCount ?? 0;
+  const ptpUnlockedHostsCount = clockSkew?.ptpUnlockedCount ?? 0;
+  const maxAbsClockSkewMs = clockSkew?.maxAbsOffsetMs;
+  const hasClockSkewKpis = Boolean(clockSkew);
+
+  const kpis: ProtocolKpi[] = isClockSyncOnly
+    ? [
+        {
+          id: "findings",
+          label: "Clock-Sync Findings",
+          value:
+            flaggedRows.length > 0
+              ? formatCount(flaggedRows.length)
+              : anyDegraded
+                ? "Unknown"
+                : allNotCovered
+                  ? "Not covered"
+                  : "0",
+          ...(flaggedRows.length > 0 || (!anyDegraded && !allNotCovered)
+            ? { unit: flaggedRows.length === 1 ? "finding" : "findings" }
+            : {}),
+          status:
+            flaggedRows.length > 0
+              ? "attention"
+              : anyDegraded
+                ? "unknown"
+                : allNotCovered
+                  ? "not_covered"
+                  : "ok",
+          ...(findingSpark.length ? { sparkline: findingSpark } : {}),
+        },
+        {
+          id: "clock-skew-hosts",
+          label: "Skewed Hosts",
+          value:
+            skewedClockHostsCount > 0
+              ? formatCount(skewedClockHostsCount)
+              : clockSyncDegraded
+                ? "Unknown"
+                : hasActiveClockSync && maxAbsClockSkewMs !== undefined
+                  ? "0"
+                  : "Not covered",
+          ...(skewedClockHostsCount > 0 ||
+          (hasActiveClockSync &&
+            !clockSyncDegraded &&
+            maxAbsClockSkewMs !== undefined)
+            ? { unit: skewedClockHostsCount === 1 ? "host" : "hosts" }
+            : {}),
+          status:
+            skewedClockHostsCount > 0
+              ? "attention"
+              : clockSyncDegraded
+                ? "unknown"
+                : hasActiveClockSync && maxAbsClockSkewMs !== undefined
+                  ? "ok"
+                  : "not_covered",
+          hint: `Hosts with clock offset ≥ ${thresholds.clockSkewWarnMs} ms or threatening Atlas 1s adm_handoff_window`,
+          ...(clockSkewSpark.length ? { sparkline: clockSkewSpark } : {}),
+        },
+        {
+          id: "ptp-unlocked",
+          label: "PTP Unlocked / Failover",
+          value:
+            ptpUnlockedHostsCount > 0
+              ? formatCount(ptpUnlockedHostsCount)
+              : clockSyncDegraded && ptpRows.length > 0
+                ? "Unknown"
+                : ptpRows.length > 0 &&
+                    ptpRows.every((g) => g.row.status !== "not_covered")
+                  ? "0"
+                  : "Not covered",
+          ...(ptpUnlockedHostsCount > 0 ||
+          (ptpRows.length > 0 &&
+            !clockSyncDegraded &&
+            ptpRows.every((g) => g.row.status !== "not_covered"))
+            ? { unit: ptpUnlockedHostsCount === 1 ? "host" : "hosts" }
+            : {}),
+          status:
+            ptpUnlockedHostsCount > 0
+              ? "attention"
+              : clockSyncDegraded && ptpRows.length > 0
+                ? "unknown"
+                : ptpRows.length > 0 &&
+                    ptpRows.every((g) => g.row.status !== "not_covered")
+                  ? "ok"
+                  : "not_covered",
+          hint: "Experimental PTP grandmaster lock and failover posture",
+        },
+        {
+          id: "max-clock-skew",
+          label: "Max Clock Skew",
+          value:
+            maxAbsClockSkewMs !== undefined
+              ? maxAbsClockSkewMs >= 10
+                ? formatCount(Math.round(maxAbsClockSkewMs))
+                : maxAbsClockSkewMs.toFixed(2)
+              : clockSyncDegraded
+                ? "Unknown"
+                : "Not covered",
+          ...(maxAbsClockSkewMs !== undefined ? { unit: "ms" } : {}),
+          status:
+            maxAbsClockSkewMs !== undefined &&
+            maxAbsClockSkewMs >= thresholds.clockSkewWarnMs
+              ? "attention"
+              : clockSyncDegraded
+                ? "unknown"
+                : maxAbsClockSkewMs !== undefined
+                  ? "ok"
+                  : "not_covered",
+          hint: `Atlas adm_handoff_window is ${ATLAS_HANDOFF_WINDOW_MS} ms (1s)`,
+          ...(clockSkewSpark.length ? { sparkline: clockSkewSpark } : {}),
+        },
+      ]
+    : [
+        {
+          id: "findings",
+          label: "Hygiene Findings",
+          value:
+            flaggedRows.length > 0
+              ? formatCount(flaggedRows.length)
+              : anyDegraded
+                ? "Unknown"
+                : allNotCovered
+                  ? "Not covered"
+                  : "0",
+          ...(flaggedRows.length > 0 || (!anyDegraded && !allNotCovered)
+            ? { unit: flaggedRows.length === 1 ? "finding" : "findings" }
+            : {}),
+          status:
+            flaggedRows.length > 0
+              ? "attention"
+              : anyDegraded
+                ? "unknown"
+                : allNotCovered
+                  ? "not_covered"
+                  : "ok",
+          ...(findingSpark.length ? { sparkline: findingSpark } : {}),
+        },
+        {
+          id: "snmp-legacy",
+          label: "SNMPv1/v2c & SET",
+          value:
+            snmpLegacyOrSetEventCount > 0
+              ? formatCount(snmpLegacyOrSetEventCount)
+              : snmpDegraded
+                ? "Unknown"
+                : hasActiveSnmp
+                  ? "0"
+                  : "Not covered",
+          ...(snmpLegacyOrSetEventCount > 0 || (hasActiveSnmp && !snmpDegraded)
+            ? { unit: snmpLegacyOrSetEventCount === 1 ? "event" : "events" }
+            : {}),
+          status:
+            snmpLegacyOrSetEventCount > 0
+              ? "attention"
+              : snmpDegraded
+                ? "unknown"
+                : hasActiveSnmp
+                  ? "ok"
+                  : "not_covered",
+          ...(snmpSpark.length ? { sparkline: snmpSpark } : {}),
+        },
+        {
+          id: "cleartext",
+          label: "Cleartext Sessions",
+          value:
+            cleartextSessionCount > 0
+              ? formatCount(cleartextSessionCount)
+              : cleartextDegraded
+                ? "Unknown"
+                : hasCleartextCoverage
+                  ? "0"
+                  : "Not covered",
+          ...(cleartextSessionCount > 0 ||
+          (hasCleartextCoverage && !cleartextDegraded)
+            ? { unit: cleartextSessionCount === 1 ? "session" : "sessions" }
+            : {}),
+          status:
+            cleartextSessionCount > 0
+              ? "attention"
+              : cleartextDegraded
+                ? "unknown"
+                : hasCleartextCoverage
+                  ? "ok"
+                  : "not_covered",
+          ...(cleartextSpark.length ? { sparkline: cleartextSpark } : {}),
+        },
+        hasClockSkewKpis && !hasSyslogBaseline && receiptGapDevices.length === 0
+          ? {
+              id: "clock-skew-hosts",
+              label: "Skewed Hosts",
+              value:
+                skewedClockHostsCount + ptpUnlockedHostsCount > 0
+                  ? formatCount(
+                      evaluatedClockGroups.filter((g) => g.row.attention)
+                        .length,
+                    )
+                  : clockSyncDegraded
+                    ? "Unknown"
+                    : hasActiveClockSync
+                      ? "0"
+                      : "Not covered",
+              ...(skewedClockHostsCount + ptpUnlockedHostsCount > 0 ||
+              (hasActiveClockSync && !clockSyncDegraded)
+                ? {
+                    unit:
+                      evaluatedClockGroups.filter((g) => g.row.attention)
+                        .length === 1
+                        ? "host"
+                        : "hosts",
+                  }
+                : {}),
+              status:
+                skewedClockHostsCount + ptpUnlockedHostsCount > 0
+                  ? "attention"
+                  : clockSyncDegraded
+                    ? "unknown"
+                    : hasActiveClockSync
+                      ? "ok"
+                      : "not_covered",
+              ...(clockSkewSpark.length ? { sparkline: clockSkewSpark } : {}),
+            }
+          : {
+              id: "receipt-gaps",
+              label: "Receipt Gaps",
+              value:
+                receiptGapDevices.length > 0
+                  ? formatCount(receiptGapDevices.length)
+                  : syslogDegraded
+                    ? "Unknown"
+                    : hasSyslogBaseline
+                      ? "0"
+                      : "Not covered",
+              ...(receiptGapDevices.length > 0 ||
+              (hasSyslogBaseline && !syslogDegraded)
+                ? {
+                    unit: receiptGapDevices.length === 1 ? "device" : "devices",
+                  }
+                : {}),
+              status:
+                receiptGapDevices.length > 0
+                  ? "attention"
+                  : syslogDegraded
+                    ? "unknown"
+                    : hasSyslogBaseline
+                      ? "ok"
+                      : "not_covered",
+              ...(gapSpark.length ? { sparkline: gapSpark } : {}),
+            },
+      ];
 
   // DistributionBar by hygiene finding category (true category totals in `count`)
   const distribution: ProtocolDistributionMetric[] = [];
@@ -1869,6 +3161,23 @@ export function buildMgmtPlaneAnalysis(options: {
       status: "attention",
     });
   }
+  const flaggedClockGroups = evaluatedClockGroups.filter(
+    (g) => g.row.attention,
+  );
+  if (flaggedClockGroups.length > 0) {
+    const clockOffsetSamples = flaggedClockGroups
+      .map((g) => g.absOffsetMs ?? 0)
+      .filter((v) => Number.isFinite(v));
+    distribution.push({
+      id: "clock_skew",
+      label: "Clock skew / PTP",
+      p50: Math.round(percentile(clockOffsetSamples, 50)),
+      p95: Math.round(percentile(clockOffsetSamples, 95)),
+      count: flaggedClockGroups.length,
+      unit: "hosts",
+      status: "attention",
+    });
+  }
 
   // Matrix: Manager/Source × Target/Device
   interface MatrixBucket {
@@ -1905,7 +3214,11 @@ export function buildMgmtPlaneAnalysis(options: {
     const value =
       top.category === "receipt_gap" && top.gapMinutes !== undefined
         ? `Gap ${top.gapMinutes}m`
-        : labels.slice(0, 2).join(" · ");
+        : top.isClockSync
+          ? top.attention
+            ? top.findingLabel
+            : top.countOrGapLabel
+          : labels.slice(0, 2).join(" · ");
     const details = sorted
       .flatMap((r) => (r.reasons.length ? r.reasons : [r.detail]))
       .slice(0, 3);
@@ -1952,13 +3265,15 @@ export function buildMgmtPlaneAnalysis(options: {
 
   if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
-    verdict = `${flaggedRows.length} of ${rows.length} management ${rows.length === 1 ? "item needs" : "items need"} attention: ${lead.findingLabel} on ${lead.targetDevice}.`;
+    verdict = `${flaggedRows.length} of ${rows.length} ${isClockSyncOnly ? "clock-sync" : "management"} ${rows.length === 1 ? "item needs" : "items need"} attention: ${lead.findingLabel} on ${lead.targetDevice}.`;
     verdictStatus = "attention";
   } else if (allNotCovered) {
-    verdict = `${rows.length} observed management ${rows.length === 1 ? "item lacks" : "items lack"} SNMP version or syslog peer baseline coverage.`;
+    verdict = isClockSyncOnly
+      ? `${rows.length} observed clock-sync ${rows.length === 1 ? "host lacks" : "hosts lack"} offset or grandmaster lock coverage.`
+      : `${rows.length} observed management ${rows.length === 1 ? "item lacks" : "items lack"} SNMP version or syslog peer baseline coverage.`;
     verdictStatus = "not_covered";
   } else if (anyDegraded) {
-    verdict = `${rows.length} observed management ${rows.length === 1 ? "item" : "items"} had no flagged findings, but one or more sources were capped or degraded.`;
+    verdict = `${rows.length} observed ${isClockSyncOnly ? "clock-sync" : "management"} ${rows.length === 1 ? "item" : "items"} had no flagged findings, but one or more sources were capped or degraded.`;
     verdictStatus = "unknown";
   } else {
     const snmpRows = rows.filter(
@@ -1974,18 +3289,34 @@ export function buildMgmtPlaneAnalysis(options: {
     const coveredScopeParts: string[] = [];
     if (allSnmpOk) coveredScopeParts.push("SNMPv3 only");
     if (hasCleartextCoverage) coveredScopeParts.push("no cleartext sessions");
-    if (hasSyslogBaseline) coveredScopeParts.push("continuous syslog receipt");
+    if (hasSyslogBaseline)
+      coveredScopeParts.push(
+        `no syslog gaps among ${syslogDeviceList.length} reporting devices; silent devices are not detected`,
+      );
+    if (hasActiveClockSync && !isClockSyncOnly)
+      coveredScopeParts.push(
+        `clock-sync within ${thresholds.clockSkewWarnMs} ms`,
+      );
     const suffix = coveredScopeParts.length
       ? ` (${coveredScopeParts.join(", ")})`
       : "";
     if (hasUnknownRows) {
-      verdict = `${rows.length} observed management ${rows.length === 1 ? "item" : "items"} had no flagged findings, but one or more items had unknown version or status.`;
+      verdict = `${rows.length} observed ${isClockSyncOnly ? "clock-sync" : "management"} ${rows.length === 1 ? "item" : "items"} had no flagged findings, but one or more items had unknown version or status.`;
       verdictStatus = "unknown";
+    } else if (isClockSyncOnly) {
+      verdict = `${rows.length} of ${rows.length} clock-sync ${rows.length === 1 ? "host" : "hosts"} locked within ${thresholds.clockSkewWarnMs} ms (Atlas 1s adm_handoff_window safe).`;
+      verdictStatus = "ok";
     } else {
       verdict = `${rows.length} of ${rows.length} management ${rows.length === 1 ? "item" : "items"} healthy across covered sources${suffix}.`;
       verdictStatus = "ok";
     }
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyDegraded,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyDegraded
     ? "attention"
@@ -2032,6 +3363,10 @@ export function buildMgmtPlaneAnalysis(options: {
     hasActiveFtp,
     hasActiveNetflow,
     hasSyslogBaseline,
+    ...(clockSyncConfigured || clockSyncEvents.length > 0
+      ? { clockSyncConfigured: true }
+      : {}),
+    ...(clockSkew ? { clockSkew } : {}),
     kpis,
     distribution,
     rows,
@@ -2056,8 +3391,9 @@ export interface InvestigateMgmtPlaneOptions {
 
 /**
  * Executes the on-demand Management-Plane Hygiene investigation across configured
- * `mgmt_plane` profiles (`stream:snmp`, `stream:ftp`, `stream:netflow`, and syslog),
- * verifying `adm_protocol_profiles` fingerprint before committing results.
+ * `mgmt_plane` profiles (`stream:snmp`, `stream:ftp`, `stream:netflow`, syslog,
+ * and opt-in OTel `clock_sync`), verifying `adm_protocol_profiles` fingerprint
+ * before committing results.
  */
 export async function investigateMgmtPlane(
   client: SearchClient,
@@ -2099,6 +3435,7 @@ export async function investigateMgmtPlane(
     };
   }
 
+  // `auto` NEVER silently includes `clock_sync` (opt-in OTel metrics only).
   const snmpProfiles = scoped.filter((p) => {
     const sk = resolveMgmtPlaneThresholds(p).sourceKind;
     return sk === "stream_snmp" || sk === "auto";
@@ -2115,6 +3452,10 @@ export async function investigateMgmtPlane(
     const sk = resolveMgmtPlaneThresholds(p).sourceKind;
     return sk === "syslog" || sk === "auto";
   });
+  const clockSyncProfiles = scoped.filter((p) => {
+    const sk = resolveMgmtPlaneThresholds(p).sourceKind;
+    return sk === "clock_sync";
+  });
 
   const runProfiles = async () => {
     const outcomes: ProtocolSourceOutcome[] = [];
@@ -2122,11 +3463,20 @@ export async function investigateMgmtPlane(
     const ftpOutcomes: ProtocolSourceOutcome[] = [];
     const netflowOutcomes: ProtocolSourceOutcome[] = [];
     const syslogOutcomes: ProtocolSourceOutcome[] = [];
+    const clockSyncOutcomes: ProtocolSourceOutcome[] = [];
     const collected: { event: NormalizedMgmtPlaneEvent; indexName: string }[] =
       [];
     let capped = false;
     let unparsedRowCount = 0;
-    const chosenThresholds = resolveMgmtPlaneThresholds(scoped[0]);
+    const baseThresholds = resolveMgmtPlaneThresholds(scoped[0]);
+    const chosenThresholds: ResolvedMgmtPlaneThresholds =
+      clockSyncProfiles.length > 0
+        ? {
+            ...baseThresholds,
+            clockSkewWarnMs: resolveMgmtPlaneThresholds(clockSyncProfiles[0])
+              .clockSkewWarnMs,
+          }
+        : baseThresholds;
 
     for (const profile of snmpProfiles) {
       signal.throwIfAborted();
@@ -2239,6 +3589,89 @@ export async function investigateMgmtPlane(
       }
     }
 
+    for (const profile of clockSyncProfiles) {
+      signal.throwIfAborted();
+      if (!CLOCK_SYNC_SCHEMA_QUALIFIED) {
+        const outcome: ProtocolSourceOutcome = {
+          source: "protocol_mgmt_plane",
+          profile: profile.id,
+          state: "unavailable",
+          detail: CLOCK_SYNC_UNQUALIFIED_DETAIL,
+        };
+        outcomes.push(outcome);
+        clockSyncOutcomes.push(outcome);
+        continue;
+      }
+      const [ptpRes, ntpRes, chronyRes] = await Promise.all([
+        runBoundedMetricsSummary(client, {
+          ...buildClockSyncSummaryOptions("ptp", {
+            profile,
+            earliest: request.earliest,
+            latest: request.latest,
+            filter: request.filter,
+            maxRows: MAX_INPUT_ROWS,
+          }),
+          signal,
+          keySuffix: "clock_sync_ptp",
+        }),
+        runBoundedMetricsSummary(client, {
+          ...buildClockSyncSummaryOptions("ntp", {
+            profile,
+            earliest: request.earliest,
+            latest: request.latest,
+            filter: request.filter,
+            maxRows: MAX_INPUT_ROWS,
+          }),
+          signal,
+          keySuffix: "clock_sync_ntp",
+        }),
+        runBoundedMetricsSummary(client, {
+          ...buildClockSyncSummaryOptions("chrony", {
+            profile,
+            earliest: request.earliest,
+            latest: request.latest,
+            filter: request.filter,
+            maxRows: MAX_INPUT_ROWS,
+          }),
+          signal,
+          keySuffix: "clock_sync_chrony",
+        }),
+      ]);
+
+      const subQueries: readonly {
+        res: typeof ptpRes;
+        protocol: ClockSyncProtocol;
+      }[] = [
+        { res: ptpRes, protocol: "ptp" },
+        { res: ntpRes, protocol: "ntp" },
+        { res: chronyRes, protocol: "chrony" },
+      ];
+
+      let pushedProfileOutcome = false;
+      for (const { res, protocol } of subQueries) {
+        if (res.capped) capped = true;
+        const isDegradedOutcome =
+          res.outcome.state === "blocked" ||
+          res.outcome.state === "unavailable" ||
+          res.outcome.state === "partial" ||
+          Boolean(res.outcome.capped);
+        if (isDegradedOutcome || res.rows.length > 0) {
+          outcomes.push(res.outcome);
+          clockSyncOutcomes.push(res.outcome);
+          pushedProfileOutcome = true;
+        }
+        for (const row of res.rows) {
+          const norm = normalizeClockSyncRow(row, protocol);
+          if (norm) collected.push({ event: norm, indexName: profile.index });
+          else unparsedRowCount += 1;
+        }
+      }
+      if (!pushedProfileOutcome) {
+        outcomes.push(ptpRes.outcome);
+        clockSyncOutcomes.push(ptpRes.outcome);
+      }
+    }
+
     // Explicit Stream Estimate-mode check ONLY on explicit investigation when
     // stream:snmp or stream:ftp completed with 0 rows.
     const emptyStreamIds: ("snmp" | "ftp")[] = [];
@@ -2260,6 +3693,10 @@ export async function investigateMgmtPlane(
         client,
         emptyStreamIds,
         signal,
+        {
+          earliest: request.earliest,
+          latest: request.latest,
+        },
       );
       for (const entry of streamReadiness) {
         if (entry.state === "estimate_only") {
@@ -2284,10 +3721,12 @@ export async function investigateMgmtPlane(
       ftpConfigured: ftpProfiles.length > 0,
       netflowConfigured: netflowProfiles.length > 0,
       syslogConfigured: syslogProfiles.length > 0,
+      clockSyncConfigured: clockSyncProfiles.length > 0,
       snmpOutcomes,
       ftpOutcomes,
       netflowOutcomes,
       syslogOutcomes,
+      clockSyncOutcomes,
       streamReadiness,
     });
   };

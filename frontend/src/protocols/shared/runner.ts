@@ -1,4 +1,4 @@
-import { fingerprint } from "../../data/evidence";
+import { fingerprint, literal } from "../../data/evidence";
 import { protocolConfigClient } from "../../data/evidenceConfig";
 import { optionalJobs } from "../../data/optionalJobs";
 import {
@@ -6,7 +6,7 @@ import {
   requireNoSearchErrors,
   type SearchClient,
 } from "../../data/searchClient";
-import { parseProtocolProfiles } from "../inputs";
+import { isRotationPair, parseProtocolProfiles } from "../inputs";
 import {
   MAX_INPUT_ROWS,
   MAX_WINDOW_SECONDS,
@@ -23,6 +23,10 @@ import {
   assertNoForbiddenFieldsInSpl,
   projectRowToLensAllowlist,
 } from "./fields";
+import {
+  queuedSearchSignal,
+  SEARCH_QUEUE_TIMEOUT_DETAIL,
+} from "./searchDeadline";
 
 export type ProtocolRow = Record<string, unknown>;
 
@@ -95,7 +99,58 @@ export function selectActiveProfiles(
   const covering = scoped.filter(
     (p) => earliest >= p.validFrom && latest <= p.validUntil,
   );
-  return covering.length > 0 ? covering : scoped;
+  if (covering.length === 0) return scoped;
+  return covering.filter(
+    (p) =>
+      !covering.some(
+        (newer) =>
+          newer !== p &&
+          newer.validFrom > p.validFrom &&
+          isRotationPair(p, newer),
+      ),
+  );
+}
+
+const indexVisibility = new Map<string, Promise<boolean>>();
+
+/**
+ * Splunk returns zero events, not an error, for indexes outside the caller's
+ * searchable set. `eventcount` lists only indexes the role can search (with
+ * `count=0` for empty ones), so an absent row means the index is not visible.
+ * Cached per page session; a failed probe is treated as visible and retried.
+ */
+async function isIndexVisible(
+  client: SearchClient,
+  lens: ProtocolLensId,
+  index: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const cached = indexVisibility.get(index);
+  if (cached) return cached;
+  const probe = optionalJobs
+    .run(sourceForLens(lens), `index-visibility:${index}`, client, {
+      search: `| eventcount summarize=false index=${literal(index)} | head 1`,
+      earliest: "0",
+      latest: "now",
+      maxRows: 1,
+      allowEmpty: true,
+      overflow: "truncate",
+      signal,
+    })
+    .then((result) => result.rows.length > 0);
+  indexVisibility.set(index, probe);
+  try {
+    return await probe;
+  } catch (error) {
+    indexVisibility.delete(index);
+    if (signal.aborted) throw error;
+    return true;
+  }
+}
+
+/** Test hook: forget cached index visibility between cases. */
+export function resetIndexVisibilityCache(): void {
+  indexVisibility.clear();
 }
 
 /**
@@ -147,7 +202,7 @@ export function buildDmeWindowPredicate(
   return `((earliest=${e} latest=${l}) OR (_index_earliest=${e} _index_latest=${l}))`;
 }
 
-const DME_MAX_MODTS_LOOKBACK_SEC = 180 * 86400;
+const DME_DEFAULT_LOOKBACK_DAYS = 180;
 const DME_STATE_SNAPSHOT_WINDOW_SEC = 1800;
 
 /**
@@ -181,18 +236,20 @@ export function buildDmeSnapshotWindowPredicate(
 /**
  * Computes bounded Splunk job dispatch `earliest` / `latest` bounds for DME
  * snapshot searches so `_index_earliest` catches stable objects with older
- * `modTs` (up to 180 days before the requested window, even when the profile
- * itself was created more recently) without scanning back to epoch 0.
+ * `modTs` (the profile's `dmeLookbackDays`, default 180, before the requested
+ * window, even when the profile itself was created more recently) without
+ * scanning back to epoch 0.
  */
 export function buildDmeDispatchBounds(
-  _profile: BaseProtocolProfile,
+  profile: BaseProtocolProfile,
   earliest: number,
   latest: number,
 ): { dispatchEarliest?: string; dispatchLatest?: string } {
   if (!buildDmeWindowPredicate(earliest, latest)) return {};
+  const lookbackDays = profile.dmeLookbackDays ?? DME_DEFAULT_LOOKBACK_DAYS;
   const boundedEarliest = Math.max(
     0,
-    Math.trunc(earliest) - DME_MAX_MODTS_LOOKBACK_SEC,
+    Math.trunc(earliest) - lookbackDays * 86400,
   );
   return {
     dispatchEarliest: String(boundedEarliest),
@@ -267,8 +324,7 @@ export async function runBoundedProtocolSearch(
   }
   const queryDigest = await fingerprint([spl, maxRows, keySuffix]);
   signal.throwIfAborted();
-  const deadline = AbortSignal.timeout(35000);
-  const searchSignal = AbortSignal.any([signal, deadline]);
+  const queued = queuedSearchSignal(signal);
   const key = `${profile.source}:${profile.id}:${earliest}:${latest}:${queryDigest.slice(0, 16)}`;
   try {
     const result = await optionalJobs.run(sourceForLens(lens), key, client, {
@@ -278,7 +334,8 @@ export async function runBoundedProtocolSearch(
       maxRows,
       allowEmpty: true,
       overflow: "truncate",
-      signal: searchSignal,
+      signal: queued.signal,
+      onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, `${lens} (${profile.id})`);
     const preDedupCapped =
@@ -304,6 +361,21 @@ export async function runBoundedProtocolSearch(
       }
       return projected;
     });
+    if (
+      rows.length === 0 &&
+      client.verifiesIndexVisibility &&
+      !(await isIndexVisible(client, lens, profile.index, queued.signal))
+    ) {
+      return {
+        rows: [],
+        capped: false,
+        outcome: {
+          ...outcomeBase,
+          state: "blocked",
+          detail: `Index ${profile.index} is not visible to your role; check its searchable indexes.`,
+        },
+      };
+    }
     return {
       rows,
       capped,
@@ -340,10 +412,15 @@ export async function runBoundedProtocolSearch(
       outcome: {
         ...outcomeBase,
         state: "unavailable",
-        detail:
-          error instanceof Error ? error.message : "Protocol search failed.",
+        detail: queued.queueTimedOut()
+          ? SEARCH_QUEUE_TIMEOUT_DETAIL
+          : error instanceof Error
+            ? error.message
+            : "Protocol search failed.",
       },
     };
+  } finally {
+    queued.dispose();
   }
 }
 

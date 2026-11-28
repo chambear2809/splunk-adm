@@ -263,6 +263,10 @@ class PathTraceMacroTests(unittest.TestCase):
             "`adm_l3out_path_evidence",
         ):
             self.assertNotIn(unsafe, body)
+        self.assertIn("AS responder_bytes", body)
+        self.assertIn("AS responder_packets", body)
+        self.assertIn("tonumber(ResponderBytes)", body)
+        self.assertIn("tonumber(ResponderPackets)", body)
 
     def test_scoped_native_netflow_trace_requires_exact_nexus_profile(self):
         body = self.d["adm_path_trace_netflow(3)"]

@@ -21,41 +21,86 @@ import {
 } from "../../shared/filterSpl";
 import { formatCount, formatDurationMs } from "../../shared/format";
 import {
+  buildBoundedMstatsSummarySpl,
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+  type MetricSeriesSpec,
+} from "../../shared/metricsRunner";
+import {
   ProtocolConfigurationChangedError,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
   type StreamReadinessEntry,
 } from "../../shared/streamReadiness";
 import {
+  COREDNS_SCHEMA_QUALIFIED,
   DEFAULT_DNS_OPS_THRESHOLDS,
+  DNS_OPS_SOURCE_KINDS,
   validateDnsOpsExtra,
   type DnsOpsExtraConfig,
+  type DnsOpsSourceKind,
   type DnsOpsSourcetype,
   type ResolvedDnsOpsThresholds,
 } from "./validate";
 
 export {
   DEFAULT_DNS_OPS_THRESHOLDS,
+  DNS_OPS_SOURCE_KINDS,
   validateDnsOpsExtra,
   type DnsOpsExtraConfig,
+  type DnsOpsSourceKind,
   type DnsOpsSourcetype,
   type ResolvedDnsOpsThresholds,
 };
+
+export type DnsOpsSearchSourcetype =
+  DnsOpsSourcetype | "infoblox:dns" | "aws:route53:resolver";
+
+export type DnsOpsRawEventsSourcetype = DnsOpsSearchSourcetype | "dns_check";
+
+export type DnsOpsResolvedProfileKind = Exclude<DnsOpsSourceKind, "auto">;
+
+export function resolveDnsOpsProfileKind(
+  profile?: BaseProtocolProfile,
+): DnsOpsResolvedProfileKind {
+  const extra = profile?.extra as DnsOpsExtraConfig | undefined;
+  if (
+    extra?.sourceKind === "infoblox_dns" ||
+    extra?.sourceKind === "route53" ||
+    extra?.sourceKind === "dns_check" ||
+    extra?.sourceKind === "coredns" ||
+    extra?.sourceKind === "hubble" ||
+    extra?.sourceKind === "stream_dns"
+  ) {
+    return extra.sourceKind;
+  }
+  return extra?.sourcetype === "cilium:hubble:flow" ? "hubble" : "stream_dns";
+}
 
 export function resolveDnsOpsThresholds(
   profile?: BaseProtocolProfile,
 ): ResolvedDnsOpsThresholds {
   const extra = profile?.extra as DnsOpsExtraConfig | undefined;
+  const sourcetype: DnsOpsSourcetype =
+    extra?.sourceKind === "hubble"
+      ? "cilium:hubble:flow"
+      : extra?.sourceKind === "stream_dns"
+        ? "stream:dns"
+        : extra?.sourcetype === "cilium:hubble:flow"
+          ? "cilium:hubble:flow"
+          : DEFAULT_DNS_OPS_THRESHOLDS.sourcetype;
   return {
-    sourcetype:
-      extra?.sourcetype === "cilium:hubble:flow"
-        ? "cilium:hubble:flow"
-        : DEFAULT_DNS_OPS_THRESHOLDS.sourcetype,
+    sourcetype,
+    ...(extra?.sourceKind !== undefined
+      ? { sourceKind: extra.sourceKind }
+      : {}),
     latencyWarnMs:
       typeof extra?.latencyWarnMs === "number"
         ? extra.latencyWarnMs
@@ -109,17 +154,247 @@ export const HUBBLE_DNS_PROJECTED_FIELDS = [
   "flow.l7.dns.ttl",
 ] as const;
 
+export const INFOBLOX_DNS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "resolver",
+  "query",
+  "dns_query",
+  "query_type",
+  "qtype",
+  "reply_code",
+  "reply_code_id",
+  "rcode",
+  "message_type",
+  "response_time",
+  "time_taken",
+  "zone",
+  "view",
+  "answer",
+  "answers",
+  "ttl",
+] as const;
+
+export const ROUTE53_DNS_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "resolver",
+  "query",
+  "dns_query",
+  "query_type",
+  "qtype",
+  "rcode",
+  "reply_code",
+  "reply_code_id",
+  "answers",
+  "answer",
+] as const;
+
+export const DNS_CHECK_METRICS: readonly MetricSeriesSpec[] = [
+  {
+    metric: "dns.check.duration",
+    agg: "avg",
+    alias: "response_time",
+  },
+  {
+    metric: "dns.check.duration",
+    agg: "max",
+    alias: "p95",
+  },
+  {
+    metric: "dns.check.result",
+    agg: "latest",
+    alias: "probe_status",
+  },
+] as const;
+
 /**
- * Builds a bounded, allowlisted SPL query for `stream:dns` or `cilium:hubble:flow`.
+ * UNQUALIFIED (Splunkbase 7473 pending authenticated download): builds a
+ * bounded, allowlisted SPL query for `sourcetype="infoblox:dns"` without
+ * inventing unverified RPZ/DNSSEC fields.
+ */
+export function buildInfobloxDnsSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const predicates: string[] = [`index=${index}`, `sourcetype="infoblox:dns"`];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip"],
+      dstFields: ["dest_ip", "resolver", "host"],
+      portFields: ["dest_port", "src_port"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR resolver="${dev}")`);
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "dns_ops",
+    INFOBLOX_DNS_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${tableClause}`;
+}
+
+/**
+ * Builds a bounded, allowlisted SPL query for AWS Route 53 Resolver query logs
+ * (`sourcetype="aws:route53:resolver"`), mapping native AWS fields onto
+ * `LENS_FIELD_ALLOWLISTS.dns_ops` names after `| head`.
+ */
+export function buildRoute53DnsSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const predicates: string[] = [
+    `index=${index}`,
+    `sourcetype="aws:route53:resolver"`,
+  ];
+  predicates.push(
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "srcaddr"],
+      dstFields: ["dest_ip", "resolver", "host"],
+      portFields: ["srcport", "src_port", "dest_port"],
+    }),
+  );
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR resolver="${dev}")`);
+  }
+  const tableClause = buildAllowedFieldsClause(
+    "dns_ops",
+    ROUTE53_DNS_PROJECTED_FIELDS,
+  );
+  return (
+    `search ${predicates.join(" ")} ` +
+    `| head ${headLimit} ` +
+    `| eval dns_query=coalesce(dns_query, query_name, query), ` +
+    `src_ip=coalesce(src_ip, srcaddr), ` +
+    `resolver=coalesce(resolver, dest_ip, 'srcids.resolver_endpoint', host), ` +
+    `query_type=coalesce(query_type, qtype), ` +
+    `rcode=coalesce(rcode, reply_code) ` +
+    tableClause
+  );
+}
+
+/**
+ * Builds `metricsRunner.ts` summary options for OTel `dnscheck` receiver
+ * synthetic probe metrics (`dns.check.duration`, `dns.check.result`).
+ */
+export function buildDnsCheckSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (!options.filter?.bidirectional) {
+    if (options.filter?.src && options.filter.src !== options.filter.device) {
+      filters.push({
+        field: "host",
+        op: "=",
+        values: [options.filter.src],
+      });
+    }
+    if (options.filter?.dst) {
+      filters.push({
+        field: "resolver",
+        op: "=",
+        values: [options.filter.dst],
+      });
+    }
+  }
+  return {
+    lens: "dns_ops",
+    profile: options.profile,
+    metrics: DNS_CHECK_METRICS,
+    dimensions: ["host", "resolver"],
+    ...(filters.length ? { filters } : {}),
+    rankBy: "response_time",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildDnsCheckSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "otel-dns-check",
+    source: "protocol_dns_ops",
+    lens: "dns_ops",
+    scope: "default",
+    index: options.index ?? "otel_metrics",
+    observer: "otel-collector",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+    extra: { sourceKind: "dns_check" },
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildDnsCheckSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
+ * Builds a bounded, allowlisted SPL query for `stream:dns`, `cilium:hubble:flow`,
+ * `infoblox:dns`, or `aws:route53:resolver`.
  * Emits `| head <maxRows + 1>` before `| table <allowlisted fields>` so indexers
  * cap rows and drop `_raw` server-side without sorting the full index.
  */
 export function buildDnsOpsSearch(options: {
   index: string;
-  sourcetype: DnsOpsSourcetype;
+  sourcetype: DnsOpsSearchSourcetype;
   filter?: ProtocolFilter;
   maxRows: number;
 }): string {
+  if (options.sourcetype === "infoblox:dns") {
+    return buildInfobloxDnsSearch({
+      index: options.index,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    });
+  }
+  if (options.sourcetype === "aws:route53:resolver") {
+    return buildRoute53DnsSearch({
+      index: options.index,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    });
+  }
+
   const index = literal(options.index, 80);
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
 
@@ -196,11 +471,11 @@ export function buildDnsOpsSearch(options: {
 }
 
 /**
- * Builds a safe Splunk Search URL for raw events of a selected client→resolver pair.
+ * Builds a safe Splunk Search URL for raw events or mstats metrics of a selected pair.
  */
 export function buildDnsOpsRawEventsUrl(options: {
   index: string;
-  sourcetype: DnsOpsSourcetype;
+  sourcetype: DnsOpsRawEventsSourcetype;
   client: string;
   resolver: string;
   earliest: number;
@@ -209,10 +484,18 @@ export function buildDnsOpsRawEventsUrl(options: {
   const index = literal(options.index, 80);
   const src = literal(options.client, 128);
   const dst = literal(options.resolver, 128);
-  const q =
-    options.sourcetype === "cilium:hubble:flow"
-      ? `search index=${index} sourcetype="cilium:hubble:flow" (flow.l7.dns.query=* OR query=*) (src_ip="${src}" OR flow.IP.source="${src}" OR flow.IP.destination="${src}") (dest_ip="${dst}" OR flow.IP.destination="${dst}" OR flow.IP.source="${dst}")`
-      : `search index=${index} sourcetype="stream:dns" src_ip="${src}" dest_ip="${dst}"`;
+  let q: string;
+  if (options.sourcetype === "cilium:hubble:flow") {
+    q = `search index=${index} sourcetype="cilium:hubble:flow" (flow.l7.dns.query=* OR query=*) (src_ip="${src}" OR flow.IP.source="${src}" OR flow.IP.destination="${src}") (dest_ip="${dst}" OR flow.IP.destination="${dst}" OR flow.IP.source="${dst}")`;
+  } else if (options.sourcetype === "infoblox:dns") {
+    q = `search index=${index} sourcetype="infoblox:dns" src_ip="${src}" (dest_ip="${dst}" OR resolver="${dst}" OR host="${dst}")`;
+  } else if (options.sourcetype === "aws:route53:resolver") {
+    q = `search index=${index} sourcetype="aws:route53:resolver" (src_ip="${src}" OR srcaddr="${src}") (dest_ip="${dst}" OR resolver="${dst}" OR srcids.resolver_endpoint="${dst}" OR host="${dst}")`;
+  } else if (options.sourcetype === "dns_check") {
+    q = `| mstats avg("dns.check.duration") AS response_time max("dns.check.duration") AS p95 latest("dns.check.result") AS probe_status WHERE index=${index} AND host="${src}" AND resolver="${dst}" BY host resolver`;
+  } else {
+    q = `search index=${index} sourcetype="stream:dns" src_ip="${src}" dest_ip="${dst}"`;
+  }
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -224,8 +507,27 @@ export function buildDnsOpsRawEventsUrl(options: {
 export type CanonicalRcode =
   "NOERROR" | "NXDOMAIN" | "SERVFAIL" | "REFUSED" | "OTHER";
 
+export type ProbeCheckStatus = "pass" | "fail" | "unknown";
+
+export type DnsOpsEventSourceKind =
+  "stream_dns" | "hubble" | "infoblox_dns" | "route53" | "dns_check";
+
+export type DnsOpsRowSourceKind =
+  "stream_dns" | "hubble_only" | "infoblox_dns" | "route53" | "dns_check";
+
+export type DnsOpsSourceMode =
+  | "stream_dns"
+  | "hubble_only"
+  | "infoblox_dns"
+  | "route53"
+  | "dns_check"
+  | "mixed"
+  | "none";
+
 export interface NormalizedDnsOpsEvent {
-  sourceType: DnsOpsSourcetype;
+  sourceType: DnsOpsRawEventsSourcetype;
+  sourceKind: DnsOpsEventSourceKind;
+  isSynthetic?: boolean;
   timestamp: number | undefined;
   host: string;
   client: string;
@@ -235,6 +537,10 @@ export interface NormalizedDnsOpsEvent {
   messageTypes: string[];
   rcode?: CanonicalRcode;
   latencyMs?: number;
+  probeMaxLatencyMs?: number;
+  probeStatus?: ProbeCheckStatus;
+  zone?: string;
+  view?: string;
   answers: string[];
   ttlSeconds?: number;
 }
@@ -251,12 +557,16 @@ export interface AnswerChurnDomainSummary {
 }
 
 export interface DnsOpsPairRow {
-  /** URL-safe `ITEM_ID` matching `^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,191}$` (`client__resolver`). */
+  /** URL-safe `ITEM_ID` matching `^[A-Za-z0-9:][A-Za-z0-9._:/@[\]-]{0,191}$` (`client__resolver` or `client__resolver__probe`). */
   id: string;
   attention: boolean;
   client: string;
   resolver: string;
-  sourceKind: "stream_dns" | "hubble_only";
+  sourceKind: DnsOpsRowSourceKind;
+  isSynthetic: boolean;
+  probeStatus?: ProbeCheckStatus;
+  zone?: string;
+  view?: string;
   queryCount: number;
   responseCount: number;
   nxdomainCount: number;
@@ -293,7 +603,7 @@ export interface DnsOpsInvestigationResult {
   distribution: ProtocolDistributionMetric[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
-  sourceMode: "stream_dns" | "hubble_only" | "mixed" | "none";
+  sourceMode: DnsOpsSourceMode;
   streamReadiness?: StreamReadinessEntry;
   bannerState?:
     | "empty"
@@ -361,6 +671,23 @@ function normalizeQueryName(value: unknown): string | undefined {
   return cleaned || undefined;
 }
 
+function sanitizeIdPart(raw: string): string {
+  const cleaned = raw
+    .replace(/[^A-Za-z0-9._:/@[\]-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!cleaned) return "item";
+  return /^[A-Za-z0-9:]/.test(cleaned) ? cleaned : `d${cleaned}`;
+}
+
+function buildPairItemId(
+  client: string,
+  resolver: string,
+  isSynthetic: boolean,
+): string {
+  const base = `${sanitizeIdPart(client)}__${sanitizeIdPart(resolver)}`;
+  return (isSynthetic ? `${base}__probe` : base).slice(0, 192);
+}
+
 export function normalizeDnsRcode(
   rawCode: unknown,
   options?: { isHubbleResponse?: boolean; isRequestOnly?: boolean },
@@ -389,6 +716,39 @@ export function normalizeDnsRcode(
   return "OTHER";
 }
 
+export function normalizeProbeStatus(value: unknown): ProbeCheckStatus {
+  if (typeof value === "boolean") return value ? "pass" : "fail";
+  const num = asFiniteNumber(value);
+  if (num !== undefined) {
+    if (num === 1) return "pass";
+    if (num === 0) return "fail";
+    return "unknown";
+  }
+  const str = asString(value).toLowerCase();
+  if (!str) return "unknown";
+  if (
+    str === "pass" ||
+    str === "passed" ||
+    str === "ok" ||
+    str === "up" ||
+    str === "true" ||
+    str === "success"
+  ) {
+    return "pass";
+  }
+  if (
+    str === "fail" ||
+    str === "failed" ||
+    str === "error" ||
+    str === "down" ||
+    str === "false" ||
+    str === "timeout"
+  ) {
+    return "fail";
+  }
+  return "unknown";
+}
+
 function extractAnswers(values: unknown[]): string[] {
   const out = new Set<string>();
   for (const val of values) {
@@ -404,7 +764,13 @@ function extractAnswers(values: unknown[]): string[] {
     const obj = asObject(val);
     if (obj) {
       const candidate = asString(
-        obj.address ?? obj.answer ?? obj.ip ?? obj.target ?? obj.value,
+        obj.address ??
+          obj.answer ??
+          obj.ip ??
+          obj.target ??
+          obj.value ??
+          obj.Rdata ??
+          obj.rdata,
       );
       if (candidate) out.add(candidate.replace(/\.+$/, "").toLowerCase());
       continue;
@@ -430,21 +796,144 @@ function firstTtl(value: unknown): number | undefined {
 }
 
 /**
- * Normalizes a single allowlist-projected `stream:dns` or `cilium:hubble:flow` row.
+ * Normalizes a single allowlist-projected `stream:dns`, `cilium:hubble:flow`,
+ * `infoblox:dns`, `aws:route53:resolver`, or OTel `dns_check` `| mstats` row.
  */
 export function normalizeDnsOpsRow(
   row: ProtocolRow,
-  defaultSourcetype: DnsOpsSourcetype,
+  defaultSource: DnsOpsRawEventsSourcetype | DnsOpsEventSourceKind,
 ): NormalizedDnsOpsEvent | undefined {
   const stRaw = asString(row.sourcetype).toLowerCase();
-  const sourceType: DnsOpsSourcetype =
-    stRaw === "cilium:hubble:flow" ||
-    (defaultSourcetype === "cilium:hubble:flow" && stRaw !== "stream:dns")
-      ? "cilium:hubble:flow"
-      : "stream:dns";
-
   const timestamp = asEpochSeconds(row._time);
   const host = asString(row.host) || "unknown";
+
+  if (defaultSource === "dns_check") {
+    const client = asString(row.host);
+    const resolver = asString(row.resolver) || asString(row.dest_ip);
+    if (!client || !resolver) return undefined;
+    const rawDuration =
+      asFiniteNumber(row.response_time) ??
+      asFiniteNumber(row["dns.check.duration"]);
+    const rawMax = asFiniteNumber(row.p95);
+    const latencyMs =
+      rawDuration !== undefined && rawDuration > 0 ? rawDuration : undefined;
+    const probeMaxLatencyMs =
+      rawMax !== undefined && rawMax > 0 ? rawMax : undefined;
+    const probeStatus = normalizeProbeStatus(
+      row.probe_status ?? row["dns.check.result"],
+    );
+    return {
+      sourceType: "dns_check",
+      sourceKind: "dns_check",
+      isSynthetic: true,
+      timestamp,
+      host,
+      client,
+      resolver,
+      queryTypes: [],
+      messageTypes: [],
+      ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(probeMaxLatencyMs !== undefined ? { probeMaxLatencyMs } : {}),
+      probeStatus,
+      answers: [],
+    };
+  }
+
+  if (
+    stRaw === "infoblox:dns" ||
+    defaultSource === "infoblox:dns" ||
+    defaultSource === "infoblox_dns"
+  ) {
+    const client = asString(row.src_ip);
+    const resolver =
+      asString(row.dest_ip) || asString(row.resolver) || asString(row.host);
+    if (!client || !resolver) return undefined;
+
+    const messageTypes = asStringArray(row.message_type).map((m) =>
+      m.toUpperCase(),
+    );
+    const query = normalizeQueryName(row.dns_query ?? row.query);
+    const queryTypes = asStringArray(row.qtype ?? row.query_type).map((q) =>
+      q.toUpperCase(),
+    );
+    const rcode = normalizeDnsRcode(
+      row.rcode ?? row.reply_code ?? row.reply_code_id,
+    );
+    const rawLatency =
+      asFiniteNumber(row.response_time) ?? asFiniteNumber(row.time_taken);
+    // Infoblox 7473 is UNQUALIFIED; missing or non-positive latency stays undefined (Not covered, never 0).
+    const latencyMs =
+      rawLatency !== undefined && rawLatency > 0 ? rawLatency : undefined;
+    const zone = asString(row.zone) || undefined;
+    const view = asString(row.view) || undefined;
+    const answers = extractAnswers([row.answers, row.answer, row.host_addr]);
+    const ttlSeconds = firstTtl(row.ttl);
+
+    return {
+      sourceType: "infoblox:dns",
+      sourceKind: "infoblox_dns",
+      timestamp,
+      host,
+      client,
+      resolver,
+      ...(query ? { query } : {}),
+      queryTypes,
+      messageTypes,
+      ...(rcode ? { rcode } : {}),
+      ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(zone ? { zone } : {}),
+      ...(view ? { view } : {}),
+      answers,
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    };
+  }
+
+  if (
+    stRaw === "aws:route53:resolver" ||
+    defaultSource === "aws:route53:resolver" ||
+    defaultSource === "route53"
+  ) {
+    const srcids = asObject(row.srcids);
+    const client = asString(row.src_ip) || asString(row.srcaddr);
+    const resolver =
+      asString(row.dest_ip) ||
+      asString(row.resolver) ||
+      asString(srcids?.resolver_endpoint) ||
+      asString(row.host);
+    if (!client || !resolver) return undefined;
+
+    const query = normalizeQueryName(
+      row.dns_query ?? row.query ?? row.query_name,
+    );
+    const queryTypes = asStringArray(row.query_type ?? row.qtype).map((q) =>
+      q.toUpperCase(),
+    );
+    const rcode = normalizeDnsRcode(
+      row.rcode ?? row.reply_code ?? row.reply_code_id,
+    );
+    const answers = extractAnswers([row.answers, row.answer, row.host_addr]);
+
+    return {
+      sourceType: "aws:route53:resolver",
+      sourceKind: "route53",
+      timestamp,
+      host,
+      client,
+      resolver,
+      ...(query ? { query } : {}),
+      queryTypes,
+      messageTypes: [],
+      ...(rcode ? { rcode } : {}),
+      answers,
+    };
+  }
+
+  const sourceType: DnsOpsSourcetype =
+    stRaw === "cilium:hubble:flow" ||
+    ((defaultSource === "cilium:hubble:flow" || defaultSource === "hubble") &&
+      stRaw !== "stream:dns")
+      ? "cilium:hubble:flow"
+      : "stream:dns";
 
   if (sourceType === "cilium:hubble:flow") {
     const flow = asObject(row.flow);
@@ -497,6 +986,7 @@ export function normalizeDnsOpsRow(
 
     return {
       sourceType,
+      sourceKind: "hubble",
       timestamp,
       host,
       client,
@@ -542,6 +1032,7 @@ export function normalizeDnsOpsRow(
 
   return {
     sourceType,
+    sourceKind: "stream_dns",
     timestamp,
     host,
     client,
@@ -679,6 +1170,17 @@ function buildMatrixCellLabel(
   row: DnsOpsPairRow,
   thresholds: ResolvedDnsOpsThresholds,
 ): string {
+  if (row.isSynthetic) {
+    if (row.probeStatus === "fail") return "Probe fail";
+    if (row.attention && row.latencyP95Ms !== undefined) {
+      return `Probe ${formatDurationMs(row.latencyP95Ms)}`;
+    }
+    if (row.status === "not_covered") return "Probe (no latency)";
+    if (row.status === "unknown") return "Probe unknown";
+    return row.latencyP95Ms !== undefined
+      ? `Probe ${formatDurationMs(row.latencyP95Ms)}`
+      : "Probe OK";
+  }
   if (row.attention) {
     if (
       row.servfailPct !== undefined &&
@@ -712,9 +1214,57 @@ function buildMatrixCellLabel(
 }
 
 /**
- * Pure aggregation of normalized `stream:dns` and `cilium:hubble:flow` events
- * into Overview rows, KPI tiles, Matrix cells, resolver latency distribution,
- * and a single-sentence verdict.
+ * Counts logical DNS exchanges in `cilium:hubble:flow` events so a paired
+ * REQUEST + RESPONSE flow counts once instead of double-counting. Unmatched
+ * REQUESTs (e.g. timeouts with no RESPONSE observed) still count once.
+ */
+function countHubbleExchanges(
+  hubbleEvents: readonly NormalizedDnsOpsEvent[],
+): number {
+  const responses: NormalizedDnsOpsEvent[] = [];
+  const requests: NormalizedDnsOpsEvent[] = [];
+  let otherCount = 0;
+
+  for (const ev of hubbleEvents) {
+    const isReqType =
+      ev.messageTypes.includes("REQUEST") || ev.messageTypes.includes("QUERY");
+    const isResp =
+      ev.messageTypes.includes("RESPONSE") ||
+      (!isReqType && ev.rcode !== undefined);
+    if (isResp) {
+      responses.push(ev);
+    } else if (isReqType) {
+      requests.push(ev);
+    } else {
+      otherCount += 1;
+    }
+  }
+
+  const remainingByQuery = new Map<string, number>();
+  for (const ev of responses) {
+    const key = ev.query ?? "";
+    remainingByQuery.set(key, (remainingByQuery.get(key) ?? 0) + 1);
+  }
+
+  let unmatchedRequests = 0;
+  for (const ev of requests) {
+    const key = ev.query ?? "";
+    const available = remainingByQuery.get(key) ?? 0;
+    if (available > 0) {
+      remainingByQuery.set(key, available - 1);
+    } else {
+      unmatchedRequests += 1;
+    }
+  }
+
+  return responses.length + unmatchedRequests + otherCount;
+}
+
+/**
+ * Pure aggregation of normalized DNS telemetry (`stream:dns`, `cilium:hubble:flow`,
+ * `infoblox:dns`, `aws:route53:resolver`) and OTel `dns_check` synthetic probes.
+ * Synthetic Probe rows remain strictly isolated from passive query counts and
+ * NXDOMAIN/SERVFAIL denominators.
  */
 export function buildDnsOpsAnalysis(options: {
   events: readonly { event: NormalizedDnsOpsEvent; indexName: string }[];
@@ -811,6 +1361,57 @@ export function buildDnsOpsAnalysis(options: {
         checkedAt: nowSec,
       };
     }
+    if (anyPartial) {
+      return {
+        verdict:
+          "Sample was capped before any matching DNS events were observed — narrow the UTC window or filter.",
+        verdictStatus: "unknown",
+        coverageStatus: "unknown",
+        coverageLabel: "Capped",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        distribution: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        streamReadiness,
+        bannerState: "partial",
+        bannerReason:
+          outcomes.find((o) => o.state === "partial" && !o.capped)?.detail ??
+          "Sample was capped at 256 rows before any matching DNS row was seen — narrow the UTC window or filter.",
+        checkedAt: nowSec,
+      };
+    }
+    const unqualifiedReason = outcomes.find(
+      (o) =>
+        o.state === "complete" &&
+        typeof o.detail === "string" &&
+        /unqualified until live readback/i.test(o.detail),
+    )?.detail;
+    if (unqualifiedReason) {
+      return {
+        verdict: unqualifiedReason,
+        verdictStatus: "not_covered",
+        coverageStatus: "not_covered",
+        coverageLabel: "Not covered",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        distribution: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        streamReadiness,
+        bannerState: "empty",
+        bannerReason: unqualifiedReason,
+        checkedAt: nowSec,
+      };
+    }
     return {
       verdict: "No matching DNS events observed in this UTC window.",
       verdictStatus: "none_observed",
@@ -840,13 +1441,21 @@ export function buildDnsOpsAnalysis(options: {
     {
       client: string;
       resolver: string;
+      isSynthetic: boolean;
       events: NormalizedDnsOpsEvent[];
       indexName: string;
     }
   >();
 
   for (const entry of events) {
-    const key = `${entry.event.client}__${entry.event.resolver}`;
+    const isSynthetic =
+      entry.event.sourceKind === "dns_check" ||
+      Boolean(entry.event.isSynthetic);
+    const key = buildPairItemId(
+      entry.event.client,
+      entry.event.resolver,
+      isSynthetic,
+    );
     const existing = pairMap.get(key);
     if (existing) {
       existing.events.push(entry.event);
@@ -857,30 +1466,148 @@ export function buildDnsOpsAnalysis(options: {
       pairMap.set(key, {
         client: entry.event.client,
         resolver: entry.event.resolver,
+        isSynthetic,
         events: [entry.event],
         indexName: entry.indexName,
       });
     }
   }
 
-  const allStreamEvents = events
-    .map((e) => e.event)
-    .filter((e) => e.sourceType === "stream:dns");
-  const allHubbleEvents = events
-    .map((e) => e.event)
-    .filter((e) => e.sourceType === "cilium:hubble:flow");
-  const sourceMode: DnsOpsInvestigationResult["sourceMode"] =
-    allStreamEvents.length > 0 && allHubbleEvents.length > 0
-      ? "mixed"
-      : allStreamEvents.length > 0
-        ? "stream_dns"
-        : "hubble_only";
+  const allEvents = events.map((e) => e.event);
+  const distinctEventKinds = new Set<DnsOpsEventSourceKind>(
+    allEvents.map(
+      (e) =>
+        e.sourceKind ??
+        (e.sourceType === "cilium:hubble:flow"
+          ? "hubble"
+          : e.sourceType === "infoblox:dns"
+            ? "infoblox_dns"
+            : e.sourceType === "aws:route53:resolver"
+              ? "route53"
+              : e.sourceType === "dns_check"
+                ? "dns_check"
+                : "stream_dns"),
+    ),
+  );
+
+  let sourceMode: DnsOpsSourceMode;
+  if (distinctEventKinds.size === 1) {
+    const only = [...distinctEventKinds][0];
+    sourceMode = only === "hubble" ? "hubble_only" : only;
+  } else {
+    sourceMode = "mixed";
+  }
 
   const rows: DnsOpsPairRow[] = [];
   for (const [id, group] of pairMap.entries()) {
+    const timestamps = group.events
+      .map((e) => e.timestamp)
+      .filter((t): t is number => t !== undefined);
+
+    if (group.isSynthetic) {
+      const probeLatencies = group.events
+        .map((e) => e.latencyMs)
+        .filter((v): v is number => v !== undefined);
+      const probeMaxLatencies = group.events
+        .map((e) => e.probeMaxLatencyMs)
+        .filter((v): v is number => v !== undefined);
+      const latencyP50Ms = percentile(probeLatencies, 50);
+      const latencyP95Ms = probeMaxLatencies.length
+        ? percentile(probeMaxLatencies, 95)
+        : percentile(probeLatencies, 95);
+      const probeStatus: ProbeCheckStatus = group.events.some(
+        (e) => e.probeStatus === "fail",
+      )
+        ? "fail"
+        : group.events.some((e) => e.probeStatus === "pass")
+          ? "pass"
+          : "unknown";
+
+      const reasons: string[] = [];
+      if (probeStatus === "fail") {
+        reasons.push("Synthetic probe failed (dns.check.result = fail)");
+      }
+      if (
+        latencyP95Ms !== undefined &&
+        latencyP95Ms >= thresholds.latencyWarnMs
+      ) {
+        reasons.push(
+          `Synthetic probe latency ${formatDurationMs(latencyP95Ms)} (≥ ${thresholds.latencyWarnMs} ms)`,
+        );
+      }
+
+      const attention = reasons.length > 0;
+      const status: ProtocolStatus = attention
+        ? "attention"
+        : probeStatus === "unknown" && latencyP95Ms === undefined
+          ? "unknown"
+          : latencyP95Ms === undefined
+            ? "not_covered"
+            : "ok";
+      const rowReasons =
+        !attention && latencyP95Ms === undefined
+          ? ["Synthetic probe duration was not reported in this feed."]
+          : !attention && probeStatus === "unknown"
+            ? ["Synthetic probe result was not reported in this feed."]
+            : reasons;
+
+      rows.push({
+        id,
+        attention,
+        client: group.client,
+        resolver: group.resolver,
+        sourceKind: "dns_check",
+        isSynthetic: true,
+        probeStatus,
+        queryCount: 0,
+        responseCount: 0,
+        nxdomainCount: 0,
+        servfailCount: 0,
+        refusedCount: 0,
+        ...(latencyP50Ms !== undefined ? { latencyP50Ms } : {}),
+        ...(latencyP95Ms !== undefined ? { latencyP95Ms } : {}),
+        answerChurnCount: 0,
+        answerChurnSummary: "none",
+        answerChurnDomains: [],
+        topFailingDomains: [],
+        searchSuffixDomains: [],
+        status,
+        reasons: rowReasons,
+        indexName: group.indexName,
+        ...(timestamps.length ? { firstSeen: Math.min(...timestamps) } : {}),
+        ...(timestamps.length ? { lastSeen: Math.max(...timestamps) } : {}),
+      });
+      continue;
+    }
+
     const hasStream = group.events.some((e) => e.sourceType === "stream:dns");
-    const isHubbleOnly = !hasStream;
-    const queryCount = group.events.length;
+    const hasInfoblox = group.events.some(
+      (e) => e.sourceType === "infoblox:dns",
+    );
+    const hasRoute53 = group.events.some(
+      (e) => e.sourceType === "aws:route53:resolver",
+    );
+    const hasHubble = group.events.some(
+      (e) => e.sourceType === "cilium:hubble:flow",
+    );
+    const isHubbleOnly = hasHubble && !hasStream && !hasInfoblox && !hasRoute53;
+
+    const rowSourceKind: DnsOpsRowSourceKind = hasStream
+      ? "stream_dns"
+      : hasInfoblox
+        ? "infoblox_dns"
+        : hasRoute53
+          ? "route53"
+          : "hubble_only";
+
+    const nonHubbleEventCount = group.events.filter(
+      (e) => e.sourceType !== "cilium:hubble:flow",
+    ).length;
+    const hubbleGroupEvents = group.events.filter(
+      (e) => e.sourceType === "cilium:hubble:flow",
+    );
+    const queryCount =
+      nonHubbleEventCount + countHubbleExchanges(hubbleGroupEvents);
     const responses = group.events.filter((e) => e.rcode !== undefined);
     const responseCount = responses.length;
 
@@ -904,6 +1631,9 @@ export function buildDnsOpsAnalysis(options: {
       .filter((v): v is number => v !== undefined);
     const latencyP50Ms = percentile(latencies, 50);
     const latencyP95Ms = percentile(latencies, 95);
+
+    const zone = [...group.events].reverse().find((e) => e.zone)?.zone;
+    const view = [...group.events].reverse().find((e) => e.view)?.view;
 
     // Answer churn per queried domain
     const answersByQuery = new Map<
@@ -999,7 +1729,7 @@ export function buildDnsOpsAnalysis(options: {
     }
 
     const attention = reasons.length > 0;
-    // Never mark a Hubble-only pair green `ok` when resolver latency was not collected.
+    // Never mark a pair without latency coverage green `ok`.
     const status: ProtocolStatus = attention
       ? "attention"
       : isHubbleOnly || latencyP95Ms === undefined || responseCount === 0
@@ -1012,16 +1742,15 @@ export function buildDnsOpsAnalysis(options: {
           ? ["Resolver latency was not reported in this feed."]
           : reasons;
 
-    const timestamps = group.events
-      .map((e) => e.timestamp)
-      .filter((t): t is number => t !== undefined);
-
     rows.push({
       id,
       attention,
       client: group.client,
       resolver: group.resolver,
-      sourceKind: isHubbleOnly ? "hubble_only" : "stream_dns",
+      sourceKind: rowSourceKind,
+      isSynthetic: false,
+      ...(zone ? { zone } : {}),
+      ...(view ? { view } : {}),
       queryCount,
       responseCount,
       nxdomainCount,
@@ -1046,10 +1775,19 @@ export function buildDnsOpsAnalysis(options: {
     });
   }
 
+  const SOURCE_KIND_ORDER: Record<DnsOpsRowSourceKind, number> = {
+    stream_dns: 0,
+    infoblox_dns: 1,
+    route53: 2,
+    hubble_only: 3,
+    dns_check: 4,
+  };
+
   rows.sort((a, b) => {
     if (a.attention !== b.attention) return a.attention ? -1 : 1;
+    if (a.isSynthetic !== b.isSynthetic) return a.isSynthetic ? 1 : -1;
     if (a.sourceKind !== b.sourceKind) {
-      return a.sourceKind === "stream_dns" ? -1 : 1;
+      return SOURCE_KIND_ORDER[a.sourceKind] - SOURCE_KIND_ORDER[b.sourceKind];
     }
     const aServfail = a.servfailPct ?? -1;
     const bServfail = b.servfailPct ?? -1;
@@ -1063,154 +1801,239 @@ export function buildDnsOpsAnalysis(options: {
     return b.queryCount - a.queryCount;
   });
 
-  // KPI strip (<= 4 tiles, one metric per tile, readable units)
-  const allEvents = events.map((e) => e.event);
-  const allLatencies = allEvents
+  // Separate passive DNS events/rows from Synthetic Probe events/rows so
+  // probe rows NEVER enter passive query counts, SERVFAIL%, or NXDOMAIN% denominators.
+  const passiveEvents = allEvents.filter(
+    (e) => e.sourceKind !== "dns_check" && !e.isSynthetic,
+  );
+  const passiveRows = rows.filter((r) => !r.isSynthetic);
+  const probeRows = rows.filter((r) => r.isSynthetic);
+
+  const passiveLatencies = passiveEvents
     .map((e) => e.latencyMs)
     .filter((v): v is number => v !== undefined);
-  const overallLatencyP95 = percentile(allLatencies, 95);
+  const overallPassiveLatencyP95 = percentile(passiveLatencies, 95);
 
-  const allResponses = allEvents.filter((e) => e.rcode !== undefined);
-  const totalResponses = allResponses.length;
-  const totalServfail = allResponses.filter(
+  const passiveResponses = passiveEvents.filter((e) => e.rcode !== undefined);
+  const totalResponses = passiveResponses.length;
+  const totalServfail = passiveResponses.filter(
     (e) => e.rcode === "SERVFAIL",
   ).length;
-  const totalNxdomain = allResponses.filter(
+  const totalNxdomain = passiveResponses.filter(
     (e) => e.rcode === "NXDOMAIN",
   ).length;
   const overallServfailPct =
     totalResponses > 0 ? (totalServfail / totalResponses) * 100 : undefined;
   const overallNxdomainPct =
     totalResponses > 0 ? (totalNxdomain / totalResponses) * 100 : undefined;
-  const maxPairServfailPct = rows.reduce(
+  const maxPairServfailPct = passiveRows.reduce(
     (max, r) =>
       r.servfailPct !== undefined && r.servfailPct > max ? r.servfailPct : max,
     0,
   );
-  const maxPairNxdomainPct = rows.reduce(
+  const maxPairNxdomainPct = passiveRows.reduce(
     (max, r) =>
       r.nxdomainPct !== undefined && r.nxdomainPct > max ? r.nxdomainPct : max,
     0,
   );
   const flaggedRows = rows.filter((r) => r.attention);
+  const failingProbes = probeRows.filter((r) => r.probeStatus === "fail");
+  const flaggedProbes = probeRows.filter((r) => r.attention);
 
   const latencySpark = buildSparklineBuckets(
-    allEvents,
+    passiveEvents,
     earliest,
     latest,
     (e) => e.latencyMs,
     "p95",
   );
   const servfailSpark = buildSparklineBuckets(
-    allResponses,
+    passiveResponses,
     earliest,
     latest,
     (e) => (e.rcode === "SERVFAIL" ? 1 : 0),
     "rate",
   );
   const nxdomainSpark = buildSparklineBuckets(
-    allResponses,
+    passiveResponses,
     earliest,
     latest,
     (e) => (e.rcode === "NXDOMAIN" ? 1 : 0),
     "rate",
   );
   const errorSpark = buildSparklineBuckets(
-    allResponses,
+    passiveResponses,
     earliest,
     latest,
     (e) => (e.rcode && e.rcode !== "NOERROR" ? 1 : 0),
     "sum",
   );
 
-  const kpis: ProtocolKpi[] = [
-    {
-      id: "resolver-latency-p95",
-      label: "Resolver Latency p95",
-      value:
-        overallLatencyP95 !== undefined
-          ? overallLatencyP95 < 10
-            ? overallLatencyP95.toFixed(1)
-            : String(Math.round(overallLatencyP95))
-          : "Not covered",
-      ...(overallLatencyP95 !== undefined ? { unit: "ms" } : {}),
-      status:
-        overallLatencyP95 === undefined
-          ? "not_covered"
-          : overallLatencyP95 >= thresholds.latencyWarnMs
-            ? "attention"
-            : "ok",
-      ...(latencySpark.length ? { sparkline: latencySpark } : {}),
-    },
-    {
-      id: "servfail-rate",
-      label: "SERVFAIL Rate",
-      value:
-        overallServfailPct !== undefined
-          ? `${overallServfailPct.toFixed(1)}%`
-          : "Not covered",
-      status:
-        overallServfailPct === undefined
-          ? "not_covered"
-          : maxPairServfailPct >= thresholds.servfailWarnPct &&
-              totalServfail > 0
-            ? "attention"
-            : "ok",
-      ...(servfailSpark.length ? { sparkline: servfailSpark } : {}),
-    },
-    {
-      id: "nxdomain-rate",
-      label: "NXDOMAIN Rate",
-      value:
-        overallNxdomainPct !== undefined
-          ? `${overallNxdomainPct.toFixed(1)}%`
-          : "Not covered",
-      status:
-        overallNxdomainPct === undefined
-          ? "not_covered"
-          : maxPairNxdomainPct >= thresholds.nxdomainWarnPct &&
-              totalNxdomain > 0
-            ? "attention"
-            : "ok",
-      ...(nxdomainSpark.length ? { sparkline: nxdomainSpark } : {}),
-    },
-    {
-      id: "flagged-pairs",
-      label: "Flagged Pairs",
-      value: formatCount(flaggedRows.length),
-      unit: flaggedRows.length === 1 ? "pair" : "pairs",
-      status:
-        flaggedRows.length > 0
-          ? "attention"
-          : sourceMode === "hubble_only" || overallLatencyP95 === undefined
+  let kpis: ProtocolKpi[];
+  if (passiveRows.length === 0 && probeRows.length > 0) {
+    const probeLatencies = probeRows
+      .map((r) => r.latencyP95Ms ?? r.latencyP50Ms)
+      .filter((v): v is number => v !== undefined);
+    const probeLatencyP95 = percentile(probeLatencies, 95);
+    kpis = [
+      {
+        id: "synthetic-probe-latency",
+        label: "Synthetic Probe Latency",
+        value:
+          probeLatencyP95 !== undefined
+            ? probeLatencyP95 < 10
+              ? probeLatencyP95.toFixed(1)
+              : String(Math.round(probeLatencyP95))
+            : "Not covered",
+        ...(probeLatencyP95 !== undefined ? { unit: "ms" } : {}),
+        status:
+          probeLatencyP95 === undefined
             ? "not_covered"
-            : "ok",
-      ...(errorSpark.length ? { sparkline: errorSpark } : {}),
-    },
-  ];
+            : probeLatencyP95 >= thresholds.latencyWarnMs
+              ? "attention"
+              : "ok",
+      },
+      {
+        id: "synthetic-probe-failures",
+        label: "Synthetic Probe Failures",
+        value: formatCount(failingProbes.length),
+        unit: failingProbes.length === 1 ? "probe" : "probes",
+        status: failingProbes.length > 0 ? "attention" : "ok",
+      },
+      {
+        id: "synthetic-probes-active",
+        label: "Synthetic Probes",
+        value: formatCount(probeRows.length),
+        unit: probeRows.length === 1 ? "target" : "targets",
+        status: probeRows.every((r) => r.status === "unknown")
+          ? "unknown"
+          : "ok",
+      },
+      {
+        id: "flagged-pairs",
+        label: "Flagged Probes",
+        value: formatCount(flaggedProbes.length),
+        unit: flaggedProbes.length === 1 ? "probe" : "probes",
+        status:
+          flaggedProbes.length > 0
+            ? "attention"
+            : probeLatencyP95 === undefined
+              ? "not_covered"
+              : "ok",
+      },
+    ];
+  } else {
+    kpis = [
+      {
+        id: "resolver-latency-p95",
+        label: "Resolver Latency p95",
+        value:
+          overallPassiveLatencyP95 !== undefined
+            ? overallPassiveLatencyP95 < 10
+              ? overallPassiveLatencyP95.toFixed(1)
+              : String(Math.round(overallPassiveLatencyP95))
+            : "Not covered",
+        ...(overallPassiveLatencyP95 !== undefined ? { unit: "ms" } : {}),
+        status:
+          overallPassiveLatencyP95 === undefined
+            ? "not_covered"
+            : overallPassiveLatencyP95 >= thresholds.latencyWarnMs
+              ? "attention"
+              : "ok",
+        ...(latencySpark.length ? { sparkline: latencySpark } : {}),
+      },
+      {
+        id: "servfail-rate",
+        label: "SERVFAIL Rate",
+        value:
+          overallServfailPct !== undefined
+            ? `${overallServfailPct.toFixed(1)}%`
+            : "Not covered",
+        status:
+          overallServfailPct === undefined
+            ? "not_covered"
+            : maxPairServfailPct >= thresholds.servfailWarnPct &&
+                totalServfail > 0
+              ? "attention"
+              : "ok",
+        ...(servfailSpark.length ? { sparkline: servfailSpark } : {}),
+      },
+      {
+        id: "nxdomain-rate",
+        label: "NXDOMAIN Rate",
+        value:
+          overallNxdomainPct !== undefined
+            ? `${overallNxdomainPct.toFixed(1)}%`
+            : "Not covered",
+        status:
+          overallNxdomainPct === undefined
+            ? "not_covered"
+            : maxPairNxdomainPct >= thresholds.nxdomainWarnPct &&
+                totalNxdomain > 0
+              ? "attention"
+              : "ok",
+        ...(nxdomainSpark.length ? { sparkline: nxdomainSpark } : {}),
+      },
+      probeRows.length > 0
+        ? {
+            id: "synthetic-probes",
+            label: "Synthetic Probe",
+            value: formatCount(probeRows.length),
+            unit:
+              failingProbes.length > 0
+                ? `${failingProbes.length} failing`
+                : probeRows.length === 1
+                  ? "probe"
+                  : "probes",
+            status: flaggedProbes.length > 0 ? "attention" : "ok",
+          }
+        : {
+            id: "flagged-pairs",
+            label: "Flagged Pairs",
+            value: formatCount(flaggedRows.length),
+            unit: flaggedRows.length === 1 ? "pair" : "pairs",
+            status:
+              flaggedRows.length > 0
+                ? "attention"
+                : sourceMode === "hubble_only" ||
+                    overallPassiveLatencyP95 === undefined
+                  ? "not_covered"
+                  : "ok",
+            ...(errorSpark.length ? { sparkline: errorSpark } : {}),
+          },
+    ];
+  }
 
-  // Matrix dimensions and cells
-  const matrixRows = [...new Set(rows.map((r) => r.client))].sort((a, b) =>
+  // Matrix dimensions and cells (isolate synthetic probe rows with explicit suffix)
+  const matrixRowFor = (row: DnsOpsPairRow) =>
+    row.isSynthetic ? `${row.client} (Synthetic Probe)` : row.client;
+  const matrixRows = [...new Set(rows.map(matrixRowFor))].sort((a, b) =>
     a.localeCompare(b),
   );
   const matrixCols = [...new Set(rows.map((r) => r.resolver))].sort((a, b) =>
     a.localeCompare(b),
   );
   const matrixCells: ProtocolMatrixCell[] = rows.map((row) => ({
-    row: row.client,
+    row: matrixRowFor(row),
     col: row.resolver,
     status: row.status,
     value: buildMatrixCellLabel(row, thresholds),
-    count: row.queryCount,
-    detail: row.reasons.length
-      ? row.reasons.join("; ")
-      : "DNS latency and error rates within bounds",
+    count: row.isSynthetic ? undefined : row.queryCount,
+    detail: row.isSynthetic
+      ? `Synthetic Probe (OTel dns_check) — ${
+          row.reasons.length
+            ? row.reasons.join("; ")
+            : `probe ${row.probeStatus ?? "unknown"}`
+        }`
+      : row.reasons.length
+        ? row.reasons.join("; ")
+        : "DNS latency and error rates within bounds",
     itemId: row.id,
   }));
 
-  // Top resolvers latency p50/p95 distribution bars
+  // Top resolvers latency p50/p95 distribution bars (passive DNS only)
   const resolverGroups = new Map<string, number[]>();
-  for (const ev of allEvents) {
+  for (const ev of passiveEvents) {
     if (ev.latencyMs === undefined) continue;
     const list = resolverGroups.get(ev.resolver) ?? [];
     list.push(ev.latencyMs);
@@ -1242,10 +2065,13 @@ export function buildDnsOpsAnalysis(options: {
 
   if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
-    const leadSummary =
-      lead.servfailPct !== undefined &&
-      lead.servfailPct >= thresholds.servfailWarnPct &&
-      lead.servfailCount > 0
+    const leadSummary = lead.isSynthetic
+      ? lead.probeStatus === "fail"
+        ? "Synthetic Probe failed"
+        : `Synthetic Probe latency (${formatDurationMs(lead.latencyP95Ms)})`
+      : lead.servfailPct !== undefined &&
+          lead.servfailPct >= thresholds.servfailWarnPct &&
+          lead.servfailCount > 0
         ? `${lead.servfailPct.toFixed(1)}% SERVFAIL`
         : lead.latencyP95Ms !== undefined &&
             lead.latencyP95Ms >= thresholds.latencyWarnMs
@@ -1259,28 +2085,73 @@ export function buildDnsOpsAnalysis(options: {
               : (lead.reasons[0] ?? "exception");
     const suffixNote =
       sourceMode === "hubble_only" ? " (Hubble L7; latency not covered)" : "";
-    verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "pair needs" : "pairs need"} attention: ${leadSummary} on ${lead.client} → ${lead.resolver}${suffixNote}.`;
+    const noun =
+      sourceMode === "dns_check"
+        ? rows.length === 1
+          ? "probe needs"
+          : "probes need"
+        : rows.length === 1
+          ? "pair needs"
+          : "pairs need";
+    verdict = `${flaggedRows.length} of ${rows.length} ${noun} attention: ${leadSummary} on ${lead.client} → ${lead.resolver}${suffixNote}.`;
     verdictStatus = "attention";
-  } else if (sourceMode === "hubble_only" || overallLatencyP95 === undefined) {
+  } else if (sourceMode === "dns_check") {
+    const allUnknown = rows.every((r) => r.status === "unknown");
+    const missingLatency = rows.some((r) => r.status === "not_covered");
+    if (allUnknown) {
+      verdict = `Synthetic Probe status is unknown (${rows.length} ${rows.length === 1 ? "probe" : "probes"}).`;
+      verdictStatus = "unknown";
+    } else if (missingLatency) {
+      verdict = `Synthetic Probe passing (${rows.length} ${rows.length === 1 ? "probe" : "probes"}), but probe duration is not covered.`;
+      verdictStatus = "not_covered";
+    } else {
+      verdict = `${rows.length} of ${rows.length} Synthetic ${rows.length === 1 ? "Probe is" : "Probes are"} passing within latency bounds (not passive traffic).`;
+      verdictStatus = "ok";
+    }
+  } else if (sourceMode === "hubble_only") {
     verdict = `Hubble DNS L7 fallback only (${rows.length} ${rows.length === 1 ? "pair" : "pairs"} observed) — resolver latency is not covered.`;
     verdictStatus = "not_covered";
+  } else if (overallPassiveLatencyP95 === undefined) {
+    const sourceDesc =
+      sourceMode === "infoblox_dns"
+        ? "Infoblox DNS (UNQUALIFIED)"
+        : sourceMode === "route53"
+          ? "Route 53 Resolver"
+          : "Passive DNS";
+    verdict = `${sourceDesc} (${passiveRows.length} ${passiveRows.length === 1 ? "pair" : "pairs"} observed) — resolver latency is not covered.`;
+    verdictStatus = "not_covered";
+  } else if (probeRows.length > 0) {
+    verdict = `${passiveRows.length} passive ${passiveRows.length === 1 ? "pair" : "pairs"} and ${probeRows.length} Synthetic ${probeRows.length === 1 ? "Probe" : "Probes"} within bounds.`;
+    verdictStatus = "ok";
   } else {
     verdict = `${rows.length} of ${rows.length} ${rows.length === 1 ? "pair" : "pairs"} within resolver latency and error bounds.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
-    : sourceMode === "hubble_only"
-      ? "not_covered"
-      : "ok";
+    : verdictStatus === "unknown"
+      ? "unknown"
+      : sourceMode === "hubble_only" ||
+          (passiveRows.length > 0 && overallPassiveLatencyP95 === undefined) ||
+          (sourceMode === "dns_check" && verdictStatus === "not_covered")
+        ? "not_covered"
+        : "ok";
   const activeCount = outcomes.filter(
     (o) => o.state === "complete" || o.state === "partial",
   ).length;
   const coverageLabel =
     sourceMode === "hubble_only"
       ? "Hubble only"
-      : `${activeCount} ${activeCount === 1 ? "source" : "sources"}`;
+      : sourceMode === "dns_check"
+        ? "Synthetic Probe"
+        : `${activeCount} ${activeCount === 1 ? "source" : "sources"}`;
 
   const blockedDetail = outcomes.find((o) => o.state === "blocked")?.detail;
   const unavailableDetail = outcomes.find(
@@ -1328,7 +2199,8 @@ export interface InvestigateDnsOpsOptions {
 
 /**
  * Executes the on-demand DNS Operations investigation across configured `dns_ops`
- * profiles (`stream:dns` primary, `cilium:hubble:flow` fallback), rechecking the
+ * profiles (`stream:dns` primary, `cilium:hubble:flow` fallback, and opt-in
+ * `infoblox_dns`, `route53`, and `dns_check` synthetic probes), rechecking the
  * `adm_protocol_profiles` fingerprint to discard stale results.
  */
 export async function investigateDnsOps(
@@ -1366,12 +2238,22 @@ export async function investigateDnsOps(
     };
   }
 
-  const streamProfiles = scoped.filter(
-    (p) => resolveDnsOpsThresholds(p).sourcetype === "stream:dns",
-  );
-  const hubbleProfiles = scoped.filter(
-    (p) => resolveDnsOpsThresholds(p).sourcetype === "cilium:hubble:flow",
-  );
+  const streamProfiles: BaseProtocolProfile[] = [];
+  const hubbleProfiles: BaseProtocolProfile[] = [];
+  const infobloxProfiles: BaseProtocolProfile[] = [];
+  const route53Profiles: BaseProtocolProfile[] = [];
+  const dnsCheckProfiles: BaseProtocolProfile[] = [];
+  const corednsProfiles: BaseProtocolProfile[] = [];
+
+  for (const profile of scoped) {
+    const kind = resolveDnsOpsProfileKind(profile);
+    if (kind === "infoblox_dns") infobloxProfiles.push(profile);
+    else if (kind === "route53") route53Profiles.push(profile);
+    else if (kind === "dns_check") dnsCheckProfiles.push(profile);
+    else if (kind === "coredns") corednsProfiles.push(profile);
+    else if (kind === "hubble") hubbleProfiles.push(profile);
+    else streamProfiles.push(profile);
+  }
 
   const matchesDirectionFilter = (ev: NormalizedDnsOpsEvent): boolean =>
     matchesFlowEndpoints(request.filter, ev.client, ev.resolver);
@@ -1380,8 +2262,14 @@ export async function investigateDnsOps(
     const outcomes: ProtocolSourceOutcome[] = [];
     const collected: { event: NormalizedDnsOpsEvent; indexName: string }[] = [];
     let capped = false;
+    let streamCollectedCount = 0;
     let chosenThresholds = resolveDnsOpsThresholds(
-      streamProfiles[0] ?? hubbleProfiles[0],
+      streamProfiles[0] ??
+        infobloxProfiles[0] ??
+        route53Profiles[0] ??
+        hubbleProfiles[0] ??
+        dnsCheckProfiles[0] ??
+        corednsProfiles[0],
     );
 
     for (const profile of streamProfiles) {
@@ -1408,12 +2296,13 @@ export async function investigateDnsOps(
         const norm = normalizeDnsOpsRow(row, "stream:dns");
         if (norm && matchesDirectionFilter(norm)) {
           collected.push({ event: norm, indexName: profile.index });
+          streamCollectedCount += 1;
         }
       }
     }
 
     // Fallback to cilium:hubble:flow only when stream:dns collected 0 events.
-    if (collected.length === 0 && hubbleProfiles.length > 0) {
+    if (streamCollectedCount === 0 && hubbleProfiles.length > 0) {
       for (const profile of hubbleProfiles) {
         signal.throwIfAborted();
         if (!streamProfiles.length) {
@@ -1444,18 +2333,109 @@ export async function investigateDnsOps(
       }
     }
 
+    for (const profile of infobloxProfiles) {
+      signal.throwIfAborted();
+      const spl = buildInfobloxDnsSearch({
+        index: profile.index,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedProtocolSearch(client, {
+        lens: "dns_ops",
+        profile,
+        spl,
+        earliest: request.earliest,
+        latest: request.latest,
+        signal,
+        keySuffix: "infoblox_dns",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeDnsOpsRow(row, "infoblox:dns");
+        if (norm && matchesDirectionFilter(norm)) {
+          collected.push({ event: norm, indexName: profile.index });
+        }
+      }
+    }
+
+    for (const profile of route53Profiles) {
+      signal.throwIfAborted();
+      const spl = buildRoute53DnsSearch({
+        index: profile.index,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedProtocolSearch(client, {
+        lens: "dns_ops",
+        profile,
+        spl,
+        earliest: request.earliest,
+        latest: request.latest,
+        signal,
+        keySuffix: "route53",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeDnsOpsRow(row, "aws:route53:resolver");
+        if (norm && matchesDirectionFilter(norm)) {
+          collected.push({ event: norm, indexName: profile.index });
+        }
+      }
+    }
+
+    for (const profile of corednsProfiles) {
+      if (!COREDNS_SCHEMA_QUALIFIED) {
+        outcomes.push({
+          source: "protocol_dns_ops",
+          profile: profile.id,
+          state: "complete",
+          detail:
+            "Prometheus CoreDNS metrics are unqualified until live readback — CoreDNS telemetry is not covered.",
+        });
+      }
+    }
+
+    for (const profile of dnsCheckProfiles) {
+      signal.throwIfAborted();
+      const summaryOpts = buildDnsCheckSummaryOptions({
+        profile,
+        earliest: request.earliest,
+        latest: request.latest,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedMetricsSummary(client, {
+        ...summaryOpts,
+        signal,
+        keySuffix: "dns_check",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeDnsOpsRow(row, "dns_check");
+        if (norm && matchesDirectionFilter(norm)) {
+          collected.push({ event: norm, indexName: profile.index });
+        }
+      }
+    }
+
     // Check Stream Estimate mode ONLY when stream:dns returned 0 rows on explicit Investigate.
     let streamReadiness: StreamReadinessEntry | undefined;
     const dnsCompletedEmpty =
       streamProfiles.length > 0 &&
-      collected.every((c) => c.event.sourceType !== "stream:dns") &&
+      streamCollectedCount === 0 &&
       outcomes.some(
         (o) =>
           streamProfiles.some((sp) => sp.id === o.profile) &&
           o.state === "complete",
       );
     if (dnsCompletedEmpty && !options.skipEstimateCheck) {
-      const entries = await checkStreamEstimateMode(client, ["dns"], signal);
+      const entries = await checkStreamEstimateMode(client, ["dns"], signal, {
+        earliest: request.earliest,
+        latest: request.latest,
+      });
       streamReadiness = entries[0];
       if (streamReadiness?.state === "estimate_only") {
         outcomes.push({

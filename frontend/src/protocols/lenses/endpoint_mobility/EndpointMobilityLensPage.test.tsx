@@ -346,6 +346,7 @@ describe("EndpointMobilityLensPage", () => {
     expect(drawerHtml).toContain("Copy endpoint IP 10.10.20.42");
     expect(drawerHtml).toContain("pl-kv-list");
     expect(drawerHtml).toContain("/app/splunk_adm/search?");
+    expect(drawerHtml).toContain("Focus endpoint");
     const statusIdx = drawerHtml.indexOf("<dt>Status</dt>");
     const macsIdx = drawerHtml.indexOf("<dt>Observed MACs</dt>");
     expect(statusIdx).toBeGreaterThan(-1);
@@ -412,5 +413,147 @@ describe("EndpointMobilityLensPage", () => {
       .trim();
     const words = stripped.split(/\s+/).filter(Boolean);
     expect(words.length).toBeLessThan(60);
+  });
+
+  it("shows IPv6/NDP sourceKind in Detail Drawer and enables metricsPresets only when all active profiles are sc4snmp_ndp", () => {
+    const ndpEvent = normalizeEndpointMobilityRow(
+      {
+        _time: EARLIEST + 25,
+        host: "leaf-201",
+        sourcetype: "stream:icmp",
+        switch: "leaf-201",
+        interface: "Ethernet1/12",
+        src_ip: "fe80::66",
+        src_mac: "00:50:56:bb:00:66",
+        ndp_type: "RA",
+        icmpv6_type: 134,
+        ra_guard: "dropped",
+        vlan_id: 20,
+      },
+      0,
+    )!;
+    const ndpResult = buildEndpointMobilityAnalysis({
+      events: [{ event: ndpEvent, indexName: "netflow" }],
+      thresholds: resolveEndpointMobilityThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["ipv6_ndp"],
+    });
+    const drawerHtml = renderToStaticMarkup(
+      <EndpointMobilityLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={ndpResult.rows[0].id}
+        configuration={{
+          profiles: [{ ...PROFILE, extra: { sourceKind: "ipv6_ndp" } }],
+          fingerprint: "fp-ndp",
+        }}
+        initialResult={ndpResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain("<dt>Source kind</dt>");
+    expect(drawerHtml).toContain("ipv6_ndp");
+    expect(drawerHtml).toContain("<dt>IPv6 NDP</dt>");
+    expect(drawerHtml).toContain("1 RA Guard");
+    // Non-metrics scope keeps 15m/30m/60m presets (not 7d metrics preset)
+    expect(drawerHtml).toContain(">15m<");
+    expect(drawerHtml).not.toContain(">7d<");
+
+    const sc4snmpOnlyHtml = renderToStaticMarkup(
+      <EndpointMobilityLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={{
+          profiles: [
+            {
+              ...PROFILE,
+              id: "mob-sc4snmp",
+              index: "net_metrics",
+              extra: { sourceKind: "sc4snmp_ndp" },
+            },
+          ],
+          fingerprint: "fp-sc4",
+        }}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(sc4snmpOnlyHtml).toContain(">1d<");
+    expect(sc4snmpOnlyHtml).toContain(">7d<");
+
+    const mixedHtml = renderToStaticMarkup(
+      <EndpointMobilityLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={{
+          profiles: [
+            {
+              ...PROFILE,
+              id: "mob-sc4snmp",
+              index: "net_metrics",
+              extra: { sourceKind: "sc4snmp_ndp" },
+            },
+            {
+              ...PROFILE,
+              id: "mob-ndp",
+              index: "netflow",
+              extra: { sourceKind: "ipv6_ndp" },
+            },
+          ],
+          fingerprint: "fp-mixed",
+        }}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(mixedHtml).toContain(">15m<");
+    expect(mixedHtml).not.toContain(">7d<");
+  });
+
+  it("renders bidirectional A<->B toggle and propagates bidirectional flag to raw-events link", () => {
+    const initial = sampleMobilityResult();
+    const html = renderToStaticMarkup(
+      <EndpointMobilityLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        filter={{ src: "10.10.20.42", bidirectional: true }}
+        selectedItem="ip__10.10.20.42"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(html).toContain('data-testid="protocol-filter-bidir"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("dest_ip");
+    expect(html).toContain("target_ip");
+    expect(html).toContain("dest_mac");
+    expect(html).toContain("target_mac");
+    expect(html).toContain("0050.56AA.0001");
   });
 });

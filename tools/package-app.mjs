@@ -136,6 +136,22 @@ await copyPackableFile(
   `${stage}/docs/operators/multicast.md`,
 );
 await copyPackableFile(
+  "docs/operators/sc4s-sc4snmp-guide.md",
+  `${stage}/docs/operators/sc4s-sc4snmp-guide.md`,
+);
+await copyPackableFile(
+  "docs/operators/otel-network-collectors.md",
+  `${stage}/docs/operators/otel-network-collectors.md`,
+);
+await copyPackableFile(
+  "docs/operators/otel-streaming-telemetry.md",
+  `${stage}/docs/operators/otel-streaming-telemetry.md`,
+);
+for (const lens of IMPLEMENTED_PROTOCOL_LENSES) {
+  const guide = `operators/protocol-${lens.id.replaceAll("_", "-")}.md`;
+  await copyPackableFile(`docs/${guide}`, `${stage}/docs/${guide}`);
+}
+await copyPackableFile(
   "docs/multicast-source-qualification.md",
   `${stage}/docs/multicast-source-qualification.md`,
 );

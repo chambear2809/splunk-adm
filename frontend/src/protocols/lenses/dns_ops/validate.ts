@@ -1,7 +1,25 @@
 export type DnsOpsSourcetype = "stream:dns" | "cilium:hubble:flow";
 
+export const DNS_OPS_SOURCE_KINDS = [
+  "auto",
+  "stream_dns",
+  "hubble",
+  "infoblox_dns",
+  "route53",
+  "dns_check",
+  "coredns",
+] as const;
+
+/** Prometheus CoreDNS metrics remain live-unverified. */
+export const COREDNS_SCHEMA_QUALIFIED = false as const;
+
+export type DnsOpsSourceKind = (typeof DNS_OPS_SOURCE_KINDS)[number];
+
+const ALLOWED_SOURCE_KINDS = new Set<string>(DNS_OPS_SOURCE_KINDS);
+
 export interface DnsOpsExtraConfig {
   sourcetype?: DnsOpsSourcetype;
+  sourceKind?: DnsOpsSourceKind;
   latencyWarnMs?: number;
   nxdomainWarnPct?: number;
   servfailWarnPct?: number;
@@ -9,6 +27,7 @@ export interface DnsOpsExtraConfig {
 
 export interface ResolvedDnsOpsThresholds {
   sourcetype: DnsOpsSourcetype;
+  sourceKind?: DnsOpsSourceKind;
   latencyWarnMs: number;
   nxdomainWarnPct: number;
   servfailWarnPct: number;
@@ -23,6 +42,7 @@ export const DEFAULT_DNS_OPS_THRESHOLDS: ResolvedDnsOpsThresholds = {
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "sourcetype",
+  "sourceKind",
   "latencyWarnMs",
   "nxdomainWarnPct",
   "servfailWarnPct",
@@ -55,6 +75,17 @@ export function validateDnsOpsExtra(
       );
     }
     out.sourcetype = extra.sourcetype;
+  }
+  if (extra.sourceKind !== undefined) {
+    if (
+      typeof extra.sourceKind !== "string" ||
+      !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
+    ) {
+      throw new Error(
+        'dns_ops extra.sourceKind must be "auto", "stream_dns", "hubble", "infoblox_dns", "route53", "dns_check", or "coredns".',
+      );
+    }
+    out.sourceKind = extra.sourceKind;
   }
   if (extra.latencyWarnMs !== undefined) {
     if (

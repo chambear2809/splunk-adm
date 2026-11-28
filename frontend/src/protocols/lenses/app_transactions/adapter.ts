@@ -27,6 +27,7 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -1648,6 +1649,12 @@ export function buildAppTransactionsAnalysis(options: {
     verdict = `${rows.length} of ${rows.length} ${rows.length === 1 ? "service" : "services"} healthy across ${formatCount(totalTxns)} transactions.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
@@ -1920,6 +1927,10 @@ export async function investigateAppTransactions(
         client,
         streamIdsToCheck,
         signal,
+        {
+          earliest: request.earliest,
+          latest: request.latest,
+        },
       );
       const estimateEntries = streamReadiness.filter(
         (e) => e.state === "estimate_only",

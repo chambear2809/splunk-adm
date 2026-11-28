@@ -312,4 +312,208 @@ describe("L2ControlLensPage", () => {
     const words = stripped.split(/\s+/).filter(Boolean);
     expect(words.length).toBeLessThan(60);
   });
+
+  it("enables 1d/7d metricsPresets ONLY when active scoped profiles are all sc4snmp_metrics and renders sourceKind + UNQUALIFIED DHCPv6 + SNMP LLDP details", () => {
+    const metricsProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "l2-snmp",
+      scope: "campus:lldp",
+      index: "netmetrics",
+      extra: { sourceKind: "sc4snmp_metrics" },
+    };
+    const ibxProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "l2-ibx",
+      scope: "corp:infoblox",
+      index: "infoblox",
+      extra: { sourceKind: "infoblox_dhcp" },
+    };
+    const winProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "l2-win",
+      scope: "corp:windhcp",
+      index: "windows",
+      extra: { sourceKind: "win_dhcp" },
+    };
+    const mvProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "l2-mv",
+      scope: "dc:multivendor",
+      index: "sc4s_net",
+      extra: { sourceKind: "multi_vendor_syslog" },
+    };
+    const mixedConfig: ProtocolConfiguration = {
+      profiles: [
+        PROFILE,
+        metricsProfile,
+        ibxProfile,
+        winProfile,
+        mvProfile,
+        {
+          ...PROFILE,
+          id: "l2-mixed-syslog",
+          scope: "mixed:scope",
+          extra: { sourceKind: "syslog" },
+        },
+        {
+          ...metricsProfile,
+          id: "l2-mixed-snmp",
+          scope: "mixed:scope",
+        },
+      ],
+      fingerprint: "fp-presets",
+    };
+
+    const metricsHtml = renderToStaticMarkup(
+      <L2ControlLensPage
+        live
+        scope="campus:lldp"
+        scopes={["campus:lldp", "prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={mixedConfig}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(metricsHtml).toContain("1d");
+    expect(metricsHtml).toContain("7d");
+
+    for (const nonMetricsScope of [
+      "prod:dc1",
+      "corp:infoblox",
+      "corp:windhcp",
+      "dc:multivendor",
+      "mixed:scope",
+    ]) {
+      const eventHtml = renderToStaticMarkup(
+        <L2ControlLensPage
+          live
+          scope={nonMetricsScope}
+          scopes={["campus:lldp", nonMetricsScope]}
+          earliest={EARLIEST}
+          latest={NOW}
+          view="overview"
+          configuration={mixedConfig}
+          onChangeParams={noop}
+          onBackToHub={noop}
+          onRefreshConfig={noop}
+        />,
+      );
+      expect(eventHtml).not.toContain(">1d<");
+      expect(eventHtml).not.toContain(">7d<");
+      expect(eventHtml).toContain(">15m<");
+      expect(eventHtml).toContain(">60m<");
+    }
+
+    // Overview shows sourceKind alongside stream:dhcp and Drawer renders DHCPv6 DUID/IAADDR & Not covered lease counters
+    const dhcpMixedResult = buildL2ControlAnalysis({
+      events: [
+        {
+          event: normalizeL2ControlRow(
+            {
+              _time: EARLIEST + 40,
+              host: "ibx-grid-02.corp",
+              sourcetype: "infoblox:dhcp",
+              dest_ip: "10.20.1.11",
+              infoblox_dhcp: "no free leases in scope 10.20.30.0/24",
+            },
+            0,
+          )!,
+          indexName: "infoblox",
+        },
+        {
+          event: normalizeL2ControlRow(
+            {
+              _time: EARLIEST + 60,
+              host: "win-dhcp-02.corp",
+              sourcetype: "Dhcpv6SrvLog",
+              duid: "000100012a4b8c10005056bb2003",
+              iaaddr: "2001:db8:30::42",
+              lease_end: "2026-11-28T03:00:00Z",
+              dhcp_type: "NACK",
+            },
+            1,
+          )!,
+          indexName: "windows",
+        },
+      ],
+      thresholds: resolveL2ControlThresholds(winProfile),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_l2_control", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["infoblox_dhcp", "win_dhcp"],
+    });
+    const dhcpHtml = renderToStaticMarkup(
+      <L2ControlLensPage
+        live
+        scope="corp:windhcp"
+        scopes={["corp:windhcp"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={
+          dhcpMixedResult.rows.find((r) => r.subject === "dhcpv6")!.id
+        }
+        configuration={mixedConfig}
+        initialResult={dhcpMixedResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(dhcpHtml).toContain("infoblox_dhcp");
+    expect(dhcpHtml).toContain("win_dhcp");
+    expect(dhcpHtml).toContain("000100012a4b8c10005056bb2003");
+    expect(dhcpHtml).toContain("2001:db8:30::42");
+    expect(dhcpHtml).toContain("Not covered");
+
+    // SNMP LLDP neighbor drawer explicitly shows STP state: Not covered
+    const lldpOnlyResult = buildL2ControlAnalysis({
+      events: [
+        {
+          event: normalizeL2ControlRow(
+            {
+              host: "access-sw-01.campus",
+              interface: "GigabitEthernet1/0/48",
+              vlan: "110",
+              lldpRemSysName: "dist-sw-01.campus",
+              lldpRemPortId: "TenGigabitEthernet1/1/1",
+              dot1dBasePort: "48",
+            },
+            0,
+          )!,
+          indexName: "netmetrics",
+        },
+      ],
+      thresholds: resolveL2ControlThresholds(metricsProfile),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_l2_control", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["sc4snmp_metrics"],
+    });
+    const lldpDrawerHtml = renderToStaticMarkup(
+      <L2ControlLensPage
+        live
+        scope="campus:lldp"
+        scopes={["campus:lldp"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={lldpOnlyResult.rows[0].id}
+        configuration={mixedConfig}
+        initialResult={lldpOnlyResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(lldpDrawerHtml).toContain("dist-sw-01.campus");
+    expect(lldpDrawerHtml).toContain("TenGigabitEthernet1/1/1");
+    expect(lldpDrawerHtml).toContain("<dt>STP state</dt><dd>Not covered</dd>");
+  });
 });

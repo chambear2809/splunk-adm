@@ -334,4 +334,277 @@ describe("LbHealthLensPage", () => {
     const matches = html.match(/Not covered/g) ?? [];
     expect(matches.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("renders F5 syslog SNAT exhaustion/member mark-down drawer details and unqualified schema notice without auto-searching", () => {
+    const search = vi.fn();
+    const idleHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        client={{ search }}
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(idleHtml).toContain("Click Investigate");
+
+    // Unavailable / not_covered result never renders None observed
+    const unavailableResult: LbHealthInvestigationResult = {
+      verdict:
+        "F5 iControl REST (Splunkbase 2680 v7.0.1) is not covered — package archive is not extracted and field schema is unqualified.",
+      verdictStatus: "not_covered",
+      coverageStatus: "not_covered",
+      coverageLabel: "Not covered",
+      hasTargetTelemetry: false,
+      kpis: [],
+      distribution: [],
+      rows: [],
+      matrixRows: [],
+      matrixCols: [],
+      matrixCells: [],
+      timelineEvents: [],
+      timelineRowByEventId: {},
+      outcomes: [
+        {
+          source: "protocol_lb_health",
+          profile: "lb-prod",
+          state: "unavailable",
+          detail: "F5 iControl REST is unqualified.",
+        },
+      ],
+      capped: false,
+      bannerState: "unavailable",
+      bannerReason: "F5 iControl REST is unqualified.",
+      checkedAt: NOW,
+    };
+    const unavailableHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={unavailableResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(unavailableHtml).not.toContain("None observed");
+    expect(unavailableHtml).toContain("Not covered");
+
+    // F5 syslog + HAProxy/NetScaler unqualified drawer rendering
+    const f5SyslogLines = readFileSync(
+      "fixtures/protocols/lb_health/f5_syslog.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "f5_syslog")!,
+        indexName: "lb_logs",
+      }));
+    const haLines = readFileSync(
+      "fixtures/protocols/lb_health/haproxy_http.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "haproxy")!,
+        indexName: "lb_logs",
+      }));
+    const combined = buildLbHealthAnalysis({
+      events: [...f5SyslogLines, ...haLines],
+      thresholds: resolveLbHealthThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-prod", state: "complete" },
+      ],
+      capped: false,
+    });
+
+    const snatRow = combined.rows.find((r) => r.snatExhaustionCount > 0)!;
+    const snatDrawerHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={snatRow.id}
+        configuration={CONFIG}
+        initialResult={combined}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(snatDrawerHtml).toContain("1 SNAT exhaust");
+    expect(snatDrawerHtml).toContain("snat_pool: snat_web_egress");
+    expect(snatDrawerHtml).toContain("Not covered");
+
+    const haRow = combined.rows.find((r) => r.family === "haproxy")!;
+    const haDrawerHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={haRow.id}
+        configuration={CONFIG}
+        initialResult={combined}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(haDrawerHtml).toContain("Unqualified");
+  });
+
+  it("labels edge NGINX, Cloudflare, and Multicloud Defense rows/drawers vs internal LBs and keeps blocked/unavailable distinct from none_observed", () => {
+    const search = vi.fn();
+    const idleHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        client={{ search }}
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(idleHtml).toContain("Click Investigate");
+
+    const blockedResult: LbHealthInvestigationResult = {
+      verdict: "Source evidence could not be read for this role.",
+      verdictStatus: "unknown",
+      coverageStatus: "unknown",
+      coverageLabel: "Blocked",
+      hasTargetTelemetry: false,
+      kpis: [],
+      distribution: [],
+      rows: [],
+      matrixRows: [],
+      matrixCols: [],
+      matrixCells: [],
+      timelineEvents: [],
+      timelineRowByEventId: {},
+      outcomes: [
+        {
+          source: "protocol_lb_health",
+          profile: "lb-prod",
+          state: "blocked",
+          detail: "Access denied for edge_logs.",
+        },
+      ],
+      capped: false,
+      bannerState: "blocked",
+      bannerReason: "Access denied for edge_logs.",
+      checkedAt: NOW,
+    };
+    const blockedHtml = renderToStaticMarkup(
+      <LbHealthLensPage
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={blockedResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(blockedHtml).toContain("Blocked");
+    expect(blockedHtml).not.toContain("None observed");
+
+    const nginxLines = readFileSync(
+      "fixtures/protocols/lb_health/nginx_access.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "nginx")!,
+        indexName: "edge_logs",
+      }));
+    const cfLines = readFileSync(
+      "fixtures/protocols/lb_health/cloudflare_edge.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "cloudflare")!,
+        indexName: "edge_logs",
+      }));
+    const mcdLines = readFileSync(
+      "fixtures/protocols/lb_health/cisco_mcd.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "cisco_mcd")!,
+        indexName: "sec_logs",
+      }));
+    const mixed = buildLbHealthAnalysis({
+      events: [...nginxLines, ...cfLines, ...mcdLines],
+      thresholds: resolveLbHealthThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-prod", state: "complete" },
+      ],
+      capped: false,
+    });
+
+    const mcdBlockRow = mixed.rows.find(
+      (r) => r.family === "cisco_mcd" && r.mcdBlockCount > 0,
+    )!;
+    const html = renderToStaticMarkup(
+      <LbHealthLensPage
+        live
+        scope="prod:us-east"
+        scopes={["prod:us-east"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem={mcdBlockRow.id}
+        configuration={CONFIG}
+        initialResult={mixed}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(html).toContain("NGINX");
+    expect(html).toContain("Cloudflare");
+    expect(html).toContain("Multicloud Defense");
+    expect(html).toContain("Edge WAF / Gateway");
+    expect(html).toContain("mcd_rule: 942100 SQL Injection");
+    expect(html).not.toContain("F5 LB_FAILED");
+  });
 });

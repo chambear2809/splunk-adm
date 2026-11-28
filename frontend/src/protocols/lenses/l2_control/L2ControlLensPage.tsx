@@ -89,6 +89,7 @@ const L2_CONTROL_FILTER_FIELDS: readonly ProtocolFilterFieldSpec[] = [
   },
   { key: "vni", label: "VXLAN VNI", placeholder: "VNI", primary: true },
   { key: "dst", label: "Dest IP or MAC", placeholder: "Dest IP / MAC" },
+  { key: "iface", label: "Interface", placeholder: "Interface" },
 ];
 
 export function L2ControlLensPage({
@@ -193,6 +194,11 @@ export function L2ControlLensPage({
       }),
     [scopedProfiles],
   );
+  const isMetricsOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every(
+      (p) => resolveL2ControlThresholds(p).sourceKind === "sc4snmp_metrics",
+    );
 
   const selectedRow = useMemo(
     () =>
@@ -230,6 +236,7 @@ export function L2ControlLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -388,6 +395,11 @@ export function L2ControlLensPage({
       render: (r) => <span className="pl-mono">{r.subject}</span>,
     },
     {
+      key: "source",
+      header: "Source",
+      render: (r) => <span className="pl-mono">{r.sourceKind}</span>,
+    },
+    {
       key: "events",
       header: "Events",
       align: "right",
@@ -516,9 +528,10 @@ export function L2ControlLensPage({
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   return (
     <ProtocolLensLayout
@@ -527,6 +540,7 @@ export function L2ControlLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -629,8 +643,16 @@ export function L2ControlLensPage({
             </dd>
             <dt>VLAN / Interface</dt>
             <dd className="pl-mono">{selectedRow.subject}</dd>
+            <dt>Source kind</dt>
+            <dd className="pl-mono">{selectedRow.sourceKind}</dd>
             <dt>Sources</dt>
             <dd className="pl-mono">{selectedRow.sourcetypes.join(", ")}</dd>
+            {selectedRow.unqualified ? (
+              <>
+                <dt>Qualification</dt>
+                <dd>Unqualified (pending Splunkbase TA extraction)</dd>
+              </>
+            ) : null}
             <dt>Events / Alerts</dt>
             <dd className="pl-mono">
               {formatCount(selectedRow.eventCount)} /{" "}
@@ -648,7 +670,16 @@ export function L2ControlLensPage({
               <>
                 <dt>DHCP messages</dt>
                 <dd className="pl-mono">
-                  {`D:${selectedRow.dhcpDetails.discovers} O:${selectedRow.dhcpDetails.offers} R:${selectedRow.dhcpDetails.requests} A:${selectedRow.dhcpDetails.acks} N:${selectedRow.dhcpDetails.naks}`}
+                  {selectedRow.dhcpDetails.hasMessageCounts !== false &&
+                  selectedRow.dhcpDetails.discovers +
+                    selectedRow.dhcpDetails.offers +
+                    selectedRow.dhcpDetails.requests +
+                    selectedRow.dhcpDetails.acks +
+                    selectedRow.dhcpDetails.naks +
+                    selectedRow.dhcpDetails.declines >
+                    0
+                    ? `D:${selectedRow.dhcpDetails.discovers} O:${selectedRow.dhcpDetails.offers} R:${selectedRow.dhcpDetails.requests} A:${selectedRow.dhcpDetails.acks} N:${selectedRow.dhcpDetails.naks}`
+                    : "Not covered"}
                 </dd>
                 <dt>Client MACs</dt>
                 <dd className="pl-mono">
@@ -669,14 +700,74 @@ export function L2ControlLensPage({
                     <span className="pl-mono">—</span>
                   )}
                 </dd>
+                {selectedRow.dhcpDetails.duids?.length ? (
+                  <>
+                    <dt>DHCPv6 DUIDs</dt>
+                    <dd className="pl-mono">
+                      {selectedRow.dhcpDetails.duids.join(", ")}
+                    </dd>
+                  </>
+                ) : null}
+                {selectedRow.dhcpDetails.iaaddrs?.length ? (
+                  <>
+                    <dt>DHCPv6 IAADDRs</dt>
+                    <dd>
+                      {selectedRow.dhcpDetails.iaaddrs.map((ip, idx) => (
+                        <span key={ip}>
+                          {idx > 0 ? ", " : ""}
+                          <CopyableIp value={ip} label="iaaddr" />
+                        </span>
+                      ))}
+                    </dd>
+                  </>
+                ) : null}
+                {selectedRow.dhcpDetails.leaseEnds?.length ? (
+                  <>
+                    <dt>Lease end</dt>
+                    <dd className="pl-mono">
+                      {selectedRow.dhcpDetails.leaseEnds.join(", ")}
+                    </dd>
+                  </>
+                ) : null}
                 <dt>Lease time</dt>
                 <dd className="pl-mono">
                   {selectedRow.dhcpDetails.leaseTimesSec.length
                     ? selectedRow.dhcpDetails.leaseTimesSec
                         .map(formatLeaseDuration)
                         .join(", ")
-                    : "—"}
+                    : selectedRow.unqualified
+                      ? "Not covered"
+                      : "—"}
                 </dd>
+              </>
+            ) : selectedRow.subsystem === "DHCP" && selectedRow.unqualified ? (
+              <>
+                <dt>Lease counters</dt>
+                <dd>Not covered</dd>
+              </>
+            ) : null}
+            {selectedRow.lldpRemSysName || selectedRow.lldpRemPortId ? (
+              <>
+                <dt>LLDP neighbor</dt>
+                <dd className="pl-mono">
+                  {[selectedRow.lldpRemSysName, selectedRow.lldpRemPortId]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </dd>
+              </>
+            ) : null}
+            {selectedRow.dot1dBasePort ? (
+              <>
+                <dt>Bridge port</dt>
+                <dd className="pl-mono">{selectedRow.dot1dBasePort}</dd>
+              </>
+            ) : null}
+            {selectedRow.subsystem === "LLDP" &&
+            selectedRow.sourceKind === "sc4snmp_metrics" &&
+            !selectedRow.stpRoot ? (
+              <>
+                <dt>STP state</dt>
+                <dd>Not covered</dd>
               </>
             ) : null}
             {selectedRow.portChannel ? (
@@ -791,6 +882,7 @@ export function L2ControlLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
@@ -817,7 +909,20 @@ export function L2ControlLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = configuration.profiles.filter(
+          (p) => p.lens === "l2_control" && p.scope === nextScope,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every(
+            (p) =>
+              resolveL2ControlThresholds(p).sourceKind === "sc4snmp_metrics",
+          );
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

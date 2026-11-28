@@ -1,0 +1,10 @@
+{"_time":1764246900,"host":"tor-frr-01","k8s.cluster.name":"calico-prod-west","vrf":"default","peer":"192.0.2.10","peer_as":"65100","metric_name":"frr_bgp_peer_state","value":1}
+{"_time":1764246900,"host":"tor-frr-01","k8s.cluster.name":"calico-prod-west","vrf":"default","peer":"192.0.2.10","peer_as":"65100","metric_name":"frr_bgp_peer_prefixes_received_count","value":128}
+{"_time":1764246900,"host":"tor-frr-01","k8s.cluster.name":"calico-prod-west","vrf":"default","peer":"192.0.2.11","peer_as":"65101","metric_name":"frr_bgp_peer_state","value":0}
+{"_time":1764246900,"host":"metallb-speaker-01","k8s.cluster.name":"calico-prod-west","peer":"198.51.100.1","metric_name":"metallb_bgp_session_up","value":1}
+{"_time":1764246900,"host":"metallb-speaker-01","k8s.cluster.name":"calico-prod-west","peer":"198.51.100.1","metric_name":"metallb_bgp_announced_prefixes_total","value":12}
+{"_time":1764246900,"host":"coredns-7c65d6cfc9-h2x4l","k8s.cluster.name":"calico-prod-west","zone":".","rcode":"NOERROR","type":"A","metric_name":"coredns_dns_responses_total","value":420.5}
+{"_time":1764246900,"host":"coredns-7c65d6cfc9-h2x4l","k8s.cluster.name":"calico-prod-west","zone":"cluster.local.","rcode":"SERVFAIL","type":"AAAA","metric_name":"coredns_dns_responses_total","value":3.2}
+{"_time":1764246900,"host":"envoy-edge-01","k8s.cluster.name":"calico-prod-west","envoy_cluster_name":"checkout_8080","metric_name":"envoy_cluster_upstream_cx_active","value":34}
+{"_time":1764246900,"host":"envoy-edge-01","k8s.cluster.name":"calico-prod-west","envoy_cluster_name":"checkout_8080","metric_name":"envoy_cluster_upstream_cx_connect_fail","value":0.5}
+{"_time":1764246900,"host":"envoy-edge-01","k8s.cluster.name":"calico-prod-west","envoy_cluster_name":"checkout_8080","metric_name":"envoy_cluster_health_check_healthy","value":3}

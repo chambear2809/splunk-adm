@@ -346,4 +346,71 @@ describe("DropsLensPage", () => {
     expect(html).toContain("None observed");
     expect(html.toLowerCase()).not.toContain("delivered");
   });
+
+  it("renders <=8 columns with Enforcer column displaying native vendor labels", () => {
+    const events = [
+      ...loadFixtureEvents(
+        "fixtures/protocols/drops/juniper_srx_drops.ndjson",
+        "juniper",
+      ),
+      ...loadFixtureEvents(
+        "fixtures/protocols/drops/checkpoint_drops.ndjson",
+        "checkpoint",
+      ),
+      ...loadFixtureEvents(
+        "fixtures/protocols/drops/nsx_dfw_drops.ndjson",
+        "nsx",
+      ),
+      ...loadFixtureEvents(
+        "fixtures/protocols/drops/panos_fortigate_drops.ndjson",
+        "fw",
+      ),
+      ...loadFixtureEvents(
+        "fixtures/protocols/drops/cloudflare_mcd_drops.ndjson",
+        "edge",
+      ),
+    ];
+
+    const multiVendorResult = buildDropsAnalysis({
+      events,
+      thresholds: resolveDropsThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_drops", profile: "drops-dc1", state: "complete" },
+      ],
+      capped: false,
+    });
+
+    const html = renderToStaticMarkup(
+      <DropsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={LATEST}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={multiVendorResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+
+    const headerMatch = html.match(/<thead[^>]*>[\s\S]*?<\/thead>/);
+    const columnHeaders = headerMatch
+      ? (headerMatch[0].match(/<th\b/g) ?? []).length
+      : 0;
+    expect(columnHeaders).toBeGreaterThan(0);
+    expect(columnHeaders).toBeLessThanOrEqual(8);
+    expect(html).toContain("Enforcer");
+    expect(html).toContain("Juniper SRX");
+    expect(html).toContain("Check Point");
+    expect(html).toContain("VMware NSX DFW");
+    expect(html).toContain("PAN-OS");
+    expect(html).toContain("FortiGate");
+    expect(html).toContain("Cloudflare");
+    expect(html).toContain("Cisco Multicloud Defense");
+  });
 });

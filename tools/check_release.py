@@ -1023,7 +1023,18 @@ EXPECTED_PROTOCOL_LENS_IDS: frozenset[str] = frozenset(
         "state_events",
         "mgmt_plane",
         "lb_health",
+        "wan_tunnels",
+        "fabric_congestion",
+        "optics_hardware",
+        "network_access",
+        "remote_sase",
+        "wireless_rf",
+        "evpn_overlay",
     }
+)
+PROTOCOL_OPERATOR_GUIDES: frozenset[str] = frozenset(
+    f"splunk_adm/docs/operators/protocol-{lens_id.replace('_', '-')}.md"
+    for lens_id in EXPECTED_PROTOCOL_LENS_IDS
 )
 
 # The only web assets a release may ship. Anything else under static/ (demo
@@ -1175,6 +1186,10 @@ def _required_files(files: dict[str, bytes], version: str, registry: bytes) -> N
         "splunk_adm/docs/DNS_INGESTION_RESEARCH.md",
         "splunk_adm/docs/operators/dns-evidence.md",
         "splunk_adm/docs/operators/multicast.md",
+        "splunk_adm/docs/operators/sc4s-sc4snmp-guide.md",
+        "splunk_adm/docs/operators/otel-network-collectors.md",
+        "splunk_adm/docs/operators/otel-streaming-telemetry.md",
+        *PROTOCOL_OPERATOR_GUIDES,
         "splunk_adm/docs/multicast-source-qualification.md",
         RECOVERY_DOC_PATH,
         RETENTION_DOC_PATH,
@@ -1999,6 +2014,14 @@ def _check_watch_action(files, actions, app):
             raise ValueError(
                 f"schema qualification macro must not set iseval = 1: {current_macro}"
             )
+        elif current_macro.endswith("_schema_qualified") and re.match(
+            r"definition\s*=", stripped, flags=re.IGNORECASE
+        ):
+            val = stripped.split("=", 1)[1].strip()
+            if val != "0":
+                raise ValueError(
+                    f"schema qualification macro must ship fail-closed (definition = 0): {current_macro} (got {val!r})"
+                )
 
 
 def _check_qualified_contract(files: dict[str, bytes]) -> None:

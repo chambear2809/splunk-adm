@@ -1,0 +1,4 @@
+{"host":"edge-bgp-01.dc1","peer_ip":"198.51.100.10","bgpPeerState":6,"bgpPeerRemoteAs":65201}
+{"host":"edge-bgp-01.dc1","peer_ip":"198.51.100.11","bgpPeerState":3,"bgpPeerRemoteAs":65202}
+{"host":"edge-ospf-01.dc1","neighbor_ip":"198.51.100.12","ospfNbrState":8}
+{"host":"edge-ospf-01.dc1","neighbor_ip":"198.51.100.13","ospfNbrState":3}

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const host = {
@@ -9,15 +9,28 @@ const host = {
   "frontend/src/data/searchClient": "searchClient",
   "frontend/src/data/supplementalEvidence": "supplementalEvidence",
 } as const;
+
+function collectEcosystemFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      out.push(...collectEcosystemFiles(path));
+      continue;
+    }
+    if (/\.(tsx?|css)$/.test(entry.name) && !entry.name.includes(".test."))
+      out.push(path);
+  }
+  return out;
+}
+
 export function ecosystemAssetVersion() {
   const hash = createHash("sha256");
   const files = [
     "package-lock.json",
     "vite.ecosystem.config.ts",
     "vite.ecosystem.shared.ts",
-    ...readdirSync("frontend/src/ecosystem")
-      .filter((name) => /\.(tsx?|css)$/.test(name) && !name.includes(".test."))
-      .map((name) => `frontend/src/ecosystem/${name}`),
+    ...collectEcosystemFiles("frontend/src/ecosystem"),
     ...Object.keys(host).map((path) => `${path}.ts`),
   ];
   for (const file of files.sort())

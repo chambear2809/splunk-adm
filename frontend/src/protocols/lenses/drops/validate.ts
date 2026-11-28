@@ -1,5 +1,17 @@
 export type DropsSourceKind =
-  "ftd" | "hubble" | "nd" | "aci" | "firewall" | "auto";
+  | "ftd"
+  | "hubble"
+  | "nd"
+  | "aci"
+  | "firewall"
+  | "juniper_srx"
+  | "checkpoint"
+  | "nsx_dfw"
+  | "panos"
+  | "fortigate"
+  | "cloudflare_waf"
+  | "mcd"
+  | "auto";
 
 export interface DropsExtraConfig {
   sourceKind?: DropsSourceKind;
@@ -24,14 +36,25 @@ const ALLOWED_EXTRA_KEYS = new Set<string>([
   "dropWarnCount",
 ]);
 
-const ALLOWED_SOURCE_KINDS = new Set<DropsSourceKind>([
+export const ALLOWED_DROPS_SOURCE_KINDS: readonly DropsSourceKind[] = [
   "ftd",
   "hubble",
   "nd",
   "aci",
   "firewall",
+  "juniper_srx",
+  "checkpoint",
+  "nsx_dfw",
+  "panos",
+  "fortigate",
+  "cloudflare_waf",
+  "mcd",
   "auto",
-]);
+];
+
+const ALLOWED_SOURCE_KINDS = new Set<DropsSourceKind>(
+  ALLOWED_DROPS_SOURCE_KINDS,
+);
 
 const SOURCETYPE_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/;
 
@@ -58,7 +81,7 @@ export function validateDropsExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind as DropsSourceKind)
     ) {
       throw new Error(
-        'drops extra.sourceKind must be "ftd", "hubble", "nd", "aci", "firewall", or "auto".',
+        `drops extra.sourceKind must be one of ${ALLOWED_DROPS_SOURCE_KINDS.map((k) => `"${k}"`).join(", ")}.`,
       );
     }
     out.sourceKind = extra.sourceKind;

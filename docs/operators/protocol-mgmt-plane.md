@@ -13,6 +13,7 @@ The **Management-Plane Hygiene** lens aligns with DoD STIG and NetBrain manageme
 | Primary (Cleartext Flows) | `stream:netflow` | Splunk Stream (`streamfwd` NetFlow receiver) | Filtered before `| head` on cleartext management ports: FTP (`21`), Telnet (`23`), TFTP (`69`), SNMP (`161`/`162`), and HTTP (`80`), optionally scoped by `mgmtIps` or `filter.dst`/`filter.device`. |
 | Primary (Syslog) | `cisco:ios`, `cisco:aci` | **SC4S (Splunk Connect for Syslog)** | Recommended syslog collector for NX-OS, IOS/IOS-XE, and ACI receipt-gap monitoring (`stats max(_time) AS last_seen count BY host sourcetype`). |
 | Fallback (Syslog) | `cisco:dc:nexus9k:syslog`, `cisco:dc:aci:syslog` | Cisco DC Networking 2.0.10 TA (UDP/TCP syslog on Heavy Forwarder or SC4S `splunk_metadata.csv` override) | Pre-extracted syslog timestamps and categories when SC4S is not deployed. |
+| Opt-in Metrics (**UNQUALIFIED / Experimental PTP**) | `ptp.*`, `ntp.*`, `chrony.*` (`otel:ptp`, `otel:ntp`, `otel:chrony`) | `splunk-otel-collector` v0.163.1+ metrics index (`sourceKind: "clock_sync"`) | **UNQUALIFIED / not live-verified**: `CLOCK_SYNC_SCHEMA_QUALIFIED=false` skips `| mstats` and returns **Not covered** until live collector readback. After that flag flips, isolated `| mstats` summaries cover PTP grandmaster lock/failover, nanosecond offset & path delay, and NTP/chrony stratum & drift vs. Atlas's 1,000 ms `adm_handoff_window`. |
 
 ## 2. Syslog Collection & Receipt Gap Semantics (SC4S Primary vs. UDP Fallback)
 
@@ -35,6 +36,18 @@ A syslog **Receipt gap** means a device stopped delivering syslog events for at 
 - A device logging buffer or `logging source-interface` change, or simply a quiet control plane
 
 If fewer than 2 devices report syslog in the selected UTC window, Application Atlas cannot establish a peer baseline and marks receipt-gap coverage **Not covered** (informational only — never a false-positive alert).
+
+### Clock-Sync Hygiene (`sourceKind: "clock_sync"`) — UNQUALIFIED / Not Live-Verified
+
+The optional `clock_sync` source kind is fail-closed until live collector readback (`CLOCK_SYNC_SCHEMA_QUALIFIED=false`): Investigate skips isolated `| mstats` and reports **Not covered**, never **None observed** or **OK**. After the flag flips, it monitors time-synchronization hygiene from `splunk-otel-collector` `v0.163.1+` metrics indexes using isolated `| mstats` searches (never mixed into event searches, and **never** dispatched automatically under `sourceKind: "auto"`):
+
+- **Experimental PTP (`otel:ptp`):** Tracks PTP grandmaster lock state (`ptp_state`), IEEE 1588 `clock_class`, grandmaster failover (multiple `grandmaster` IDs per host in the window), `offset_ns`, and `path_delay_ns`. UI rows carry an **Experimental PTP** badge because the OTel collector PTP metric schema is **UNQUALIFIED / not live-verified**.
+- **NTP & Chrony (`otel:ntp`, `otel:chrony`):** Tracks `stratum`, `drift_ms`, `ntp_source`, and `chrony_reach` (including `chrony_reach=0` unreachable or `stratum=16` unsynchronized peers).
+- **Atlas `adm_handoff_window` Guardrail:** Flags any host whose clock offset meets or exceeds `clockSkewWarnMs` (default `500` ms) or threatens Atlas's `1,000` ms `adm_handoff_window` for cross-source event/trace correlation.
+- **Hygiene, Never "Device Down":** Just like syslog receipt gaps, clock skew, grandmaster unlock, and unreachable NTP/chrony sources indicate **timing/telemetry hygiene degradation** — never that a host is down.
+- **Admin → Data health:** the Data Health page shows a static **Clock-sync hygiene** callout that links to this lens. It does not import the `mgmt_plane` adapter into `admin.js` (48 KiB gzip budget). Clock skew remains hygiene, not an outage.
+
+All `clock_sync` metric names (`ptp.offset`, `ptp.path_delay`, `ptp.clock_class`, `ntp.offset`, `ntp.stratum`, `chrony.offset`, `chrony.stratum`, `chrony.reach`) and dimension names (`host`, `grandmaster`, `ptp_state`, `ntp_source`) are documented in `fixtures/protocols/mgmt_plane/FIELDS.md` as **UNQUALIFIED / not live-verified** until qualified against a live collector feed.
 
 ## 3. Enabling Splunk Stream `snmp` and `ftp` (Estimate Mode vs. Enabled)
 
@@ -85,13 +98,33 @@ Configure either an `auto` profile (when sourcetypes share an index) or source-s
 
 | Key | Type | Default | Allowed Range |
 | --- | --- | --- | --- |
-| `sourceKind` | `"auto" \| "stream_snmp" \| "stream_ftp" \| "netflow" \| "syslog"` | `"auto"` | Exact enum only |
+| `sourceKind` | `"auto" \| "stream_snmp" \| "stream_ftp" \| "netflow" \| "syslog" \| "clock_sync"` | `"auto"` | Exact enum only (`clock_sync` is opt-in and never included by `auto`) |
 | `receiptGapMinutes` | integer | `15` | `[5, 1440]` |
+| `clockSkewWarnMs` | integer | `500` | `[1, 60000]` (half of Atlas 1,000 ms `adm_handoff_window` by default) |
 | `flagSnmpV2c` | boolean | `true` | `true` or `false` |
 | `flagHttpPort80` | boolean | `true` | `true` or `false` |
 | `mgmtIps` | `string[]` | `[]` | Up to 64 IPv4/IPv6 literals |
 
 Unknown keys or out-of-range values fail closed during profile parsing.
+
+Example opt-in `clock_sync` profile (pointing at an OTel metrics index, isolated from `auto`):
+
+```json
+{
+  "id": "mgmt-clock-sync-dc1",
+  "source": "protocol_mgmt_plane",
+  "lens": "mgmt_plane",
+  "scope": "prod:dc1",
+  "index": "otel_metrics",
+  "observer": "splunk-otel-collector",
+  "validFrom": 1764243000,
+  "validUntil": 1764250200,
+  "extra": {
+    "sourceKind": "clock_sync",
+    "clockSkewWarnMs": 500
+  }
+}
+```
 
 ## 6. Verification Checklist
 
@@ -100,6 +133,8 @@ Unknown keys or out-of-range values fail closed during profile parsing.
    - `index=<netflow_index> sourcetype="stream:ftp" | head 5 | table _time src_ip dest_ip command reply_code status`
    - `index=<netflow_index> sourcetype="stream:netflow" (dest_port=21 OR dest_port=23 OR dest_port=69 OR dest_port=161 OR dest_port=162 OR dest_port=80) | head 5 | table _time exporter_ip src_ip dest_ip dest_port bytes`
    - `index=<syslog_index> (sourcetype="cisco:ios" OR sourcetype="cisco:dc:nexus9k:syslog" OR sourcetype="cisco:aci" OR sourcetype="cisco:dc:aci:syslog") | stats max(_time) AS last_seen count BY host sourcetype | head 5 | table host sourcetype last_seen count`
+   - **UNQUALIFIED / not live-verified** (`clock_sync` metrics index): `| mstats latest(ptp.offset) AS offset_ns latest(ptp.path_delay) AS path_delay_ns latest(ptp.clock_class) AS clock_class WHERE index="<metrics_index>" BY host grandmaster ptp_state span=60s`
+   - **UNQUALIFIED / not live-verified** (`clock_sync` metrics index): `| mstats latest(chrony.offset) AS drift_ms latest(chrony.stratum) AS stratum latest(chrony.reach) AS chrony_reach WHERE index="<metrics_index>" BY host ntp_source span=60s`
 2. Open **Application Atlas → Protocols → Management-Plane Hygiene**, select the scope and UTC window, and click **Investigate**.
 3. Confirm SNMPv1/v2c, SNMP SET writes, cleartext FTP/Telnet/TFTP/HTTP sessions, and **Receipt gap** rows sort first, populate the `Findings by category` distribution bar and Manager × Target matrix, and open with remediation guidance and `literal()`-quoted raw-event links in the Detail drawer.
 

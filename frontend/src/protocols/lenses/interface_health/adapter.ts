@@ -1,6 +1,11 @@
 import { literal } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import {
+  ARISTA_1918_SCHEMA_QUALIFIED,
+  EXTRACTED_STREAM_SFLOW_SCHEMA_FIELDS,
+  SFLOW_SOURCETYPE,
+} from "../../../data/sflowProfile";
+import {
   buildSyslogStateSearch,
   normalizeSyslogRow,
   type AllowedSyslogSourcetype,
@@ -24,6 +29,18 @@ import type {
 import { buildAllowedFieldsClause } from "../../shared/fields";
 import { formatCount } from "../../shared/format";
 import {
+  buildBoundedMstatsSummarySpl,
+  buildBoundedMstatsTrendSpl,
+  clampNonNegativeRate,
+  MAX_TREND_BUCKETS,
+  MAX_TREND_ENTITIES,
+  runBoundedMetricsSummary,
+  runBoundedMetricsTrend,
+  type BoundedMetricsSummaryOptions,
+  type BoundedMetricsTrendOptions,
+  type MetricFilterClause,
+} from "../../shared/metricsRunner";
+import {
   buildDmeDispatchBounds,
   buildDmeSnapshotWindowPredicate,
   buildDmeWindowPredicate,
@@ -33,9 +50,13 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
+  CISCO_OS_INTERFACE_SCHEMA_QUALIFIED,
   DEFAULT_INTERFACE_HEALTH_THRESHOLDS,
+  GNMI_INTERFACE_SCHEMA_QUALIFIED,
+  INTERFACE_HEALTH_SOURCE_KINDS,
   validateInterfaceHealthExtra,
   type InterfaceHealthExtraConfig,
   type InterfaceHealthSourceKind,
@@ -44,11 +65,16 @@ import {
 
 export {
   DEFAULT_INTERFACE_HEALTH_THRESHOLDS,
+  INTERFACE_HEALTH_SOURCE_KINDS,
   validateInterfaceHealthExtra,
   type InterfaceHealthExtraConfig,
   type InterfaceHealthSourceKind,
   type ResolvedInterfaceHealthThresholds,
 };
+
+const INTERFACE_HEALTH_SOURCE_KIND_SET = new Set<string>(
+  INTERFACE_HEALTH_SOURCE_KINDS,
+);
 
 export function resolveInterfaceHealthThresholds(
   profile?: BaseProtocolProfile,
@@ -56,10 +82,9 @@ export function resolveInterfaceHealthThresholds(
   const extra = profile?.extra as InterfaceHealthExtraConfig | undefined;
   return {
     sourceKind:
-      extra?.sourceKind === "dme" ||
-      extra?.sourceKind === "syslog" ||
-      extra?.sourceKind === "auto"
-        ? extra.sourceKind
+      typeof extra?.sourceKind === "string" &&
+      INTERFACE_HEALTH_SOURCE_KIND_SET.has(extra.sourceKind)
+        ? (extra.sourceKind as InterfaceHealthSourceKind)
         : DEFAULT_INTERFACE_HEALTH_THRESHOLDS.sourceKind,
     errorWarnCount:
       typeof extra?.errorWarnCount === "number"
@@ -257,6 +282,15 @@ export function buildInterfaceSyslogSearch(options: {
   });
 }
 
+export type InterfaceRawEventsSourceMode =
+  | "dme"
+  | "syslog"
+  | "mixed"
+  | "sc4snmp_metrics"
+  | "catalyst_interface"
+  | "meraki_switch"
+  | "sflow_phy";
+
 /**
  * Builds a literal-quoted Splunk Search URL for raw events of a selected
  * `(device, interface)` row.
@@ -265,35 +299,66 @@ export function buildInterfaceRawEventsUrl(options: {
   index: string;
   device: string;
   iface: string;
-  sourceMode: "dme" | "syslog" | "mixed";
+  sourceMode: InterfaceRawEventsSourceMode;
   earliest: number;
   latest: number;
 }): string {
   const index = literal(options.index, 80);
   const device = literal(options.device, 128);
   const iface = literal(options.iface, 128);
-  const stClause =
-    options.sourceMode === "syslog"
-      ? `(sourcetype="cisco:ios" OR sourcetype="cisco:dc:nexus9k:syslog" OR sourcetype="cisco:aci" OR sourcetype="cisco:dc:aci:syslog")`
-      : options.sourceMode === "dme"
-        ? `(sourcetype="cisco:dc:nexus9k:dme" OR sourcetype="cisco:dc:nd:*")`
-        : `(sourcetype="cisco:dc:nexus9k:dme" OR sourcetype="cisco:dc:nd:*" OR sourcetype="cisco:ios" OR sourcetype="cisco:dc:nexus9k:syslog" OR sourcetype="cisco:aci" OR sourcetype="cisco:dc:aci:syslog")`;
-  const canon = literal(canonicalInterfaceKey(options.iface), 128);
-  const shortEth = canon.startsWith("ethernet")
-    ? literal(`eth${canon.slice("ethernet".length)}`, 128)
-    : undefined;
-  const ifaceVariants = Array.from(
-    new Set([iface, canon, shortEth].filter((v): v is string => Boolean(v))),
-  );
-  const ifaceClause = ifaceVariants
-    .flatMap((v) => [
-      `interface="${v}"`,
-      `interface_name="${v}"`,
-      `Row_info.dn="*[${v}]*"`,
-      `"${v}"`,
-    ])
-    .join(" OR ");
-  const q = `search index=${index} ${stClause} (host="${device}" OR device="${device}" OR nodeName="${device}" OR switchName="${device}") (${ifaceClause})`;
+  let q: string;
+  if (options.sourceMode === "sc4snmp_metrics") {
+    const isNumericIfIndex = /^\d+$/.test(iface);
+    const ifaceFilter = isNumericIfIndex
+      ? ` AND ifIndex="${iface}"`
+      : ` AND ifName="${iface}"`;
+    q = `| mstats latest("sc4snmp.IF-MIB.*") WHERE index=${index} AND host="${device}"${ifaceFilter} span=60s BY host ifName ifIndex`;
+  } else {
+    const stClause =
+      options.sourceMode === "syslog"
+        ? `(sourcetype="cisco:ios" OR sourcetype="cisco:dc:nexus9k:syslog" OR sourcetype="cisco:aci" OR sourcetype="cisco:dc:aci:syslog")`
+        : options.sourceMode === "dme"
+          ? `(sourcetype="cisco:dc:nexus9k:dme" OR sourcetype="cisco:dc:nd:*")`
+          : options.sourceMode === "catalyst_interface"
+            ? `sourcetype="cisco:dnac:devicehealth:interface"`
+            : options.sourceMode === "meraki_switch"
+              ? `(sourcetype="meraki:switchportsbyswitch" OR sourcetype="meraki:switchportsoverview" OR sourcetype="meraki:wirelessdevicesethernetstatuses")`
+              : options.sourceMode === "sflow_phy"
+                ? `sourcetype="${SFLOW_SOURCETYPE}"`
+                : `(sourcetype="cisco:dc:nexus9k:dme" OR sourcetype="cisco:dc:nd:*" OR sourcetype="cisco:ios" OR sourcetype="cisco:dc:nexus9k:syslog" OR sourcetype="cisco:aci" OR sourcetype="cisco:dc:aci:syslog")`;
+    const canon = literal(canonicalInterfaceKey(options.iface), 128);
+    const shortEth = canon.startsWith("ethernet")
+      ? literal(`eth${canon.slice("ethernet".length)}`, 128)
+      : undefined;
+    const ifaceVariants = Array.from(
+      new Set([iface, canon, shortEth].filter((v): v is string => Boolean(v))),
+    );
+    const ifaceClause = ifaceVariants
+      .flatMap((v) =>
+        options.sourceMode === "catalyst_interface"
+          ? [`InterfaceName="${v}"`, `interface="${v}"`]
+          : options.sourceMode === "meraki_switch"
+            ? [`portId="${v}"`, `interface="${v}"`, `interface_name="${v}"`]
+            : options.sourceMode === "sflow_phy"
+              ? [`interface_name="${v}"`, `interface="${v}"`]
+              : [
+                  `interface="${v}"`,
+                  `interface_name="${v}"`,
+                  `Row_info.dn="*[${v}]*"`,
+                  `"${v}"`,
+                ],
+      )
+      .join(" OR ");
+    const deviceClause =
+      options.sourceMode === "catalyst_interface"
+        ? `(DeviceName="${device}" OR host="${device}")`
+        : options.sourceMode === "meraki_switch"
+          ? `(host="${device}" OR deviceSerial="${device}" OR switchSerial="${device}" OR serial="${device}" OR name="${device}")`
+          : options.sourceMode === "sflow_phy"
+            ? `(host="${device}" OR exporter_ip="${device}")`
+            : `(host="${device}" OR device="${device}" OR nodeName="${device}" OR switchName="${device}")`;
+    q = `search index=${index} ${stClause} ${deviceClause} (${ifaceClause})`;
+  }
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -302,8 +367,416 @@ export function buildInterfaceRawEventsUrl(options: {
   return `/app/splunk_adm/search?${params.toString()}`;
 }
 
+export const SC4SNMP_IFMIB_METRICS = [
+  {
+    metric: "sc4snmp.IF-MIB.ifHCInOctets",
+    agg: "rate",
+    alias: "ifInOctets_rate",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifHCOutOctets",
+    agg: "rate",
+    alias: "ifOutOctets_rate",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifHighSpeed",
+    agg: "latest",
+    alias: "ifHighSpeed",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifInErrors",
+    agg: "rate",
+    alias: "ifInErrors_rate",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifOutErrors",
+    agg: "rate",
+    alias: "ifOutErrors_rate",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifInDiscards",
+    agg: "rate",
+    alias: "ifInDiscards_rate",
+  },
+  {
+    metric: "sc4snmp.IF-MIB.ifOutDiscards",
+    agg: "rate",
+    alias: "ifOutDiscards_rate",
+  },
+] as const;
+
+export function buildInterfaceSc4snmpSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+  rankBy?: string;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (options.filter?.iface) {
+    const iface = options.filter.iface.trim();
+    if (/^\d+$/.test(iface)) {
+      filters.push({
+        field: "ifIndex",
+        op: "=",
+        values: [iface],
+      });
+    } else {
+      filters.push({
+        field: "ifName",
+        op: "=",
+        values: [iface],
+      });
+    }
+  }
+  return {
+    lens: "interface_health",
+    profile: options.profile,
+    metrics: SC4SNMP_IFMIB_METRICS,
+    dimensions: ["host", "ifName", "ifIndex"],
+    ...(filters.length ? { filters } : {}),
+    rankBy: options.rankBy ?? "ifInOctets_rate",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildInterfaceSc4snmpSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+  rankBy?: string;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "sc4snmp-ifmib",
+    source: "protocol_interface_health",
+    lens: "interface_health",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "sc4snmp",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildInterfaceSc4snmpSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+      rankBy: options.rankBy,
+    }),
+  );
+}
+
+export function buildInterfaceSc4snmpTrendOptions(options: {
+  profile: BaseProtocolProfile;
+  entityField: "host" | "ifName" | "ifIndex";
+  entityValues: readonly string[];
+  hosts?: readonly string[];
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsTrendOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device && options.entityField !== "host") {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  } else if (options.entityField !== "host" && options.hosts?.length) {
+    const safeHosts = Array.from(
+      new Set(options.hosts.filter((h) => Boolean(h))),
+    ).slice(0, MAX_TREND_ENTITIES);
+    if (safeHosts.length) {
+      filters.push({
+        field: "host",
+        op: "IN",
+        values: safeHosts,
+      });
+    }
+  }
+  return {
+    lens: "interface_health",
+    profile: options.profile,
+    metrics: [
+      SC4SNMP_IFMIB_METRICS[0],
+      SC4SNMP_IFMIB_METRICS[1],
+      SC4SNMP_IFMIB_METRICS[2],
+      SC4SNMP_IFMIB_METRICS[3],
+      SC4SNMP_IFMIB_METRICS[4],
+    ],
+    dimensions: ["host", "ifName", "ifIndex"],
+    entityField: options.entityField,
+    entityValues: options.entityValues.slice(0, MAX_TREND_ENTITIES),
+    ...(filters.length ? { filters } : {}),
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildInterfaceSc4snmpTrendSpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  entityField: "host" | "ifName" | "ifIndex";
+  entityValues: readonly string[];
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "sc4snmp-ifmib",
+    source: "protocol_interface_health",
+    lens: "interface_health",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "sc4snmp",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsTrendSpl(
+    buildInterfaceSc4snmpTrendOptions({
+      profile,
+      entityField: options.entityField,
+      entityValues: options.entityValues,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+export const INTERFACE_CATALYST_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "interface",
+  "interface_name",
+  "descr",
+  "admin_state",
+  "oper_state",
+  "speed",
+  "ifIndex",
+  "in_errors",
+  "out_errors",
+  "in_discards",
+  "out_discards",
+  "util_in_pct",
+  "util_out_pct",
+  "utilization_pct",
+] as const;
+
+/**
+ * Builds a bounded, allowlisted SPL query for Cisco Catalyst Center
+ * `cisco:dnac:devicehealth:interface` (TA_cisco_catalyst 4.0.60).
+ */
+export function buildInterfaceCatalystSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const predicates: string[] = [
+    `index=${index}`,
+    `sourcetype="cisco:dnac:devicehealth:interface"`,
+  ];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(DeviceName="${dev}" OR host="${dev}")`);
+  }
+  if (options.filter?.iface) {
+    const v = literal(options.filter.iface, 64);
+    predicates.push(
+      `(InterfaceName="${v}" OR interface="${v}" OR interface_name="${v}")`,
+    );
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const evalClause =
+    `| eval host=coalesce(DeviceName, host), ` +
+    `interface=coalesce(InterfaceName, interface, interface_name), ` +
+    `interface_name=coalesce(interface_name, InterfaceName, interface), ` +
+    `descr=coalesce(Description, descr), ` +
+    `admin_state=coalesce(AdminStatus, admin_state), ` +
+    `oper_state=coalesce(InterfaceStatus, oper_state), ` +
+    `speed=coalesce(Speed, speed), ` +
+    `ifIndex=coalesce(InterfaceIfIndex, ifIndex), ` +
+    `in_errors=coalesce(RxError, in_errors), ` +
+    `out_errors=coalesce(TxError, out_errors), ` +
+    `in_discards=coalesce(RxDiscards, in_discards), ` +
+    `out_discards=coalesce(TxDiscards, out_discards), ` +
+    `util_in_pct=coalesce(RxUtilization, util_in_pct), ` +
+    `util_out_pct=coalesce(TxUtilization, util_out_pct), ` +
+    `utilization_pct=coalesce(utilization_pct, if(isnotnull(util_in_pct) AND isnotnull(util_out_pct), max(util_in_pct, util_out_pct), coalesce(util_in_pct, util_out_pct))) `;
+  const tableClause = buildAllowedFieldsClause(
+    "interface_health",
+    INTERFACE_CATALYST_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
+}
+
+export const INTERFACE_MERAKI_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "interface",
+  "interface_name",
+  "descr",
+  "deviceSerial",
+  "switchSerial",
+  "portId",
+  "enabled",
+  "admin_state",
+  "oper_state",
+  "speedMbps",
+  "speed",
+  "usage",
+] as const;
+
+/**
+ * Builds a bounded, allowlisted SPL query for Cisco Meraki TA 3.5.0
+ * switchport and wireless ethernet status sourcetypes.
+ */
+export function buildInterfaceMerakiSwitchSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const predicates: string[] = [
+    `index=${index}`,
+    `(sourcetype="meraki:switchportsbyswitch" OR sourcetype="meraki:switchportsoverview" OR sourcetype="meraki:wirelessdevicesethernetstatuses")`,
+  ];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(
+      `(host="${dev}" OR deviceSerial="${dev}" OR switchSerial="${dev}" OR serial="${dev}" OR name="${dev}")`,
+    );
+  }
+  if (options.filter?.iface) {
+    const v = literal(options.filter.iface, 64);
+    predicates.push(
+      `(portId="${v}" OR interface="${v}" OR interface_name="${v}" OR 'ports{}.name'="${v}" OR 'ports{}.portId'="${v}")`,
+    );
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const evalClause =
+    `| eval host=coalesce(host, name, switchSerial, deviceSerial, serial), ` +
+    `deviceSerial=coalesce(deviceSerial, serial), ` +
+    `switchSerial=coalesce(switchSerial, serial), ` +
+    `portId=coalesce(portId, mvindex('ports{}.portId', 0), mvindex('ports{}.name', 0)), ` +
+    `interface=coalesce(interface, interface_name, if(isnotnull(portId), "port-" . portId, null()), mvindex('ports{}.name', 0), if(sourcetype=="meraki:switchportsoverview", "switch-overview", null())), ` +
+    `interface_name=coalesce(interface_name, mvindex('ports{}.name', 0), portId, interface), ` +
+    `enabled=coalesce(enabled, mvindex('ports{}.enabled', 0)), ` +
+    `admin_state=coalesce(admin_state, if(enabled=="true" OR enabled==1, "up", if(enabled=="false" OR enabled==0, "down", null()))), ` +
+    `oper_state=coalesce(oper_state, status, if(sourcetype=="meraki:switchportsoverview" AND isnotnull('counts.byStatus.inactive.total') AND 'counts.byStatus.inactive.total'>0, "degraded", null())), ` +
+    `speedMbps=coalesce(speedMbps, mvindex('ports{}.linkNegotiation.speed', 0)), ` +
+    `speed=coalesce(speed, speedMbps), ` +
+    `descr=coalesce(descr, name, mvindex('ports{}.poe.standard', 0)) `;
+  const tableClause = buildAllowedFieldsClause(
+    "interface_health",
+    INTERFACE_MERAKI_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
+}
+
+export const INTERFACE_SFLOW_PHY_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "interface",
+  "interface_name",
+  "ifIndex",
+  "speed",
+  "oper_state",
+  "in_errors",
+  "out_errors",
+  "in_discards",
+  "out_discards",
+  "dot3_stats_fcs_errs",
+  "dot3_stats_symbol_errors",
+  "fcs_errors",
+  "symbol_errors",
+] as const;
+
+/**
+ * Builds a bounded, allowlisted SPL query for Splunk Stream sFlow Ethernet PHY
+ * counters (`dot3_stats_fcs_errs`, `dot3_stats_symbol_errors`). Never selects
+ * `http_url`, `src_user`, `dest_user`, or other forbidden fields.
+ */
+export function buildInterfaceSflowPhySearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  if (
+    !EXTRACTED_STREAM_SFLOW_SCHEMA_FIELDS.has("dot3_stats_fcs_errs") ||
+    !EXTRACTED_STREAM_SFLOW_SCHEMA_FIELDS.has("dot3_stats_symbol_errors")
+  ) {
+    throw new Error(
+      "Stream sFlow PHY fields are not grounded in EXTRACTED_STREAM_SFLOW_SCHEMA_FIELDS.",
+    );
+  }
+  const index = literal(options.index, 80);
+  const predicates: string[] = [
+    `index=${index}`,
+    `sourcetype="${SFLOW_SOURCETYPE}"`,
+    `(dot3_stats_fcs_errs=* OR dot3_stats_symbol_errors=* OR interface_input_errors=* OR interface_output_errors=* OR interface_input_discard_pkts=* OR interface_output_discard_pkts=*)`,
+  ];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR exporter_ip="${dev}")`);
+  }
+  if (options.filter?.iface) {
+    const v = literal(options.filter.iface, 64);
+    predicates.push(`(interface_name="${v}" OR interface="${v}")`);
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const evalClause =
+    `| eval host=coalesce(host, exporter_ip), ` +
+    `interface=coalesce(interface_name, interface, if(isnotnull(interface_index), "ifIndex-" . interface_index, if(isnotnull(input_snmpidx), "ifIndex-" . input_snmpidx, null()))), ` +
+    `interface_name=coalesce(interface_name, interface), ` +
+    `ifIndex=coalesce(ifIndex, interface_index, input_snmpidx, sflow_input_itf_index), ` +
+    `speed=coalesce(speed, interface_speed), ` +
+    `oper_state=coalesce(oper_state, interface_status), ` +
+    `in_errors=coalesce(in_errors, interface_input_errors), ` +
+    `out_errors=coalesce(out_errors, interface_output_errors), ` +
+    `in_discards=coalesce(in_discards, interface_input_discard_pkts), ` +
+    `out_discards=coalesce(out_discards, interface_output_discard_pkts), ` +
+    `fcs_errors=coalesce(fcs_errors, dot3_stats_fcs_errs), ` +
+    `symbol_errors=coalesce(symbol_errors, dot3_stats_symbol_errors) `;
+  const tableClause = buildAllowedFieldsClause(
+    "interface_health",
+    INTERFACE_SFLOW_PHY_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
+}
+
+export type InterfaceObservationSourceKind =
+  | "dme"
+  | "sc4snmp_metrics"
+  | "catalyst_interface"
+  | "meraki_switch"
+  | "sflow_phy";
+
 export interface NormalizedInterfaceDmeEvent {
-  sourceKind: "dme";
+  sourceKind: InterfaceObservationSourceKind;
   timestamp: number | undefined;
   device: string;
   interface: string;
@@ -318,6 +791,8 @@ export interface NormalizedInterfaceDmeEvent {
   crcErrors?: number;
   inErrors?: number;
   outErrors?: number;
+  fcsErrors?: number;
+  symbolErrors?: number;
   inDiscards?: number;
   outDiscards?: number;
   rxDrops?: number;
@@ -325,9 +800,24 @@ export interface NormalizedInterfaceDmeEvent {
   inOctets?: number;
   outOctets?: number;
   utilizationPct?: number;
+  utilInPct?: number;
+  utilOutPct?: number;
+  ifInOctetsRate?: number;
+  ifOutOctetsRate?: number;
+  ifInErrorsRate?: number;
+  ifOutErrorsRate?: number;
+  ifInDiscardsRate?: number;
+  ifOutDiscardsRate?: number;
+  ifHighSpeedMbps?: number;
+  ifIndex?: number;
+  portId?: string;
+  deviceSerial?: string;
+  switchSerial?: string;
   flapCount?: number;
   hasErrorCounters: boolean;
   hasDiscardCounters: boolean;
+  missingMetricDirection?: boolean;
+  isSinglePollMetric?: boolean;
 }
 
 export interface NormalizedInterfaceSyslogEvent {
@@ -364,6 +854,8 @@ export interface InterfaceHealthRow {
   crcErrors?: number;
   inErrors?: number;
   outErrors?: number;
+  fcsErrors?: number;
+  symbolErrors?: number;
   totalErrors?: number;
   inDiscards?: number;
   outDiscards?: number;
@@ -374,11 +866,32 @@ export interface InterfaceHealthRow {
   outOctets?: number;
   flapCount?: number;
   utilizationPct?: number;
+  utilInPct?: number;
+  utilOutPct?: number;
+  ifInOctetsRate?: number;
+  ifOutOctetsRate?: number;
+  ifInErrorsRate?: number;
+  ifOutErrorsRate?: number;
+  ifInDiscardsRate?: number;
+  ifOutDiscardsRate?: number;
+  ifHighSpeedMbps?: number;
+  ifIndex?: number;
+  portId?: string;
+  deviceSerial?: string;
+  isRateMetrics?: boolean;
+  missingMetricDirection?: boolean;
   hasStateCoverage: boolean;
   hasCounterCoverage: boolean;
   hasUtilizationCoverage: boolean;
   hasSyslogCoverage: boolean;
-  sourceKind: "dme_only" | "syslog_only" | "dme_and_syslog";
+  sourceKind:
+    | "dme_only"
+    | "syslog_only"
+    | "dme_and_syslog"
+    | "sc4snmp_metrics"
+    | "catalyst_interface"
+    | "meraki_switch"
+    | "sflow_phy";
   lastMnemonic?: string;
   recentSyslog: Array<{
     timestamp: number;
@@ -408,7 +921,7 @@ export interface InterfaceHealthInvestigationResult {
   timelineEvents: ProtocolTimelineEvent[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
-  sourceMode: "dme_only" | "syslog_only" | "mixed" | "none";
+  sourceMode: "dme_only" | "syslog_only" | "metrics_only" | "mixed" | "none";
   bannerState?:
     "empty" | "partial" | "blocked" | "unavailable" | "stale_config";
   bannerReason?: string;
@@ -516,6 +1029,477 @@ function normalizeStateValue(raw: unknown): string | undefined {
 
 const INTERFACE_SYSLOG_MNEMONIC_RE =
   /^(?:IF_DOWN|IF_UP|IF_ERROR|IF_DUPLEX|IF_SPEED|DOM_|SFP_|TRANSCEIVER|UPDOWN|ERR_DISABLE|LINK)/i;
+
+/**
+ * Computes 64-bit IF-MIB directional utilization percentage:
+ * `(rateBytesPerSec * 8) / (ifHighSpeedMbps * 1e6) * 100`.
+ * Returns `undefined` when the rate is negative/non-finite (counter reset or
+ * single-poll sample) or when `ifHighSpeed` is missing/`<= 0`, never synthetic `0`.
+ */
+export function computeIfMibUtilizationPct(
+  rateBytesPerSec: unknown,
+  ifHighSpeedMbps: unknown,
+): number | undefined {
+  const rate = clampNonNegativeRate(rateBytesPerSec);
+  if (rate === undefined) return undefined;
+  const speedMbps = asFiniteNumber(ifHighSpeedMbps);
+  if (speedMbps === undefined || speedMbps <= 0) return undefined;
+  const pct = ((rate * 8) / (speedMbps * 1_000_000)) * 100;
+  return Number.isFinite(pct) && pct >= 0 ? pct : undefined;
+}
+
+function scaleMetricRateToWindowCount(
+  ratePerSec: number | undefined,
+  windowSeconds: number,
+): number | undefined {
+  if (ratePerSec === undefined) return undefined;
+  if (ratePerSec === 0) return 0;
+  const effectiveWin = Math.max(1, Math.trunc(windowSeconds));
+  return Math.max(1, Math.round(ratePerSec * effectiveWin));
+}
+
+/**
+ * Normalizes a single SC4SNMP IF-MIB `| mstats` summary or trend row.
+ * Negative rates (counter resets) are clamped to `undefined` via
+ * `clampNonNegativeRate`, and missing directions remain `Not covered`.
+ */
+export function normalizeSc4snmpMetricRow(
+  row: ProtocolRow,
+  windowSeconds = 300,
+): NormalizedInterfaceDmeEvent | undefined {
+  const device = asString(row.host) || asString(row.entity);
+  const ifIndexVal = asFiniteNumber(row.ifIndex);
+  const ifIndex =
+    ifIndexVal !== undefined && ifIndexVal >= 0
+      ? Math.trunc(ifIndexVal)
+      : undefined;
+  const ifaceRaw =
+    asString(row.ifName) ||
+    asString(row.ifDescr) ||
+    asString(row.interface_name) ||
+    asString(row.interface) ||
+    (ifIndex !== undefined ? `ifIndex-${ifIndex}` : "");
+  if (!device || !ifaceRaw) return undefined;
+
+  const ifHighSpeedRaw = asFiniteNumber(row.ifHighSpeed);
+  const ifHighSpeedMbps =
+    ifHighSpeedRaw !== undefined && ifHighSpeedRaw > 0
+      ? ifHighSpeedRaw
+      : undefined;
+  const speed =
+    ifHighSpeedMbps !== undefined
+      ? ifHighSpeedMbps >= 1000
+        ? `${Math.round((ifHighSpeedMbps / 1000) * 10) / 10} Gbps`
+        : `${Math.round(ifHighSpeedMbps)} Mbps`
+      : formatInterfaceSpeed(row.speed);
+
+  const ifInOctetsRate = clampNonNegativeRate(row.ifInOctets_rate);
+  const ifOutOctetsRate = clampNonNegativeRate(row.ifOutOctets_rate);
+  const ifInErrorsRate = clampNonNegativeRate(row.ifInErrors_rate);
+  const ifOutErrorsRate = clampNonNegativeRate(row.ifOutErrors_rate);
+  const ifInDiscardsRate = clampNonNegativeRate(row.ifInDiscards_rate);
+  const ifOutDiscardsRate = clampNonNegativeRate(row.ifOutDiscards_rate);
+
+  const utilInPct =
+    computeIfMibUtilizationPct(ifInOctetsRate, ifHighSpeedMbps) ??
+    clampNonNegativeRate(row.util_in_pct);
+  const utilOutPct =
+    computeIfMibUtilizationPct(ifOutOctetsRate, ifHighSpeedMbps) ??
+    clampNonNegativeRate(row.util_out_pct);
+  const utilizationPct =
+    utilInPct !== undefined && utilOutPct !== undefined
+      ? Math.max(utilInPct, utilOutPct)
+      : (utilInPct ?? utilOutPct);
+
+  const inErrors = scaleMetricRateToWindowCount(ifInErrorsRate, windowSeconds);
+  const outErrors = scaleMetricRateToWindowCount(
+    ifOutErrorsRate,
+    windowSeconds,
+  );
+  const inDiscards = scaleMetricRateToWindowCount(
+    ifInDiscardsRate,
+    windowSeconds,
+  );
+  const outDiscards = scaleMetricRateToWindowCount(
+    ifOutDiscardsRate,
+    windowSeconds,
+  );
+
+  const rawInPresent =
+    row.ifInOctets_rate !== undefined || row.util_in_pct !== undefined;
+  const rawOutPresent =
+    row.ifOutOctets_rate !== undefined || row.util_out_pct !== undefined;
+  const missingTrafficDirection =
+    (utilInPct === undefined) !== (utilOutPct === undefined) ||
+    (rawInPresent && utilInPct === undefined) ||
+    (rawOutPresent && utilOutPct === undefined);
+  const missingErrorDirection =
+    (ifInErrorsRate === undefined) !== (ifOutErrorsRate === undefined) ||
+    (row.ifInErrors_rate !== undefined && ifInErrorsRate === undefined) ||
+    (row.ifOutErrors_rate !== undefined && ifOutErrorsRate === undefined);
+  const missingDiscardDirection =
+    (ifInDiscardsRate === undefined) !== (ifOutDiscardsRate === undefined) ||
+    (row.ifInDiscards_rate !== undefined && ifInDiscardsRate === undefined) ||
+    (row.ifOutDiscards_rate !== undefined && ifOutDiscardsRate === undefined);
+  const noTrafficRateCoverage =
+    utilInPct === undefined && utilOutPct === undefined;
+
+  const isSinglePollMetric =
+    noTrafficRateCoverage &&
+    ifInErrorsRate === undefined &&
+    ifOutErrorsRate === undefined &&
+    ifInDiscardsRate === undefined &&
+    ifOutDiscardsRate === undefined;
+
+  const missingMetricDirection =
+    missingTrafficDirection ||
+    missingErrorDirection ||
+    missingDiscardDirection ||
+    noTrafficRateCoverage;
+
+  return {
+    sourceKind: "sc4snmp_metrics",
+    timestamp: asEpochSeconds(row._time),
+    device,
+    interface: ifaceRaw,
+    canonKey: canonicalInterfaceKey(ifaceRaw),
+    sourcetype: asString(row.sourcetype) || "sc4snmp:metric",
+    ...(speed ? { speed } : {}),
+    ...(ifIndex !== undefined ? { ifIndex } : {}),
+    ...(ifHighSpeedMbps !== undefined ? { ifHighSpeedMbps } : {}),
+    ...(ifInOctetsRate !== undefined ? { ifInOctetsRate } : {}),
+    ...(ifOutOctetsRate !== undefined ? { ifOutOctetsRate } : {}),
+    ...(ifInErrorsRate !== undefined ? { ifInErrorsRate } : {}),
+    ...(ifOutErrorsRate !== undefined ? { ifOutErrorsRate } : {}),
+    ...(ifInDiscardsRate !== undefined ? { ifInDiscardsRate } : {}),
+    ...(ifOutDiscardsRate !== undefined ? { ifOutDiscardsRate } : {}),
+    ...(utilInPct !== undefined ? { utilInPct } : {}),
+    ...(utilOutPct !== undefined ? { utilOutPct } : {}),
+    ...(utilizationPct !== undefined ? { utilizationPct } : {}),
+    ...(inErrors !== undefined ? { inErrors } : {}),
+    ...(outErrors !== undefined ? { outErrors } : {}),
+    ...(inDiscards !== undefined ? { inDiscards } : {}),
+    ...(outDiscards !== undefined ? { outDiscards } : {}),
+    hasErrorCounters: inErrors !== undefined || outErrors !== undefined,
+    hasDiscardCounters: inDiscards !== undefined || outDiscards !== undefined,
+    missingMetricDirection,
+    isSinglePollMetric,
+  };
+}
+
+function asEpochSecondsFromMaybeMs(value: unknown): number | undefined {
+  const num = asFiniteNumber(value);
+  if (num !== undefined && num > 0) {
+    return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+  }
+  return asEpochSeconds(value);
+}
+
+/**
+ * Normalizes a Cisco Catalyst Center `cisco:dnac:devicehealth:interface` row
+ * (supports both SPL-aliased fields and raw TA JSON fields).
+ */
+export function normalizeCatalystInterfaceRow(
+  row: ProtocolRow,
+): NormalizedInterfaceDmeEvent | undefined {
+  const device = asString(row.host) || asString(row.DeviceName);
+  const ifaceRaw =
+    asString(row.interface) ||
+    asString(row.interface_name) ||
+    asString(row.InterfaceName);
+  if (!device || !ifaceRaw) return undefined;
+
+  const adminState = normalizeStateValue(row.admin_state ?? row.AdminStatus);
+  const operState = normalizeStateValue(row.oper_state ?? row.InterfaceStatus);
+  const speed = formatInterfaceSpeed(row.speed ?? row.Speed);
+  const ifIndexVal = asFiniteNumber(row.ifIndex ?? row.InterfaceIfIndex);
+  const ifIndex =
+    ifIndexVal !== undefined && ifIndexVal >= 0
+      ? Math.trunc(ifIndexVal)
+      : undefined;
+
+  const inErrors = asFiniteNumber(row.in_errors ?? row.RxError);
+  const outErrors = asFiniteNumber(row.out_errors ?? row.TxError);
+  const inDiscards = asFiniteNumber(row.in_discards ?? row.RxDiscards);
+  const outDiscards = asFiniteNumber(row.out_discards ?? row.TxDiscards);
+  const utilInPct = clampNonNegativeRate(row.util_in_pct ?? row.RxUtilization);
+  const utilOutPct = clampNonNegativeRate(
+    row.util_out_pct ?? row.TxUtilization,
+  );
+  const explicitUtil = clampNonNegativeRate(row.utilization_pct);
+  const utilizationPct =
+    explicitUtil ??
+    (utilInPct !== undefined && utilOutPct !== undefined
+      ? Math.max(utilInPct, utilOutPct)
+      : (utilInPct ?? utilOutPct));
+  const descr = asString(row.descr ?? row.Description) || undefined;
+
+  return {
+    sourceKind: "catalyst_interface",
+    timestamp: asEpochSecondsFromMaybeMs(row._time ?? row.Timestamp),
+    device,
+    interface: ifaceRaw,
+    canonKey: canonicalInterfaceKey(ifaceRaw),
+    sourcetype: asString(row.sourcetype) || "cisco:dnac:devicehealth:interface",
+    ...(descr ? { descr } : {}),
+    ...(adminState ? { adminState } : {}),
+    ...(operState ? { operState } : {}),
+    ...(speed ? { speed } : {}),
+    ...(ifIndex !== undefined ? { ifIndex } : {}),
+    ...(inErrors !== undefined ? { inErrors: Math.max(0, inErrors) } : {}),
+    ...(outErrors !== undefined ? { outErrors: Math.max(0, outErrors) } : {}),
+    ...(inDiscards !== undefined
+      ? { inDiscards: Math.max(0, inDiscards) }
+      : {}),
+    ...(outDiscards !== undefined
+      ? { outDiscards: Math.max(0, outDiscards) }
+      : {}),
+    ...(utilInPct !== undefined ? { utilInPct } : {}),
+    ...(utilOutPct !== undefined ? { utilOutPct } : {}),
+    ...(utilizationPct !== undefined
+      ? { utilizationPct: Math.min(100, utilizationPct) }
+      : {}),
+    hasErrorCounters: inErrors !== undefined || outErrors !== undefined,
+    hasDiscardCounters: inDiscards !== undefined || outDiscards !== undefined,
+  };
+}
+
+function normalizeMerakiEnabled(raw: unknown): string | undefined {
+  if (typeof raw === "boolean") return raw ? "up" : "down";
+  const s = asString(raw).toLowerCase();
+  if (s === "true" || s === "1" || s === "enabled") return "up";
+  if (s === "false" || s === "0" || s === "disabled") return "down";
+  return normalizeStateValue(raw);
+}
+
+/**
+ * Normalizes Cisco Meraki TA 3.5.0 switch/ethernet status rows
+ * (`meraki:switchportsbyswitch`, `meraki:switchportsoverview`,
+ * `meraki:wirelessdevicesethernetstatuses`), expanding nested `ports[]` arrays
+ * when raw TA events are supplied.
+ */
+export function normalizeMerakiSwitchRows(
+  row: ProtocolRow,
+): NormalizedInterfaceDmeEvent[] {
+  const sourcetype = asString(row.sourcetype) || "meraki:switchportsbyswitch";
+  const deviceSerial = asString(row.deviceSerial ?? row.serial) || undefined;
+  const switchSerial = asString(row.switchSerial ?? row.serial) || undefined;
+  const device =
+    asString(row.host) ||
+    asString(row.name) ||
+    switchSerial ||
+    deviceSerial ||
+    asString(row.organizationId);
+  if (!device) return [];
+
+  const ts = asEpochSeconds(row._time);
+
+  // Handle meraki:switchportsoverview aggregate counts
+  const rawCounts = row.counts as Record<string, unknown> | undefined;
+  const flatInactive = asFiniteNumber(row["counts.byStatus.inactive.total"]);
+  const flatActive = asFiniteNumber(row["counts.byStatus.active.total"]);
+  const flatTotal = asFiniteNumber(row["counts.total"]);
+  if (
+    sourcetype === "meraki:switchportsoverview" ||
+    rawCounts !== undefined ||
+    flatTotal !== undefined
+  ) {
+    const byStatus = rawCounts?.byStatus as
+      Record<string, Record<string, unknown>> | undefined;
+    const total = asFiniteNumber(rawCounts?.total) ?? flatTotal;
+    const active = asFiniteNumber(byStatus?.active?.total) ?? flatActive;
+    const inactive = asFiniteNumber(byStatus?.inactive?.total) ?? flatInactive;
+    const operState =
+      inactive !== undefined && inactive > 0
+        ? "degraded"
+        : active !== undefined && active > 0
+          ? "up"
+          : normalizeStateValue(row.oper_state);
+    const descrParts: string[] = [];
+    if (total !== undefined) descrParts.push(`${total} ports`);
+    if (active !== undefined) descrParts.push(`${active} active`);
+    if (inactive !== undefined) descrParts.push(`${inactive} inactive`);
+    return [
+      {
+        sourceKind: "meraki_switch",
+        timestamp: ts,
+        device,
+        interface: asString(row.interface) || "switch-overview",
+        canonKey: canonicalInterfaceKey(
+          asString(row.interface) || "switch-overview",
+        ),
+        sourcetype,
+        ...(descrParts.length ? { descr: descrParts.join(", ") } : {}),
+        ...(operState ? { operState } : {}),
+        hasErrorCounters: false,
+        hasDiscardCounters: false,
+      },
+    ];
+  }
+
+  // Handle raw nested ports[] array in meraki:switchportsbyswitch / meraki:wirelessdevicesethernetstatuses
+  if (Array.isArray(row.ports) && row.ports.length > 0) {
+    const out: NormalizedInterfaceDmeEvent[] = [];
+    for (const rawPort of row.ports) {
+      if (!rawPort || typeof rawPort !== "object") continue;
+      const p = rawPort as Record<string, unknown>;
+      const portId = asString(p.portId) || undefined;
+      const portName = asString(p.name) || undefined;
+      const ifaceRaw = portName || (portId ? `port-${portId}` : "");
+      if (!ifaceRaw) continue;
+      const linkNeg = p.linkNegotiation as Record<string, unknown> | undefined;
+      const poe = p.poe as Record<string, unknown> | undefined;
+      const speedVal = asFiniteNumber(linkNeg?.speed ?? p.speedMbps);
+      const speed =
+        speedVal !== undefined && speedVal > 0
+          ? `${Math.round(speedVal)} Mbps`
+          : formatInterfaceSpeed(linkNeg?.speed);
+      const adminState = normalizeMerakiEnabled(p.enabled);
+      const operState = normalizeStateValue(
+        p.status ?? (linkNeg?.speed ? "up" : undefined),
+      );
+      const descr = asString(poe?.standard ?? linkNeg?.duplex) || undefined;
+      out.push({
+        sourceKind: "meraki_switch",
+        timestamp: ts,
+        device,
+        interface: ifaceRaw,
+        canonKey: canonicalInterfaceKey(ifaceRaw),
+        sourcetype,
+        ...(descr ? { descr } : {}),
+        ...(adminState ? { adminState } : {}),
+        ...(operState ? { operState } : {}),
+        ...(speed ? { speed } : {}),
+        ...(portId ? { portId } : {}),
+        ...(deviceSerial ? { deviceSerial } : {}),
+        ...(switchSerial ? { switchSerial } : {}),
+        hasErrorCounters: false,
+        hasDiscardCounters: false,
+      });
+    }
+    if (out.length > 0) return out;
+  }
+
+  // Handle flat / SPL-projected Meraki row
+  const portId = asString(row.portId) || undefined;
+  const ifaceRaw =
+    asString(row.interface) ||
+    asString(row.interface_name) ||
+    (portId ? `port-${portId}` : "");
+  if (!ifaceRaw) return [];
+
+  const adminState = normalizeMerakiEnabled(row.admin_state ?? row.enabled);
+  const operState = normalizeStateValue(row.oper_state ?? row.status);
+  const speedMbps = asFiniteNumber(row.speedMbps);
+  const speed =
+    speedMbps !== undefined && speedMbps > 0
+      ? `${Math.round(speedMbps)} Mbps`
+      : formatInterfaceSpeed(row.speed);
+  const usagePct = clampNonNegativeRate(row.usage ?? row.utilization_pct);
+  const descr = asString(row.descr) || undefined;
+
+  return [
+    {
+      sourceKind: "meraki_switch",
+      timestamp: ts,
+      device,
+      interface: ifaceRaw,
+      canonKey: canonicalInterfaceKey(ifaceRaw),
+      sourcetype,
+      ...(descr ? { descr } : {}),
+      ...(adminState ? { adminState } : {}),
+      ...(operState ? { operState } : {}),
+      ...(speed ? { speed } : {}),
+      ...(usagePct !== undefined
+        ? { utilizationPct: Math.min(100, usagePct) }
+        : {}),
+      ...(portId ? { portId } : {}),
+      ...(deviceSerial ? { deviceSerial } : {}),
+      ...(switchSerial ? { switchSerial } : {}),
+      hasErrorCounters: false,
+      hasDiscardCounters: false,
+    },
+  ];
+}
+
+export function normalizeMerakiSwitchRow(
+  row: ProtocolRow,
+): NormalizedInterfaceDmeEvent | undefined {
+  return normalizeMerakiSwitchRows(row)[0];
+}
+
+/**
+ * Normalizes a Splunk Stream sFlow Ethernet PHY counter observation
+ * (`dot3_stats_fcs_errs`, `dot3_stats_symbol_errors`, plus input/output errors
+ * and discards).
+ */
+export function normalizeSflowPhyRow(
+  row: ProtocolRow,
+): NormalizedInterfaceDmeEvent | undefined {
+  const device = asString(row.host) || asString(row.exporter_ip);
+  const ifIndexVal = asFiniteNumber(
+    row.ifIndex ??
+      row.interface_index ??
+      row.input_snmpidx ??
+      row.sflow_input_itf_index,
+  );
+  const ifIndex =
+    ifIndexVal !== undefined && ifIndexVal >= 0
+      ? Math.trunc(ifIndexVal)
+      : undefined;
+  const ifaceRaw =
+    asString(row.interface_name) ||
+    asString(row.interface) ||
+    (ifIndex !== undefined ? `ifIndex-${ifIndex}` : "");
+  if (!device || !ifaceRaw) return undefined;
+
+  const operState = normalizeStateValue(row.oper_state ?? row.interface_status);
+  const speed = formatInterfaceSpeed(row.speed ?? row.interface_speed);
+  const fcsErrors = asFiniteNumber(row.dot3_stats_fcs_errs ?? row.fcs_errors);
+  const symbolErrors = asFiniteNumber(
+    row.dot3_stats_symbol_errors ?? row.symbol_errors,
+  );
+  const inErrors = asFiniteNumber(row.in_errors ?? row.interface_input_errors);
+  const outErrors = asFiniteNumber(
+    row.out_errors ?? row.interface_output_errors,
+  );
+  const inDiscards = asFiniteNumber(
+    row.in_discards ?? row.interface_input_discard_pkts,
+  );
+  const outDiscards = asFiniteNumber(
+    row.out_discards ?? row.interface_output_discard_pkts,
+  );
+
+  return {
+    sourceKind: "sflow_phy",
+    timestamp: asEpochSeconds(row._time),
+    device,
+    interface: ifaceRaw,
+    canonKey: canonicalInterfaceKey(ifaceRaw),
+    sourcetype: asString(row.sourcetype) || SFLOW_SOURCETYPE,
+    ...(operState ? { operState } : {}),
+    ...(speed ? { speed } : {}),
+    ...(ifIndex !== undefined ? { ifIndex } : {}),
+    ...(fcsErrors !== undefined ? { fcsErrors: Math.max(0, fcsErrors) } : {}),
+    ...(symbolErrors !== undefined
+      ? { symbolErrors: Math.max(0, symbolErrors) }
+      : {}),
+    ...(inErrors !== undefined ? { inErrors: Math.max(0, inErrors) } : {}),
+    ...(outErrors !== undefined ? { outErrors: Math.max(0, outErrors) } : {}),
+    ...(inDiscards !== undefined
+      ? { inDiscards: Math.max(0, inDiscards) }
+      : {}),
+    ...(outDiscards !== undefined
+      ? { outDiscards: Math.max(0, outDiscards) }
+      : {}),
+    hasErrorCounters:
+      fcsErrors !== undefined ||
+      symbolErrors !== undefined ||
+      inErrors !== undefined ||
+      outErrors !== undefined,
+    hasDiscardCounters: inDiscards !== undefined || outDiscards !== undefined,
+  };
+}
 
 /**
  * Normalizes a single allowlist-projected DME or ND interface event row.
@@ -680,8 +1664,9 @@ function buildSparklineBuckets(
   earliest: number,
   latest: number,
   mode: "max" | "sum",
+  bucketCount = 6,
 ): number[] {
-  const buckets = 6;
+  const buckets = Math.max(4, Math.min(MAX_TREND_BUCKETS, bucketCount));
   const span = Math.max(1, latest - earliest);
   const grouped: number[][] = Array.from({ length: buckets }, () => []);
   for (const item of items) {
@@ -712,6 +1697,12 @@ function buildMatrixCellLabel(
     if (row.adminUpOperDown) return "Admin up / Down";
     if ((row.crcErrors ?? 0) >= thresholds.errorWarnCount) {
       return `${formatCount(row.crcErrors)} CRC`;
+    }
+    if ((row.fcsErrors ?? 0) >= thresholds.errorWarnCount) {
+      return `${formatCount(row.fcsErrors)} FCS`;
+    }
+    if ((row.symbolErrors ?? 0) >= thresholds.errorWarnCount) {
+      return `${formatCount(row.symbolErrors)} sym`;
     }
     if ((row.totalErrors ?? 0) >= thresholds.errorWarnCount) {
       return `${formatCount(row.totalErrors)} err`;
@@ -745,9 +1736,9 @@ function buildMatrixCellLabel(
 }
 
 /**
- * Pure aggregation of normalized DME counter snapshots and syslog link/DOM
- * events into Overview rows, KPI tiles, HeatMatrix cells, DistributionBar,
- * SwimlaneTimeline, and a single-sentence verdict.
+ * Pure aggregation of normalized DME/metrics/Catalyst/Meraki/sFlow observations
+ * and syslog link/DOM events into Overview rows, KPI tiles, HeatMatrix cells,
+ * DistributionBar, SwimlaneTimeline, and a single-sentence verdict.
  */
 export function buildInterfaceHealthAnalysis(options: {
   dmeEvents: readonly {
@@ -758,20 +1749,27 @@ export function buildInterfaceHealthAnalysis(options: {
     event: NormalizedInterfaceSyslogEvent;
     indexName: string;
   }[];
+  metricTrendEvents?: readonly {
+    event: NormalizedInterfaceDmeEvent;
+    indexName: string;
+  }[];
   thresholds: ResolvedInterfaceHealthThresholds;
   earliest: number;
   latest: number;
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
+  unqualifiedReasons?: readonly string[];
 }): InterfaceHealthInvestigationResult {
   const {
     dmeEvents,
     syslogEvents,
+    metricTrendEvents,
     thresholds,
     earliest,
     latest,
     outcomes,
     capped,
+    unqualifiedReasons,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -851,6 +1849,29 @@ export function buildInterfaceHealthAnalysis(options: {
         bannerState: "partial",
         bannerReason:
           "Search hit row cap before matching interface events were found — narrow the UTC window or filter.",
+        checkedAt: nowSec,
+      };
+    }
+    if (unqualifiedReasons && unqualifiedReasons.length > 0) {
+      const reason = unqualifiedReasons[0];
+      return {
+        verdict: reason,
+        verdictStatus: "not_covered",
+        coverageStatus: "not_covered",
+        coverageLabel: "Not covered",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        distribution: [],
+        distributionTitle: "",
+        timelineEvents: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        bannerState: "unavailable",
+        bannerReason: reason,
         checkedAt: nowSec,
       };
     }
@@ -935,12 +1956,17 @@ export function buildInterfaceHealthAnalysis(options: {
     }
   }
 
+  const allMetricsObs =
+    dmeEvents.length > 0 &&
+    dmeEvents.every((d) => d.event.sourceKind === "sc4snmp_metrics");
   const sourceMode: InterfaceHealthInvestigationResult["sourceMode"] =
     dmeEvents.length > 0 && syslogEvents.length > 0
       ? "mixed"
-      : dmeEvents.length > 0
-        ? "dme_only"
-        : "syslog_only";
+      : allMetricsObs
+        ? "metrics_only"
+        : dmeEvents.length > 0
+          ? "dme_only"
+          : "syslog_only";
 
   const rows: InterfaceHealthRow[] = [];
 
@@ -952,13 +1978,6 @@ export function buildInterfaceHealthAnalysis(options: {
       (a, b) => a.timestamp - b.timestamp,
     );
 
-    // Combine separate DME object classes (l1PhysIf, ethpmPhysIf,
-    // rmonEtherStats, rmonIfIn, rmonIfOut). Cumulative RMON counter objects
-    // (`/dbgIfIn`, `/dbgIfOut`, `/dbgEtherStats`) report lifetime since-boot
-    // counters; compute window deltas (latest - earliest, clamped >= 0 on
-    // counter reset) when >= 2 snapshots exist, and leave a single RMON
-    // snapshot uncovered rather than comparing lifetime totals to a window
-    // threshold. Non-RMON DME/ND events use their latest reported value.
     const isCumulativeRmonDn = (dn?: string): boolean =>
       Boolean(dn && /\/dbg(?:IfIn|IfOut|EtherStats)\b/i.test(dn));
 
@@ -995,6 +2014,8 @@ export function buildInterfaceHealthAnalysis(options: {
     };
 
     const crcAcc = makeAcc();
+    const fcsAcc = makeAcc();
+    const symAcc = makeAcc();
     const inErrAcc = makeAcc();
     const outErrAcc = makeAcc();
     const inDiscAcc = makeAcc();
@@ -1011,6 +2032,21 @@ export function buildInterfaceHealthAnalysis(options: {
     let outOctets: number | undefined;
     let dmeFlapCount: number | undefined;
     let peakUtilizationPct: number | undefined;
+    let utilInPct: number | undefined;
+    let utilOutPct: number | undefined;
+    let ifInOctetsRate: number | undefined;
+    let ifOutOctetsRate: number | undefined;
+    let ifInErrorsRate: number | undefined;
+    let ifOutErrorsRate: number | undefined;
+    let ifInDiscardsRate: number | undefined;
+    let ifOutDiscardsRate: number | undefined;
+    let ifHighSpeedMbps: number | undefined;
+    let ifIndex: number | undefined;
+    let portId: string | undefined;
+    let deviceSerial: string | undefined;
+    let missingMetricDirection = false;
+    let isSinglePollMetric = false;
+    let isRateMetrics = false;
     let latestDmeTs: number | undefined;
 
     for (const ev of sortedDme) {
@@ -1021,7 +2057,29 @@ export function buildInterfaceHealthAnalysis(options: {
       if (ev.operState !== undefined) operState = ev.operState;
       if (ev.speed !== undefined) speed = ev.speed;
       if (ev.mtu !== undefined) mtu = ev.mtu;
+      if (ev.ifIndex !== undefined) ifIndex = ev.ifIndex;
+      if (ev.portId !== undefined) portId = ev.portId;
+      if (ev.deviceSerial !== undefined) deviceSerial = ev.deviceSerial;
+      if (ev.ifHighSpeedMbps !== undefined)
+        ifHighSpeedMbps = ev.ifHighSpeedMbps;
+      if (ev.sourceKind === "sc4snmp_metrics") isRateMetrics = true;
+      if (ev.ifInOctetsRate !== undefined) ifInOctetsRate = ev.ifInOctetsRate;
+      if (ev.ifOutOctetsRate !== undefined)
+        ifOutOctetsRate = ev.ifOutOctetsRate;
+      if (ev.ifInErrorsRate !== undefined) ifInErrorsRate = ev.ifInErrorsRate;
+      if (ev.ifOutErrorsRate !== undefined)
+        ifOutErrorsRate = ev.ifOutErrorsRate;
+      if (ev.ifInDiscardsRate !== undefined)
+        ifInDiscardsRate = ev.ifInDiscardsRate;
+      if (ev.ifOutDiscardsRate !== undefined)
+        ifOutDiscardsRate = ev.ifOutDiscardsRate;
+      if (ev.utilInPct !== undefined) utilInPct = ev.utilInPct;
+      if (ev.utilOutPct !== undefined) utilOutPct = ev.utilOutPct;
+      if (ev.missingMetricDirection) missingMetricDirection = true;
+      if (ev.isSinglePollMetric) isSinglePollMetric = true;
       recordCounter(crcAcc, ev.crcErrors, rmon);
+      recordCounter(fcsAcc, ev.fcsErrors, rmon);
+      recordCounter(symAcc, ev.symbolErrors, rmon);
       recordCounter(inErrAcc, ev.inErrors, rmon);
       recordCounter(outErrAcc, ev.outErrors, rmon);
       recordCounter(inDiscAcc, ev.inDiscards, rmon);
@@ -1040,6 +2098,8 @@ export function buildInterfaceHealthAnalysis(options: {
     }
 
     const crcErrors = resolveCounter(crcAcc);
+    const fcsErrors = resolveCounter(fcsAcc);
+    const symbolErrors = resolveCounter(symAcc);
     const inErrors = resolveCounter(inErrAcc);
     const outErrors = resolveCounter(outErrAcc);
     const inDiscards = resolveCounter(inDiscAcc);
@@ -1049,6 +2109,8 @@ export function buildInterfaceHealthAnalysis(options: {
 
     const hasErrorCounters =
       crcErrors !== undefined ||
+      fcsErrors !== undefined ||
+      symbolErrors !== undefined ||
       inErrors !== undefined ||
       outErrors !== undefined;
     const hasDiscardCounters =
@@ -1062,7 +2124,11 @@ export function buildInterfaceHealthAnalysis(options: {
     const hasSyslogCoverage = sortedSyslog.length > 0;
 
     const totalErrors = hasErrorCounters
-      ? (crcErrors ?? 0) + (inErrors ?? 0) + (outErrors ?? 0)
+      ? (crcErrors ?? 0) +
+        (fcsErrors ?? 0) +
+        (symbolErrors ?? 0) +
+        (inErrors ?? 0) +
+        (outErrors ?? 0)
       : undefined;
     const totalDiscards = hasDiscardCounters
       ? (inDiscards ?? 0) + (outDiscards ?? 0) + (rxDrops ?? 0) + (txDrops ?? 0)
@@ -1105,6 +2171,20 @@ export function buildInterfaceHealthAnalysis(options: {
         `${formatCount(crcErrors)} CRC ${crcErrors === 1 ? "error" : "errors"} (≥ ${thresholds.errorWarnCount})`,
       );
     } else if (
+      fcsErrors !== undefined &&
+      fcsErrors >= thresholds.errorWarnCount
+    ) {
+      reasons.push(
+        `${formatCount(fcsErrors)} FCS ${fcsErrors === 1 ? "error" : "errors"} (≥ ${thresholds.errorWarnCount})`,
+      );
+    } else if (
+      symbolErrors !== undefined &&
+      symbolErrors >= thresholds.errorWarnCount
+    ) {
+      reasons.push(
+        `${formatCount(symbolErrors)} symbol ${symbolErrors === 1 ? "error" : "errors"} (≥ ${thresholds.errorWarnCount})`,
+      );
+    } else if (
       totalErrors !== undefined &&
       totalErrors >= thresholds.errorWarnCount
     ) {
@@ -1145,27 +2225,63 @@ export function buildInterfaceHealthAnalysis(options: {
     }
 
     const isDmePresent = sortedDme.length > 0;
+    const primaryKind = sortedDme[0]?.sourceKind;
     const rowSourceKind: InterfaceHealthRow["sourceKind"] =
       isDmePresent && hasSyslogCoverage
         ? "dme_and_syslog"
         : isDmePresent
-          ? "dme_only"
+          ? primaryKind === "dme" || !primaryKind
+            ? "dme_only"
+            : primaryKind
           : "syslog_only";
 
     const attention = reasons.length > 0;
-    // Never mark a syslog-only row green `ok` when DME counters were not collected.
+    // Never mark a syslog-only row, metrics-missing-direction row, or Meraki
+    // config-only snapshot green `ok` when coverage is incomplete.
     const status: ProtocolStatus = attention
       ? "attention"
-      : !hasCounterCoverage && !hasStateCoverage
+      : (!hasCounterCoverage && !hasStateCoverage && !hasUtilizationCoverage) ||
+          rowSourceKind === "syslog_only" ||
+          (rowSourceKind === "sc4snmp_metrics" && missingMetricDirection) ||
+          (rowSourceKind === "meraki_switch" &&
+            !operState &&
+            !hasCounterCoverage)
         ? "not_covered"
         : "ok";
 
-    const rowReasons =
-      !attention && rowSourceKind === "syslog_only"
-        ? [
-            "Syslog link events only — DME interface error counters and utilization are not covered.",
-          ]
-        : reasons;
+    const rowReasons = [...reasons];
+    if (!attention && rowSourceKind === "syslog_only") {
+      rowReasons.push(
+        "Syslog link events only — DME interface error counters and utilization are not covered.",
+      );
+    } else if (rowSourceKind === "sc4snmp_metrics" && isSinglePollMetric) {
+      rowReasons.push(
+        "Single-poll or counter-reset window — | mstats rate() requires ≥2 non-reset counter samples; missing rates stay Not covered.",
+      );
+    } else if (rowSourceKind === "sc4snmp_metrics" && missingMetricDirection) {
+      if (utilInPct === undefined) {
+        rowReasons.push(
+          "Inbound utilization rate not covered (missing metric, counter reset, or <2 poll samples).",
+        );
+      }
+      if (utilOutPct === undefined) {
+        rowReasons.push(
+          "Outbound utilization rate not covered (missing metric, counter reset, or <2 poll samples).",
+        );
+      }
+      if ((ifInErrorsRate === undefined) !== (ifOutErrorsRate === undefined)) {
+        rowReasons.push("One error counter direction is not covered.");
+      }
+    } else if (
+      !attention &&
+      rowSourceKind === "meraki_switch" &&
+      !operState &&
+      !hasCounterCoverage
+    ) {
+      rowReasons.push(
+        "Meraki switchport configuration snapshot only — operational link state and error counters are not covered.",
+      );
+    }
 
     const allTimestamps = [
       ...sortedDme
@@ -1186,6 +2302,8 @@ export function buildInterfaceHealthAnalysis(options: {
       ...(speed ? { speed } : {}),
       ...(mtu !== undefined ? { mtu } : {}),
       ...(crcErrors !== undefined ? { crcErrors } : {}),
+      ...(fcsErrors !== undefined ? { fcsErrors } : {}),
+      ...(symbolErrors !== undefined ? { symbolErrors } : {}),
       ...(inErrors !== undefined ? { inErrors } : {}),
       ...(outErrors !== undefined ? { outErrors } : {}),
       ...(totalErrors !== undefined ? { totalErrors } : {}),
@@ -1200,6 +2318,20 @@ export function buildInterfaceHealthAnalysis(options: {
       ...(peakUtilizationPct !== undefined
         ? { utilizationPct: peakUtilizationPct }
         : {}),
+      ...(utilInPct !== undefined ? { utilInPct } : {}),
+      ...(utilOutPct !== undefined ? { utilOutPct } : {}),
+      ...(ifInOctetsRate !== undefined ? { ifInOctetsRate } : {}),
+      ...(ifOutOctetsRate !== undefined ? { ifOutOctetsRate } : {}),
+      ...(ifInErrorsRate !== undefined ? { ifInErrorsRate } : {}),
+      ...(ifOutErrorsRate !== undefined ? { ifOutErrorsRate } : {}),
+      ...(ifInDiscardsRate !== undefined ? { ifInDiscardsRate } : {}),
+      ...(ifOutDiscardsRate !== undefined ? { ifOutDiscardsRate } : {}),
+      ...(ifHighSpeedMbps !== undefined ? { ifHighSpeedMbps } : {}),
+      ...(ifIndex !== undefined ? { ifIndex } : {}),
+      ...(portId ? { portId } : {}),
+      ...(deviceSerial ? { deviceSerial } : {}),
+      ...(isRateMetrics ? { isRateMetrics } : {}),
+      ...(missingMetricDirection ? { missingMetricDirection } : {}),
       hasStateCoverage,
       hasCounterCoverage,
       hasUtilizationCoverage,
@@ -1262,6 +2394,8 @@ export function buildInterfaceHealthAnalysis(options: {
   const anyErrorViolation = rows.some(
     (r) =>
       (r.crcErrors ?? 0) >= thresholds.errorWarnCount ||
+      (r.fcsErrors ?? 0) >= thresholds.errorWarnCount ||
+      (r.symbolErrors ?? 0) >= thresholds.errorWarnCount ||
       (r.totalErrors ?? 0) >= thresholds.errorWarnCount,
   );
 
@@ -1276,11 +2410,17 @@ export function buildInterfaceHealthAnalysis(options: {
     .filter((v): v is number => v !== undefined);
   const peakUtil = utilValues.length ? Math.max(...utilValues) : undefined;
 
+  const sparkSource =
+    metricTrendEvents && metricTrendEvents.length > 0
+      ? metricTrendEvents
+      : dmeEvents;
   const errSpark = buildSparklineBuckets(
-    dmeEvents.map((d) => ({
+    sparkSource.map((d) => ({
       timestamp: d.event.timestamp,
       value: d.event.hasErrorCounters
         ? (d.event.crcErrors ?? 0) +
+          (d.event.fcsErrors ?? 0) +
+          (d.event.symbolErrors ?? 0) +
           (d.event.inErrors ?? 0) +
           (d.event.outErrors ?? 0)
         : undefined,
@@ -1299,7 +2439,7 @@ export function buildInterfaceHealthAnalysis(options: {
     "sum",
   );
   const utilSpark = buildSparklineBuckets(
-    dmeEvents.map((d) => ({
+    sparkSource.map((d) => ({
       timestamp: d.event.timestamp,
       value: d.event.utilizationPct,
     })),
@@ -1496,23 +2636,29 @@ export function buildInterfaceHealthAnalysis(options: {
       ? "admin up / oper down"
       : (lead.crcErrors ?? 0) >= thresholds.errorWarnCount
         ? `${formatCount(lead.crcErrors)} CRC errors`
-        : (lead.totalErrors ?? 0) >= thresholds.errorWarnCount
-          ? `${formatCount(lead.totalErrors)} errors`
-          : (lead.flapCount ?? 0) >= thresholds.flapWarnCount
-            ? `${formatCount(lead.flapCount)} link flaps`
-            : (lead.totalDiscards ?? 0) >= thresholds.discardWarnCount
-              ? `${formatCount(lead.totalDiscards)} discards`
-              : lead.utilizationPct !== undefined &&
-                  lead.utilizationPct >= thresholds.utilizationWarnPct
-                ? `${Math.round(lead.utilizationPct)}% utilization`
-                : (lead.lastMnemonic ?? "interface fault");
+        : (lead.fcsErrors ?? 0) >= thresholds.errorWarnCount
+          ? `${formatCount(lead.fcsErrors)} FCS errors`
+          : (lead.symbolErrors ?? 0) >= thresholds.errorWarnCount
+            ? `${formatCount(lead.symbolErrors)} symbol errors`
+            : (lead.totalErrors ?? 0) >= thresholds.errorWarnCount
+              ? `${formatCount(lead.totalErrors)} errors`
+              : (lead.flapCount ?? 0) >= thresholds.flapWarnCount
+                ? `${formatCount(lead.flapCount)} link flaps`
+                : (lead.totalDiscards ?? 0) >= thresholds.discardWarnCount
+                  ? `${formatCount(lead.totalDiscards)} discards`
+                  : lead.utilizationPct !== undefined &&
+                      lead.utilizationPct >= thresholds.utilizationWarnPct
+                    ? `${Math.round(lead.utilizationPct)}% utilization`
+                    : (lead.lastMnemonic ?? "interface fault");
     verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "interface needs" : "interfaces need"} attention: ${leadDetail} on ${lead.device} ${lead.interface}.`;
     verdictStatus = "attention";
   } else if (sourceMode === "syslog_only" && !anyCounterRows) {
     verdict = `Syslog events only (${rows.length} ${rows.length === 1 ? "interface" : "interfaces"} observed) — DME error counters and utilization are not covered.`;
     verdictStatus = "not_covered";
   } else if (rows.every((r) => r.status === "not_covered")) {
-    verdict = `${rows.length} ${rows.length === 1 ? "interface" : "interfaces"} observed, but error counters, link state, and utilization fields are not covered.`;
+    verdict = rows.some((r) => r.missingMetricDirection)
+      ? `${rows.length} ${rows.length === 1 ? "interface" : "interfaces"} observed, with missing rate directions or single-poll counter resets not covered.`
+      : `${rows.length} ${rows.length === 1 ? "interface" : "interfaces"} observed, but error counters, link state, and utilization fields are not covered.`;
     verdictStatus = "not_covered";
   } else {
     const healthyCount = rows.filter((r) => r.status === "ok").length;
@@ -1537,13 +2683,19 @@ export function buildInterfaceHealthAnalysis(options: {
       ? `healthy on ${checked.join(", ")}`
       : "healthy";
     const uncoveredRowNote =
-      uncoveredCount > 0 ? ` · ${uncoveredCount} without counters` : "";
+      uncoveredCount > 0 ? ` · ${uncoveredCount} without full coverage` : "";
     const missingNote = missing.length
       ? ` — ${missing.join(", ")} not covered`
       : "";
     verdict = `${scopePrefix} ${checkedClause}${uncoveredRowNote}${missingNote}.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const anyStateRowsAll = rows.some((r) => r.hasStateCoverage);
   const anyFlapRowsAll = rows.some((r) => r.flapCount !== undefined);
@@ -1560,6 +2712,7 @@ export function buildInterfaceHealthAnalysis(options: {
     ? "attention"
     : (sourceMode === "syslog_only" && !anyCounterRows) ||
         allRowsUncovered ||
+        rows.some((r) => r.missingMetricDirection) ||
         (coveredChecksCount > 0 && coveredChecksCount < 4)
       ? "not_covered"
       : "ok";
@@ -1619,7 +2772,8 @@ export interface InvestigateInterfaceHealthOptions {
 
 /**
  * Executes the on-demand Interface & Link Health investigation across configured
- * `interface_health` profiles (DME counters and/or NX-OS/ACI syslog), verifying
+ * `interface_health` profiles (DME, syslog, SC4SNMP `| mstats`, Catalyst Center,
+ * Meraki switchports, Stream sFlow PHY, and fail-closed Arista 1918), verifying
  * `adm_protocol_profiles` fingerprint to discard stale responses.
  */
 export async function investigateInterfaceHealth(
@@ -1659,11 +2813,36 @@ export async function investigateInterfaceHealth(
     };
   }
 
-  const dmeProfiles = scoped.filter(
-    (p) => resolveInterfaceHealthThresholds(p).sourceKind !== "syslog",
+  const dmeProfiles = scoped.filter((p) => {
+    const k = resolveInterfaceHealthThresholds(p).sourceKind;
+    return k === "dme" || k === "auto";
+  });
+  const syslogProfiles = scoped.filter((p) => {
+    const k = resolveInterfaceHealthThresholds(p).sourceKind;
+    return k === "syslog" || k === "auto";
+  });
+  const sc4snmpProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "sc4snmp_metrics",
   );
-  const syslogProfiles = scoped.filter(
-    (p) => resolveInterfaceHealthThresholds(p).sourceKind !== "dme",
+  const catalystProfiles = scoped.filter(
+    (p) =>
+      resolveInterfaceHealthThresholds(p).sourceKind === "catalyst_interface",
+  );
+  const merakiProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "meraki_switch",
+  );
+  const sflowPhyProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "sflow_phy",
+  );
+  const aristaProfiles = scoped.filter(
+    (p) =>
+      resolveInterfaceHealthThresholds(p).sourceKind === "arista_telemetry",
+  );
+  const ciscoOsProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "cisco_os",
+  );
+  const gnmiProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "gnmi",
   );
 
   const runProfiles = async () => {
@@ -1672,14 +2851,21 @@ export async function investigateInterfaceHealth(
       event: NormalizedInterfaceDmeEvent;
       indexName: string;
     }[] = [];
+    const metricTrendEvents: {
+      event: NormalizedInterfaceDmeEvent;
+      indexName: string;
+    }[] = [];
     const syslogEvents: {
       event: NormalizedInterfaceSyslogEvent;
       indexName: string;
     }[] = [];
+    const unqualifiedReasons: string[] = [];
     let capped = false;
-    const chosenThresholds = resolveInterfaceHealthThresholds(
-      dmeProfiles[0] ?? syslogProfiles[0],
-    );
+    const chosenThresholds = resolveInterfaceHealthThresholds(scoped[0]);
+    const wantIfaceKey = request.filter?.iface
+      ? canonicalInterfaceKey(request.filter.iface)
+      : undefined;
+    const windowSeconds = Math.max(1, request.latest - request.earliest);
 
     for (const profile of dmeProfiles) {
       signal.throwIfAborted();
@@ -1708,9 +2894,6 @@ export async function investigateInterfaceHealth(
       });
       outcomes.push(res.outcome);
       if (res.capped) capped = true;
-      const wantIfaceKey = request.filter?.iface
-        ? canonicalInterfaceKey(request.filter.iface)
-        : undefined;
       let sawStateInProfile = false;
       for (const row of res.rows) {
         const norm = normalizeInterfaceDmeRow(row);
@@ -1774,9 +2957,6 @@ export async function investigateInterfaceHealth(
       });
       outcomes.push(res.outcome);
       if (res.capped) capped = true;
-      const wantIfaceKey = request.filter?.iface
-        ? canonicalInterfaceKey(request.filter.iface)
-        : undefined;
       res.rows.forEach((row, idx) => {
         const norm = normalizeInterfaceSyslogRow(row, idx);
         if (!norm) return;
@@ -1785,14 +2965,260 @@ export async function investigateInterfaceHealth(
       });
     }
 
+    for (const profile of sc4snmpProfiles) {
+      signal.throwIfAborted();
+      const summaryOpts = buildInterfaceSc4snmpSummaryOptions({
+        profile,
+        earliest: request.earliest,
+        latest: request.latest,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const summaryRes = await runBoundedMetricsSummary(client, {
+        ...summaryOpts,
+        signal,
+        keySuffix: "sc4snmp_summary",
+      });
+      outcomes.push(summaryRes.outcome);
+      if (summaryRes.capped) capped = true;
+
+      const profileNormalized: NormalizedInterfaceDmeEvent[] = [];
+      for (const row of summaryRes.rows) {
+        const norm = normalizeSc4snmpMetricRow(row, windowSeconds);
+        if (!norm) continue;
+        if (wantIfaceKey && norm.canonKey !== wantIfaceKey) continue;
+        profileNormalized.push(norm);
+        dmeEvents.push({ event: norm, indexName: profile.index });
+      }
+
+      if (profileNormalized.length > 0) {
+        signal.throwIfAborted();
+        const ranked = [...profileNormalized].sort((a, b) => {
+          const aScore =
+            (a.utilizationPct ?? -1) +
+            ((a.inErrors ?? 0) + (a.outErrors ?? 0)) * 10;
+          const bScore =
+            (b.utilizationPct ?? -1) +
+            ((b.inErrors ?? 0) + (b.outErrors ?? 0)) * 10;
+          return bScore - aScore;
+        });
+        const topSlice = ranked.slice(0, MAX_TREND_ENTITIES);
+        const isSafeLiteral = (v: string): boolean => {
+          try {
+            literal(v, 128);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const trendHosts = Array.from(
+          new Set(
+            topSlice
+              .map((r) => r.device)
+              .filter((v): v is string => Boolean(v) && isSafeLiteral(v)),
+          ),
+        ).slice(0, MAX_TREND_ENTITIES);
+        // Only trend by ifName/ifIndex when all top rows belong to a single host
+        // so host × interface never exceeds 8 series × 32 buckets = 256 rows.
+        const singleHostTrend = trendHosts.length === 1;
+        const canUseIfName =
+          singleHostTrend &&
+          topSlice.every(
+            (r) =>
+              Boolean(r.interface) &&
+              !r.interface.startsWith("ifIndex-") &&
+              isSafeLiteral(r.interface),
+          );
+        const canUseIfIndex =
+          singleHostTrend &&
+          topSlice.every(
+            (r) => r.ifIndex !== undefined && isSafeLiteral(String(r.ifIndex)),
+          );
+        const entityField: "host" | "ifName" | "ifIndex" = canUseIfName
+          ? "ifName"
+          : canUseIfIndex
+            ? "ifIndex"
+            : "host";
+        const entityValues = Array.from(
+          new Set(
+            topSlice
+              .map((r) =>
+                entityField === "ifName"
+                  ? r.interface
+                  : entityField === "ifIndex"
+                    ? String(r.ifIndex)
+                    : r.device,
+              )
+              .filter((v): v is string => Boolean(v) && isSafeLiteral(v)),
+          ),
+        ).slice(0, MAX_TREND_ENTITIES);
+
+        if (entityValues.length > 0) {
+          const trendOpts = buildInterfaceSc4snmpTrendOptions({
+            profile,
+            entityField,
+            entityValues,
+            ...(entityField !== "host" && trendHosts.length
+              ? { hosts: trendHosts }
+              : {}),
+            earliest: request.earliest,
+            latest: request.latest,
+            filter: request.filter,
+            maxRows: 256,
+          });
+          const trendRes = await runBoundedMetricsTrend(client, {
+            ...trendOpts,
+            signal,
+            keySuffix: "sc4snmp_trend",
+          });
+          if (
+            trendRes.outcome.state === "blocked" ||
+            trendRes.outcome.state === "unavailable"
+          ) {
+            outcomes.push(trendRes.outcome);
+          }
+          if (trendRes.capped) capped = true;
+          for (const row of trendRes.rows) {
+            const norm = normalizeSc4snmpMetricRow(row, windowSeconds);
+            if (!norm) continue;
+            if (wantIfaceKey && norm.canonKey !== wantIfaceKey) continue;
+            metricTrendEvents.push({ event: norm, indexName: profile.index });
+          }
+        }
+      }
+    }
+
+    for (const profile of catalystProfiles) {
+      signal.throwIfAborted();
+      const spl = buildInterfaceCatalystSearch({
+        index: profile.index,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedProtocolSearch(client, {
+        lens: "interface_health",
+        profile,
+        spl,
+        earliest: request.earliest,
+        latest: request.latest,
+        signal,
+        keySuffix: "catalyst_interface",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeCatalystInterfaceRow(row);
+        if (!norm) continue;
+        if (wantIfaceKey && norm.canonKey !== wantIfaceKey) continue;
+        dmeEvents.push({ event: norm, indexName: profile.index });
+      }
+    }
+
+    for (const profile of merakiProfiles) {
+      signal.throwIfAborted();
+      const spl = buildInterfaceMerakiSwitchSearch({
+        index: profile.index,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedProtocolSearch(client, {
+        lens: "interface_health",
+        profile,
+        spl,
+        earliest: request.earliest,
+        latest: request.latest,
+        signal,
+        keySuffix: "meraki_switch",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norms = normalizeMerakiSwitchRows(row);
+        for (const norm of norms) {
+          if (wantIfaceKey && norm.canonKey !== wantIfaceKey) continue;
+          dmeEvents.push({ event: norm, indexName: profile.index });
+        }
+      }
+    }
+
+    for (const profile of sflowPhyProfiles) {
+      signal.throwIfAborted();
+      const spl = buildInterfaceSflowPhySearch({
+        index: profile.index,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedProtocolSearch(client, {
+        lens: "interface_health",
+        profile,
+        spl,
+        earliest: request.earliest,
+        latest: request.latest,
+        signal,
+        keySuffix: "sflow_phy",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeSflowPhyRow(row);
+        if (!norm) continue;
+        if (wantIfaceKey && norm.canonKey !== wantIfaceKey) continue;
+        dmeEvents.push({ event: norm, indexName: profile.index });
+      }
+    }
+
+    for (const profile of aristaProfiles) {
+      if (!ARISTA_1918_SCHEMA_QUALIFIED) {
+        const msg =
+          "Arista Telemetry (Splunkbase 1918) schema is unqualified until archive extraction and live readback — interface telemetry is not covered.";
+        unqualifiedReasons.push(msg);
+        outcomes.push({
+          source: "protocol_interface_health",
+          profile: profile.id,
+          state: "complete",
+          detail: msg,
+        });
+      }
+    }
+
+    for (const profile of ciscoOsProfiles) {
+      if (!CISCO_OS_INTERFACE_SCHEMA_QUALIFIED) {
+        const msg =
+          "OTel ciscoosreceiver (cisco_os) schema is unqualified until live readback — interface telemetry is not covered.";
+        unqualifiedReasons.push(msg);
+        outcomes.push({
+          source: "protocol_interface_health",
+          profile: profile.id,
+          state: "complete",
+          detail: msg,
+        });
+      }
+    }
+
+    for (const profile of gnmiProfiles) {
+      if (!GNMI_INTERFACE_SCHEMA_QUALIFIED) {
+        const msg =
+          "OTel OpenConfig gNMI interface counters are unqualified until live multi-vendor readback — interface telemetry is not covered.";
+        unqualifiedReasons.push(msg);
+        outcomes.push({
+          source: "protocol_interface_health",
+          profile: profile.id,
+          state: "complete",
+          detail: msg,
+        });
+      }
+    }
+
     return buildInterfaceHealthAnalysis({
       dmeEvents,
       syslogEvents,
+      ...(metricTrendEvents.length ? { metricTrendEvents } : {}),
       thresholds: chosenThresholds,
       earliest: request.earliest,
       latest: request.latest,
       outcomes,
       capped,
+      ...(unqualifiedReasons.length ? { unqualifiedReasons } : {}),
     });
   };
 

@@ -90,15 +90,36 @@
     "captured_at": 1792294645,
     "reviewed_macro_compatibility": {
       "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
-      "reviewed_macro_file_sha256": "1817b133de9dce656ae999406753e7606e9b4caaa6cc495c058e18288a214847",
+      "reviewed_macro_file_sha256": "64246d90036c1e1764b159b40e49ea68ff179a6e7c1eabfe75f0020501b223cb",
       "method": "static review only; no recapture",
-      "reason": "Fixed three review findings outside adm_graph(4): preserved change_request_invalid diagnostic metadata in adm_change_request_window(1), normalized apic_host and sorted by - _time before dedup in adm_aci_bd_vrf_map, and added two-hop has_interface/runs_on SIM joins plus hardened IPv4/IPv6 exclusion regex in adm_appdynamics_topology_entities. None of these stanzas is expanded by adm_graph(4); a stanza-by-stanza comparison with the prior reviewed file confirms all 40 stanzas in the adm_graph(4) expansion closure are byte-identical. Captured legacy rows remain valid and no recapture is claimed.",
+      "reason": "Network ecosystem expansion macros outside adm_graph(4): added fail-closed schema/index stanzas for FMC policy, Intersight FI pin, NAT saturation, wireless, Juniper/Check Point/NSX DFW, and cloud transit; aligned adm_ifmib_capacity to sc4snmp.IF-MIB.* without a sourcetype filter; added FTD responder_bytes/packets on adm_path_trace(2) and adm_path_trace(3); and updated adm_gcp_vpc_flow_schema_qualified. None of these stanzas is expanded by adm_graph(4); the adm_graph(4) body hash remains 6c48e8cd94b8734be7b9965deb1226b96dcfa1fa9da2901f76f0a4b258c8b132. Captured legacy rows remain valid and no recapture is claimed.",
       "modified_macro_stanzas": [
-        "adm_aci_bd_vrf_map",
-        "adm_appdynamics_topology_entities",
-        "adm_change_request_window(1)"
+        "adm_checkpoint_traffic_schema_qualified",
+        "adm_cloud_transit_schema_qualified",
+        "adm_fmc_policy_schema_qualified",
+        "adm_gcp_vpc_flow_schema_qualified",
+        "adm_ifmib_capacity",
+        "adm_index_nat_saturation",
+        "adm_index_wireless",
+        "adm_intersight_fi_pin",
+        "adm_juniper_traffic_schema_qualified",
+        "adm_nat_saturation_schema_qualified",
+        "adm_nsx_dfw_traffic_schema_qualified",
+        "adm_path_trace(2)",
+        "adm_path_trace(3)"
       ],
       "prior_reviews": [
+        {
+          "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
+          "reviewed_macro_file_sha256": "1817b133de9dce656ae999406753e7606e9b4caaa6cc495c058e18288a214847",
+          "method": "static review only; no recapture",
+          "reason": "Fixed three review findings outside adm_graph(4): preserved change_request_invalid diagnostic metadata in adm_change_request_window(1), normalized apic_host and sorted by - _time before dedup in adm_aci_bd_vrf_map, and added two-hop has_interface/runs_on SIM joins plus hardened IPv4/IPv6 exclusion regex in adm_appdynamics_topology_entities. None of these stanzas is expanded by adm_graph(4); a stanza-by-stanza comparison with the prior reviewed file confirms all 40 stanzas in the adm_graph(4) expansion closure are byte-identical. Captured legacy rows remain valid and no recapture is claimed.",
+          "modified_macro_stanzas": [
+            "adm_aci_bd_vrf_map",
+            "adm_appdynamics_topology_entities",
+            "adm_change_request_window(1)"
+          ]
+        },
         {
           "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
           "reviewed_macro_file_sha256": "0ee5f319762a6b8355ed7e8ed0ec897201a6a50742f2e55898c0e4f85a37c578",

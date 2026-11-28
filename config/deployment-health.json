@@ -6,19 +6,10 @@
       "id": "netflow",
       "readinessImpact": "core",
       "label": "NetFlow",
-      "healthNames": [
-        "NetFlow"
-      ],
-      "indexMacros": [
-        "adm_index_netflow"
-      ],
-      "qualitySources": [
-        "netflow",
-        "stream_ipfix_v2"
-      ],
-      "evidence": [
-        "traffic"
-      ],
+      "healthNames": ["NetFlow"],
+      "indexMacros": ["adm_index_netflow"],
+      "qualitySources": ["netflow", "stream_ipfix_v2"],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -26,9 +17,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "exporter"
-      ],
+      "observerKinds": ["exporter"],
       "requiredFields": [
         "src_ip",
         "dest_ip",
@@ -38,13 +27,8 @@
         "exporter_ip"
       ],
       "qualitySourcesByContract": {
-        "1": [
-          "netflow"
-        ],
-        "2": [
-          "stream_ipfix_v2",
-          "stream_ipfix_unclassified_v2"
-        ]
+        "1": ["netflow"],
+        "2": ["stream_ipfix_v2", "stream_ipfix_unclassified_v2"]
       },
       "probeMacro": "adm_health_source_netflow"
     },
@@ -52,21 +36,10 @@
       "id": "dcn",
       "readinessImpact": "core",
       "label": "DC Networking",
-      "healthNames": [
-        "DC Networking"
-      ],
-      "indexMacros": [
-        "adm_index_dcn"
-      ],
-      "qualitySources": [
-        "nd",
-        "aci_acllog"
-      ],
-      "evidence": [
-        "inventory",
-        "discovery",
-        "traffic"
-      ],
+      "healthNames": ["DC Networking"],
+      "indexMacros": ["adm_index_dcn"],
+      "qualitySources": ["nd", "aci_acllog"],
+      "evidence": ["inventory", "discovery", "traffic"],
       "cadenceSeconds": 600,
       "staleAfterSeconds": 1800,
       "quiet": false,
@@ -74,39 +47,18 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "apic",
-        "nd_host",
-        "fabric",
-        "nxos_serial"
-      ],
-      "requiredFields": [
-        "srcIp",
-        "dstIp",
-        "ts",
-        "protocolName",
-        "fabricName"
-      ],
+      "observerKinds": ["apic", "nd_host", "fabric", "nxos_serial"],
+      "requiredFields": ["srcIp", "dstIp", "ts", "protocolName", "fabricName"],
       "probeMacro": "adm_health_source_dcn"
     },
     {
       "id": "aci",
       "readinessImpact": "core",
       "label": "ACI",
-      "healthNames": [
-        "ACI"
-      ],
-      "indexMacros": [
-        "adm_index_dcn"
-      ],
-      "qualitySources": [
-        "aci_acllog"
-      ],
-      "evidence": [
-        "inventory",
-        "association",
-        "traffic"
-      ],
+      "healthNames": ["ACI"],
+      "indexMacros": ["adm_index_dcn"],
+      "qualitySources": ["aci_acllog"],
+      "evidence": ["inventory", "association", "traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -114,9 +66,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "apic"
-      ],
+      "observerKinds": ["apic"],
       "requiredFields": [],
       "probeMacro": "adm_health_source_aci"
     },
@@ -124,19 +74,10 @@
       "id": "nd",
       "readinessImpact": "core",
       "label": "Nexus Dashboard",
-      "healthNames": [
-        "Nexus Dashboard"
-      ],
-      "indexMacros": [
-        "adm_index_dcn"
-      ],
-      "qualitySources": [
-        "nd"
-      ],
-      "evidence": [
-        "discovery",
-        "traffic"
-      ],
+      "healthNames": ["Nexus Dashboard"],
+      "indexMacros": ["adm_index_dcn"],
+      "qualitySources": ["nd"],
+      "evidence": ["discovery", "traffic"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 10800,
       "quiet": true,
@@ -144,24 +85,13 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "fabric",
-        "nd_host"
-      ],
+      "observerKinds": ["fabric", "nd_host"],
       "requiredFields": [],
       "observerKindsByJob": {
-        "identity": [
-          "nd_host"
-        ],
-        "rollup_v1": [
-          "fabric"
-        ],
-        "rollup_v2": [
-          "fabric"
-        ],
-        "traffic_v2": [
-          "fabric"
-        ]
+        "identity": ["nd_host"],
+        "rollup_v1": ["fabric"],
+        "rollup_v2": ["fabric"],
+        "traffic_v2": ["fabric"]
       },
       "probeMacro": "adm_health_source_nd"
     },
@@ -169,17 +99,10 @@
       "id": "nxos",
       "readinessImpact": "core",
       "label": "NX-OS",
-      "healthNames": [
-        "NX-OS"
-      ],
-      "indexMacros": [
-        "adm_index_dcn"
-      ],
+      "healthNames": ["NX-OS"],
+      "indexMacros": ["adm_index_dcn"],
       "qualitySources": [],
-      "evidence": [
-        "inventory",
-        "discovery"
-      ],
+      "evidence": ["inventory", "discovery"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 10800,
       "quiet": false,
@@ -187,9 +110,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "nxos_serial"
-      ],
+      "observerKinds": ["nxos_serial"],
       "requiredFields": [],
       "probeMacro": "adm_health_source_nxos"
     },
@@ -197,18 +118,10 @@
       "id": "ftd",
       "readinessImpact": "core",
       "label": "FTD",
-      "healthNames": [
-        "FTD"
-      ],
-      "indexMacros": [
-        "adm_index_ftd"
-      ],
-      "qualitySources": [
-        "ftd"
-      ],
-      "evidence": [
-        "traffic"
-      ],
+      "healthNames": ["FTD"],
+      "indexMacros": ["adm_index_ftd"],
+      "qualitySources": ["ftd"],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -216,9 +129,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "firewall"
-      ],
+      "observerKinds": ["firewall"],
       "requiredFields": [
         "InitiatorIP",
         "ResponderIP",
@@ -232,18 +143,10 @@
       "id": "isovalent",
       "readinessImpact": "core",
       "label": "Isovalent",
-      "healthNames": [
-        "Isovalent"
-      ],
-      "indexMacros": [
-        "adm_index_isovalent"
-      ],
-      "qualitySources": [
-        "isovalent"
-      ],
-      "evidence": [
-        "traffic"
-      ],
+      "healthNames": ["Isovalent"],
+      "indexMacros": ["adm_index_isovalent"],
+      "qualitySources": ["isovalent"],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -251,9 +154,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "hec_source"
-      ],
+      "observerKinds": ["hec_source"],
       "requiredFields": [
         "process_connect.source_ip",
         "process_connect.destination_ip",
@@ -266,16 +167,10 @@
       "id": "k8s",
       "readinessImpact": "core",
       "label": "Kubernetes",
-      "healthNames": [
-        "Kubernetes"
-      ],
-      "indexMacros": [
-        "adm_index_k8s"
-      ],
+      "healthNames": ["Kubernetes"],
+      "indexMacros": ["adm_index_k8s"],
       "qualitySources": [],
-      "evidence": [
-        "inventory"
-      ],
+      "evidence": ["inventory"],
       "cadenceSeconds": 600,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -283,30 +178,18 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "cluster"
-      ],
-      "requiredFields": [
-        "k8s.cluster.name",
-        "k8s.namespace.name",
-        "object"
-      ],
+      "observerKinds": ["cluster"],
+      "requiredFields": ["k8s.cluster.name", "k8s.namespace.name", "object"],
       "probeMacro": "adm_health_source_k8s"
     },
     {
       "id": "traces",
       "readinessImpact": "core",
       "label": "Traces",
-      "healthNames": [
-        "Traces"
-      ],
-      "indexMacros": [
-        "adm_index_traces"
-      ],
+      "healthNames": ["Traces"],
+      "indexMacros": ["adm_index_traces"],
       "qualitySources": [],
-      "evidence": [
-        "trace"
-      ],
+      "evidence": ["trace"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -315,33 +198,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "trace_id",
-        "k8s.cluster.name",
-        "k8s.namespace.name"
-      ],
+      "requiredFields": ["trace_id", "k8s.cluster.name", "k8s.namespace.name"],
       "probeMacro": "adm_health_source_traces"
     },
     {
       "id": "hubble",
       "readinessImpact": "core",
       "label": "Hubble",
-      "healthNames": [
-        "Hubble"
-      ],
-      "indexMacros": [
-        "adm_index_hubble"
-      ],
-      "qualitySources": [
-        "hubble",
-        "hubble_l7",
-        "hubble_xlate"
-      ],
-      "evidence": [
-        "traffic",
-        "translation",
-        "trace"
-      ],
+      "healthNames": ["Hubble"],
+      "indexMacros": ["adm_index_hubble"],
+      "qualitySources": ["hubble", "hubble_l7", "hubble_xlate"],
+      "evidence": ["traffic", "translation", "trace"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -349,9 +216,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "cluster"
-      ],
+      "observerKinds": ["cluster"],
       "requiredFields": [
         "flow.Type",
         "flow.trace_observation_point",
@@ -364,16 +229,10 @@
       "id": "dns_stream",
       "readinessImpact": "optional_evidence",
       "label": "Splunk Stream DNS",
-      "healthNames": [
-        "Splunk Stream DNS"
-      ],
-      "indexMacros": [
-        "adm_index_dns_stream"
-      ],
+      "healthNames": ["Splunk Stream DNS"],
+      "indexMacros": ["adm_index_dns_stream"],
       "qualitySources": [],
-      "evidence": [
-        "dns"
-      ],
+      "evidence": ["dns"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 3600,
       "quiet": true,
@@ -382,27 +241,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "query",
-        "host_addr",
-        "reply_code"
-      ],
+      "requiredFields": ["query", "host_addr", "reply_code"],
       "probeMacro": ""
     },
     {
       "id": "dns_hubble",
       "readinessImpact": "optional_evidence",
       "label": "Hubble DNS L7",
-      "healthNames": [
-        "Hubble DNS L7"
-      ],
-      "indexMacros": [
-        "adm_index_dns_hubble"
-      ],
+      "healthNames": ["Hubble DNS L7"],
+      "indexMacros": ["adm_index_dns_hubble"],
       "qualitySources": [],
-      "evidence": [
-        "dns"
-      ],
+      "evidence": ["dns"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 3600,
       "quiet": true,
@@ -411,26 +260,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "flow.l7.dns.query",
-        "flow.l7.dns.rcode"
-      ],
+      "requiredFields": ["flow.l7.dns.query", "flow.l7.dns.rcode"],
       "probeMacro": ""
     },
     {
       "id": "proxy_envoy",
       "readinessImpact": "optional_evidence",
       "label": "Envoy request routing",
-      "healthNames": [
-        "Envoy request routing"
-      ],
-      "indexMacros": [
-        "adm_index_proxy_envoy"
-      ],
+      "healthNames": ["Envoy request routing"],
+      "indexMacros": ["adm_index_proxy_envoy"],
       "qualitySources": [],
-      "evidence": [
-        "translation"
-      ],
+      "evidence": ["translation"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": true,
@@ -438,9 +278,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "envoy_proxy"
-      ],
+      "observerKinds": ["envoy_proxy"],
       "requiredFields": [
         "downstream_direct_remote_address",
         "upstream_remote_address",
@@ -452,16 +290,10 @@
       "id": "aws_vpc_flow",
       "readinessImpact": "optional_evidence",
       "label": "AWS VPC Flow Logs",
-      "healthNames": [
-        "AWS VPC Flow Logs"
-      ],
-      "indexMacros": [
-        "adm_index_aws_vpc_flow"
-      ],
+      "healthNames": ["AWS VPC Flow Logs"],
+      "indexMacros": ["adm_index_aws_vpc_flow"],
       "qualitySources": [],
-      "evidence": [
-        "traffic"
-      ],
+      "evidence": ["traffic"],
       "cadenceSeconds": 600,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -469,9 +301,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "aws_vpc_flow"
-      ],
+      "observerKinds": ["aws_vpc_flow"],
       "requiredFields": [
         "version",
         "account-id",
@@ -487,16 +317,10 @@
       "id": "asset_history",
       "readinessImpact": "optional_evidence",
       "label": "Asset history import",
-      "healthNames": [
-        "Asset history import"
-      ],
-      "indexMacros": [
-        "adm_index_asset_history"
-      ],
+      "healthNames": ["Asset history import"],
+      "indexMacros": ["adm_index_asset_history"],
       "qualitySources": [],
-      "evidence": [
-        "inventory"
-      ],
+      "evidence": ["inventory"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 86400,
       "quiet": true,
@@ -504,32 +328,18 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "asset_authority"
-      ],
-      "requiredFields": [
-        "scope",
-        "ip",
-        "asset_id",
-        "valid_from"
-      ],
+      "observerKinds": ["asset_authority"],
+      "requiredFields": ["scope", "ip", "asset_id", "valid_from"],
       "probeMacro": ""
     },
     {
       "id": "o11y_health",
       "readinessImpact": "optional_evidence",
       "label": "Splunk Observability Cloud health",
-      "healthNames": [
-        "Splunk Observability Cloud health"
-      ],
-      "indexMacros": [
-        "adm_index_o11y_health"
-      ],
+      "healthNames": ["Splunk Observability Cloud health"],
+      "indexMacros": ["adm_index_o11y_health"],
       "qualitySources": [],
-      "evidence": [
-        "metrics",
-        "health"
-      ],
+      "evidence": ["metrics", "health"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": true,
@@ -537,9 +347,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "o11y_export"
-      ],
+      "observerKinds": ["o11y_export"],
       "requiredFields": [
         "service.name",
         "service.namespace",
@@ -554,19 +362,10 @@
       "id": "catalyst",
       "readinessImpact": "core",
       "label": "Catalyst client observations",
-      "healthNames": [
-        "Catalyst client observations",
-        "Catalyst Center"
-      ],
-      "indexMacros": [
-        "adm_index_catalyst"
-      ],
-      "qualitySources": [
-        "catalyst_client_snapshot"
-      ],
-      "evidence": [
-        "association"
-      ],
+      "healthNames": ["Catalyst client observations", "Catalyst Center"],
+      "indexMacros": ["adm_index_catalyst"],
+      "qualitySources": ["catalyst_client_snapshot"],
+      "evidence": ["association"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 10800,
       "quiet": false,
@@ -575,29 +374,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "macAddress",
-        "lastUpdatedTime"
-      ],
+      "requiredFields": ["macAddress", "lastUpdatedTime"],
       "probeMacro": "adm_health_source_catalyst"
     },
     {
       "id": "meraki",
       "readinessImpact": "core",
       "label": "Meraki wireless associations",
-      "healthNames": [
-        "Meraki wireless associations",
-        "Meraki"
-      ],
-      "indexMacros": [
-        "adm_index_meraki"
-      ],
-      "qualitySources": [
-        "meraki_association"
-      ],
-      "evidence": [
-        "association"
-      ],
+      "healthNames": ["Meraki wireless associations", "Meraki"],
+      "indexMacros": ["adm_index_meraki"],
+      "qualitySources": ["meraki_association"],
+      "evidence": ["association"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 10800,
       "quiet": true,
@@ -606,31 +393,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "occurredAt",
-        "networkId",
-        "organizationId",
-        "type"
-      ],
+      "requiredFields": ["occurredAt", "networkId", "organizationId", "type"],
       "probeMacro": "adm_health_source_meraki"
     },
     {
       "id": "sdwan",
       "readinessImpact": "core",
       "label": "Catalyst SD-WAN IPFIX",
-      "healthNames": [
-        "Catalyst SD-WAN IPFIX"
-      ],
-      "indexMacros": [
-        "adm_index_netflow"
-      ],
-      "qualitySources": [
-        "sdwan_ipfix_v2",
-        "stream_ipfix_unclassified_v2"
-      ],
-      "evidence": [
-        "traffic"
-      ],
+      "healthNames": ["Catalyst SD-WAN IPFIX"],
+      "indexMacros": ["adm_index_netflow"],
+      "qualitySources": ["sdwan_ipfix_v2", "stream_ipfix_unclassified_v2"],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -639,28 +412,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "exporter_ip",
-        "observation_domain_id",
-        "vpn_id"
-      ],
+      "requiredFields": ["exporter_ip", "observation_domain_id", "vpn_id"],
       "probeMacro": "adm_health_source_sdwan"
     },
     {
       "id": "summary",
       "readinessImpact": "core",
       "label": "Summary",
-      "healthNames": [
-        "Summary"
-      ],
-      "indexMacros": [
-        "adm_index_summary",
-        "adm_summary_index_name"
-      ],
+      "healthNames": ["Summary"],
+      "indexMacros": ["adm_index_summary", "adm_summary_index_name"],
       "qualitySources": [],
-      "evidence": [
-        "derived_traffic"
-      ],
+      "evidence": ["derived_traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -678,28 +440,17 @@
       ],
       "contract": 1,
       "observerKinds": [],
-      "requiredFields": [
-        "adm_record",
-        "client_ip",
-        "server_ip"
-      ],
+      "requiredFields": ["adm_record", "client_ip", "server_ip"],
       "probeMacro": "adm_health_source_summary"
     },
     {
       "id": "summary_v2",
       "readinessImpact": "core",
       "label": "Conversation summary v2",
-      "healthNames": [
-        "Conversation summary v2"
-      ],
-      "indexMacros": [
-        "adm_index_summary_v2",
-        "adm_summary_index_v2_name"
-      ],
+      "healthNames": ["Conversation summary v2"],
+      "indexMacros": ["adm_index_summary_v2", "adm_summary_index_v2_name"],
       "qualitySources": [],
-      "evidence": [
-        "derived_traffic"
-      ],
+      "evidence": ["derived_traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -724,17 +475,10 @@
       "id": "traffic_v2",
       "readinessImpact": "core",
       "label": "Traffic observation summary v2",
-      "healthNames": [
-        "Traffic observation summary v2"
-      ],
-      "indexMacros": [
-        "adm_index_summary_v2",
-        "adm_summary_index_v2_name"
-      ],
+      "healthNames": ["Traffic observation summary v2"],
+      "indexMacros": ["adm_index_summary_v2", "adm_summary_index_v2_name"],
       "qualitySources": [],
-      "evidence": [
-        "derived_traffic"
-      ],
+      "evidence": ["derived_traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -759,14 +503,10 @@
       "id": "profiles",
       "readinessImpact": "core",
       "label": "Version 2 source scope profiles",
-      "healthNames": [
-        "Version 2 source scope profiles"
-      ],
+      "healthNames": ["Version 2 source scope profiles"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "configuration"
-      ],
+      "evidence": ["configuration"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
@@ -782,22 +522,16 @@
       "id": "profiles_catalyst",
       "readinessImpact": "core",
       "label": "Catalyst source scope profiles",
-      "healthNames": [
-        "Catalyst source scope profiles"
-      ],
+      "healthNames": ["Catalyst source scope profiles"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "configuration"
-      ],
+      "evidence": ["configuration"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
       "minimumContract": 2,
       "selectable": false,
-      "derivedFrom": [
-        "catalyst"
-      ],
+      "derivedFrom": ["catalyst"],
       "contract": 2,
       "observerKinds": [],
       "requiredFields": [],
@@ -807,22 +541,16 @@
       "id": "profiles_meraki",
       "readinessImpact": "core",
       "label": "Meraki source scope profiles",
-      "healthNames": [
-        "Meraki source scope profiles"
-      ],
+      "healthNames": ["Meraki source scope profiles"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "configuration"
-      ],
+      "evidence": ["configuration"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
       "minimumContract": 2,
       "selectable": false,
-      "derivedFrom": [
-        "meraki"
-      ],
+      "derivedFrom": ["meraki"],
       "contract": 2,
       "observerKinds": [],
       "requiredFields": [],
@@ -832,22 +560,16 @@
       "id": "profiles_stream",
       "readinessImpact": "core",
       "label": "Stream source scope profiles",
-      "healthNames": [
-        "Stream source scope profiles"
-      ],
+      "healthNames": ["Stream source scope profiles"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "configuration"
-      ],
+      "evidence": ["configuration"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
       "minimumContract": 2,
       "selectable": false,
-      "derivedFrom": [
-        "netflow"
-      ],
+      "derivedFrom": ["netflow"],
       "contract": 2,
       "observerKinds": [],
       "requiredFields": [],
@@ -857,22 +579,16 @@
       "id": "profiles_sdwan",
       "readinessImpact": "core",
       "label": "SD-WAN source scope profiles",
-      "healthNames": [
-        "SD-WAN source scope profiles"
-      ],
+      "healthNames": ["SD-WAN source scope profiles"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "configuration"
-      ],
+      "evidence": ["configuration"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": false,
       "minimumContract": 2,
       "selectable": false,
-      "derivedFrom": [
-        "sdwan"
-      ],
+      "derivedFrom": ["sdwan"],
       "contract": 2,
       "observerKinds": [],
       "requiredFields": [],
@@ -882,16 +598,10 @@
       "id": "o11y_detector_events",
       "readinessImpact": "optional_evidence",
       "label": "Splunk Observability Cloud detector events",
-      "healthNames": [
-        "Splunk Observability Cloud detector events"
-      ],
-      "indexMacros": [
-        "adm_index_o11y_detector_events"
-      ],
+      "healthNames": ["Splunk Observability Cloud detector events"],
+      "indexMacros": ["adm_index_o11y_detector_events"],
       "qualitySources": [],
-      "evidence": [
-        "events"
-      ],
+      "evidence": ["events"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1200,
       "quiet": true,
@@ -899,9 +609,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "o11y_detector"
-      ],
+      "observerKinds": ["o11y_detector"],
       "requiredFields": [
         "detector_id",
         "record_id",
@@ -915,16 +623,10 @@
       "id": "appdynamics_inventory",
       "readinessImpact": "optional_evidence",
       "label": "Splunk AppDynamics inventory",
-      "healthNames": [
-        "Splunk AppDynamics inventory"
-      ],
-      "indexMacros": [
-        "adm_index_appdynamics_inventory"
-      ],
+      "healthNames": ["Splunk AppDynamics inventory"],
+      "indexMacros": ["adm_index_appdynamics_inventory"],
       "qualitySources": [],
-      "evidence": [
-        "inventory"
-      ],
+      "evidence": ["inventory"],
       "cadenceSeconds": 3600,
       "staleAfterSeconds": 86400,
       "quiet": true,
@@ -932,9 +634,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "appd_controller"
-      ],
+      "observerKinds": ["appd_controller"],
       "requiredFields": [
         "controller_authority",
         "application_id",
@@ -948,12 +648,8 @@
       "id": "thousandeyes",
       "readinessImpact": "optional_evidence",
       "label": "Cisco ThousandEyes synthetic evidence",
-      "healthNames": [
-        "Cisco ThousandEyes synthetic evidence"
-      ],
-      "indexMacros": [
-        "adm_index_thousandeyes"
-      ],
+      "healthNames": ["Cisco ThousandEyes synthetic evidence"],
+      "indexMacros": ["adm_index_thousandeyes"],
       "qualitySources": [],
       "evidence": [
         "synthetic_metrics",
@@ -970,9 +666,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "thousandeyes_account_group"
-      ],
+      "observerKinds": ["thousandeyes_account_group"],
       "requiredFields": [],
       "probeMacro": ""
     },
@@ -980,17 +674,10 @@
       "id": "pan_traffic",
       "readinessImpact": "optional_evidence",
       "label": "Palo Alto Networks traffic (pan:traffic)",
-      "healthNames": [
-        "Palo Alto Networks traffic (pan:traffic)"
-      ],
-      "indexMacros": [
-        "adm_index_pan"
-      ],
+      "healthNames": ["Palo Alto Networks traffic (pan:traffic)"],
+      "indexMacros": ["adm_index_pan"],
       "qualitySources": [],
-      "evidence": [
-        "traffic",
-        "translation"
-      ],
+      "evidence": ["traffic", "translation"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -998,9 +685,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "pan_firewall"
-      ],
+      "observerKinds": ["pan_firewall"],
       "requiredFields": [
         "type",
         "log_subtype",
@@ -1016,17 +701,10 @@
       "id": "fortigate_traffic",
       "readinessImpact": "optional_evidence",
       "label": "FortiGate traffic (fgt_traffic / fortigate_traffic)",
-      "healthNames": [
-        "FortiGate traffic (fgt_traffic / fortigate_traffic)"
-      ],
-      "indexMacros": [
-        "adm_index_fortigate"
-      ],
+      "healthNames": ["FortiGate traffic (fgt_traffic / fortigate_traffic)"],
+      "indexMacros": ["adm_index_fortigate"],
       "qualitySources": [],
-      "evidence": [
-        "traffic",
-        "translation"
-      ],
+      "evidence": ["traffic", "translation"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1034,9 +712,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "fortigate_firewall"
-      ],
+      "observerKinds": ["fortigate_firewall"],
       "requiredFields": [
         "type",
         "subtype",
@@ -1055,13 +731,9 @@
       "healthNames": [
         "F5 BIG-IP LTM iRule request legs (f5:bigip:ltm:*:irule)"
       ],
-      "indexMacros": [
-        "adm_index_f5"
-      ],
+      "indexMacros": ["adm_index_f5"],
       "qualitySources": [],
-      "evidence": [
-        "traffic"
-      ],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1069,9 +741,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "f5_bigip"
-      ],
+      "observerKinds": ["f5_bigip"],
       "requiredFields": [
         "f5_irule",
         "src_ip",
@@ -1086,16 +756,10 @@
       "id": "aws_elb_access",
       "readinessImpact": "optional_evidence",
       "label": "AWS ALB/NLB access logs (aws:elb:accesslogs)",
-      "healthNames": [
-        "AWS ALB/NLB access logs (aws:elb:accesslogs)"
-      ],
-      "indexMacros": [
-        "adm_index_aws"
-      ],
+      "healthNames": ["AWS ALB/NLB access logs (aws:elb:accesslogs)"],
+      "indexMacros": ["adm_index_aws"],
       "qualitySources": [],
-      "evidence": [
-        "traffic"
-      ],
+      "evidence": ["traffic"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1103,9 +767,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "aws_elb"
-      ],
+      "observerKinds": ["aws_elb"],
       "requiredFields": [
         "type",
         "time",
@@ -1120,17 +782,10 @@
       "id": "azure_vnet_flow",
       "readinessImpact": "optional_evidence",
       "label": "Azure VNet flow logs (mscs:vnet:flow)",
-      "healthNames": [
-        "Azure VNet flow logs (mscs:vnet:flow)"
-      ],
-      "indexMacros": [
-        "adm_index_azure"
-      ],
+      "healthNames": ["Azure VNet flow logs (mscs:vnet:flow)"],
+      "indexMacros": ["adm_index_azure"],
       "qualitySources": [],
-      "evidence": [
-        "traffic",
-        "translation"
-      ],
+      "evidence": ["traffic", "translation"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1138,9 +793,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "azure_vnet_flow"
-      ],
+      "observerKinds": ["azure_vnet_flow"],
       "requiredFields": [
         "time",
         "flowLogVersion",
@@ -1155,17 +808,10 @@
       "id": "gcp_vpc_flow",
       "readinessImpact": "optional_evidence",
       "label": "GCP VPC flow logs (google:gcp:compute:vpc_flows)",
-      "healthNames": [
-        "GCP VPC flow logs (google:gcp:compute:vpc_flows)"
-      ],
-      "indexMacros": [
-        "adm_index_gcp"
-      ],
+      "healthNames": ["GCP VPC flow logs (google:gcp:compute:vpc_flows)"],
+      "indexMacros": ["adm_index_gcp"],
       "qualitySources": [],
-      "evidence": [
-        "traffic",
-        "translation"
-      ],
+      "evidence": ["traffic", "translation"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1173,9 +819,7 @@
       "selectable": true,
       "derivedFrom": [],
       "contract": null,
-      "observerKinds": [
-        "gcp_vpc_flow"
-      ],
+      "observerKinds": ["gcp_vpc_flow"],
       "requiredFields": [
         "logName",
         "jsonPayload.connection.src_ip",
@@ -1187,17 +831,34 @@
       "probeMacro": ""
     },
     {
+      "id": "fmc_policy",
+      "readinessImpact": "optional_evidence",
+      "label": "Cisco FMC Access Control Policy intent (cisco:sfw:policy)",
+      "healthNames": [
+        "Cisco FMC Access Control Policy intent (cisco:sfw:policy)"
+      ],
+      "indexMacros": ["adm_index_fmc_policy"],
+      "qualitySources": [],
+      "evidence": ["policy"],
+      "cadenceSeconds": 600,
+      "staleAfterSeconds": 3600,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["fmc"],
+      "requiredFields": ["policy_name", "rule_name", "action"],
+      "probeMacro": ""
+    },
+    {
       "id": "protocol_tcp_tls",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: TCP Health & TLS",
-      "healthNames": [
-        "Protocol lens: TCP Health & TLS"
-      ],
+      "healthNames": ["Protocol lens: TCP Health & TLS"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1219,14 +880,10 @@
       "id": "protocol_dns_ops",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: DNS Operations",
-      "healthNames": [
-        "Protocol lens: DNS Operations"
-      ],
+      "healthNames": ["Protocol lens: DNS Operations"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1248,14 +905,10 @@
       "id": "protocol_routing",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Routing Control Plane",
-      "healthNames": [
-        "Protocol lens: Routing Control Plane"
-      ],
+      "healthNames": ["Protocol lens: Routing Control Plane"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1264,26 +917,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "host",
-        "mnemonics",
-        "src_sysnum",
-        "dest_sysnum"
-      ],
+      "requiredFields": ["host", "mnemonics", "src_sysnum", "dest_sysnum"],
       "probeMacro": ""
     },
     {
       "id": "protocol_l2_control",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: L2 Control Plane",
-      "healthNames": [
-        "Protocol lens: L2 Control Plane"
-      ],
+      "healthNames": ["Protocol lens: L2 Control Plane"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1292,25 +936,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "client_mac",
-        "message_type",
-        "server_ip"
-      ],
+      "requiredFields": ["client_mac", "message_type", "server_ip"],
       "probeMacro": ""
     },
     {
       "id": "protocol_interface_health",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Interface & Link Health",
-      "healthNames": [
-        "Protocol lens: Interface & Link Health"
-      ],
+      "healthNames": ["Protocol lens: Interface & Link Health"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1319,25 +955,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "host",
-        "dn",
-        "operSt"
-      ],
+      "requiredFields": ["host", "dn", "operSt"],
       "probeMacro": ""
     },
     {
       "id": "protocol_qos_icmp",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: QoS/DSCP & ICMP",
-      "healthNames": [
-        "Protocol lens: QoS/DSCP & ICMP"
-      ],
+      "healthNames": ["Protocol lens: QoS/DSCP & ICMP"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1346,26 +974,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_ip",
-        "dest_ip",
-        "tos",
-        "exporter_ip"
-      ],
+      "requiredFields": ["src_ip", "dest_ip", "tos", "exporter_ip"],
       "probeMacro": ""
     },
     {
       "id": "protocol_enterprise_l7",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Enterprise L7",
-      "healthNames": [
-        "Protocol lens: Enterprise L7"
-      ],
+      "healthNames": ["Protocol lens: Enterprise L7"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1374,25 +993,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_ip",
-        "dest_ip",
-        "protocol_stack"
-      ],
+      "requiredFields": ["src_ip", "dest_ip", "protocol_stack"],
       "probeMacro": ""
     },
     {
       "id": "protocol_drops",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Blocked Traffic & Drop Reasons",
-      "healthNames": [
-        "Protocol lens: Blocked Traffic & Drop Reasons"
-      ],
+      "healthNames": ["Protocol lens: Blocked Traffic & Drop Reasons"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1401,24 +1012,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_ip",
-        "dest_ip"
-      ],
+      "requiredFields": ["src_ip", "dest_ip"],
       "probeMacro": ""
     },
     {
       "id": "protocol_endpoint_mobility",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Endpoint Mobility & Address Conflicts",
-      "healthNames": [
-        "Protocol lens: Endpoint Mobility & Address Conflicts"
-      ],
+      "healthNames": ["Protocol lens: Endpoint Mobility & Address Conflicts"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1427,24 +1031,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_mac",
-        "src_ip"
-      ],
+      "requiredFields": ["src_mac", "src_ip"],
       "probeMacro": ""
     },
     {
       "id": "protocol_app_transactions",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: HTTP & Database Transactions",
-      "healthNames": [
-        "Protocol lens: HTTP & Database Transactions"
-      ],
+      "healthNames": ["Protocol lens: HTTP & Database Transactions"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1453,26 +1050,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_ip",
-        "dest_ip",
-        "status",
-        "time_taken"
-      ],
+      "requiredFields": ["src_ip", "dest_ip", "status", "time_taken"],
       "probeMacro": ""
     },
     {
       "id": "protocol_state_events",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Network State-Change Timeline",
-      "healthNames": [
-        "Protocol lens: Network State-Change Timeline"
-      ],
+      "healthNames": ["Protocol lens: Network State-Change Timeline"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1481,25 +1069,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "host",
-        "category",
-        "mnemonics"
-      ],
+      "requiredFields": ["host", "category", "mnemonics"],
       "probeMacro": ""
     },
     {
       "id": "protocol_mgmt_plane",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Management-Plane Hygiene",
-      "healthNames": [
-        "Protocol lens: Management-Plane Hygiene"
-      ],
+      "healthNames": ["Protocol lens: Management-Plane Hygiene"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1508,25 +1088,17 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "src_ip",
-        "dest_ip",
-        "dest_port"
-      ],
+      "requiredFields": ["src_ip", "dest_ip", "dest_port"],
       "probeMacro": ""
     },
     {
       "id": "protocol_lb_health",
       "readinessImpact": "optional_evidence",
       "label": "Protocol lens: Load Balancer Pool Health",
-      "healthNames": [
-        "Protocol lens: Load Balancer Pool Health"
-      ],
+      "healthNames": ["Protocol lens: Load Balancer Pool Health"],
       "indexMacros": [],
       "qualitySources": [],
-      "evidence": [
-        "protocol"
-      ],
+      "evidence": ["protocol"],
       "cadenceSeconds": 300,
       "staleAfterSeconds": 1800,
       "quiet": true,
@@ -1535,10 +1107,237 @@
       "derivedFrom": [],
       "contract": null,
       "observerKinds": [],
-      "requiredFields": [
-        "vip",
-        "pool_member"
+      "requiredFields": ["vip", "pool_member"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_wan_tunnels",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: WAN Overlay & Tunnel SLA",
+      "healthNames": ["Protocol lens: WAN Overlay & Tunnel SLA"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["site", "loss_pct", "latency_ms"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_fabric_congestion",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: Fabric Congestion & PFC/ECN",
+      "healthNames": ["Protocol lens: Fabric Congestion & PFC/ECN"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["fabricName", "nodeName", "interface"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_optics_hardware",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: Optics & Hardware Sensors",
+      "healthNames": ["Protocol lens: Optics & Hardware Sensors"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["device", "entPhysicalName"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_network_access",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: Network Access (ISE)",
+      "healthNames": ["Protocol lens: Network Access (ISE)"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["nas_ip", "message_code"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_remote_sase",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: Remote Access & SASE",
+      "healthNames": ["Protocol lens: Remote Access & SASE"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["src_ip", "action"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_wireless_rf",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: Wireless RF",
+      "healthNames": ["Protocol lens: Wireless RF"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["ap", "ssid"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_evpn_overlay",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: EVPN Overlay",
+      "healthNames": ["Protocol lens: EVPN Overlay"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["nve", "vni"],
+      "probeMacro": ""
+    },
+    {
+      "id": "juniper_traffic",
+      "readinessImpact": "optional_evidence",
+      "label": "Juniper SRX firewall traffic (juniper:junos:firewall)",
+      "healthNames": ["Juniper SRX firewall traffic (juniper:junos:firewall)"],
+      "indexMacros": ["adm_index_juniper"],
+      "qualitySources": [],
+      "evidence": ["traffic"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["juniper_firewall"],
+      "requiredFields": ["src_ip", "dest_ip", "action"],
+      "probeMacro": ""
+    },
+    {
+      "id": "checkpoint_traffic",
+      "readinessImpact": "optional_evidence",
+      "label": "Check Point firewall traffic",
+      "healthNames": ["Check Point firewall traffic"],
+      "indexMacros": ["adm_index_checkpoint"],
+      "qualitySources": [],
+      "evidence": ["traffic"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["checkpoint_firewall"],
+      "requiredFields": ["src_ip", "dest_ip", "action"],
+      "probeMacro": ""
+    },
+    {
+      "id": "nsx_dfw_traffic",
+      "readinessImpact": "optional_evidence",
+      "label": "VMware NSX DFW traffic",
+      "healthNames": ["VMware NSX DFW traffic"],
+      "indexMacros": ["adm_index_nsx"],
+      "qualitySources": [],
+      "evidence": ["traffic"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["nsx_dfw"],
+      "requiredFields": ["src_ip", "dest_ip"],
+      "probeMacro": ""
+    },
+    {
+      "id": "cloud_transit",
+      "readinessImpact": "optional_evidence",
+      "label": "Hybrid cloud transit (DX/TGW/ExpressRoute/Cloud Router)",
+      "healthNames": [
+        "Hybrid cloud transit (DX/TGW/ExpressRoute/Cloud Router)"
       ],
+      "indexMacros": ["adm_index_cloud_transit"],
+      "qualitySources": [],
+      "evidence": ["traffic"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["cloud_transit"],
+      "requiredFields": ["connection"],
+      "probeMacro": ""
+    },
+    {
+      "id": "nat_saturation",
+      "readinessImpact": "optional_evidence",
+      "label": "NAT/CGNAT and session-table saturation",
+      "healthNames": ["NAT/CGNAT and session-table saturation"],
+      "indexMacros": ["adm_index_nat_saturation"],
+      "qualitySources": [],
+      "evidence": ["traffic"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["nat_gateway"],
+      "requiredFields": ["pool", "utilization_pct"],
       "probeMacro": ""
     }
   ],
@@ -1546,16 +1345,8 @@
     {
       "id": "identity",
       "name": "ADM - Identity builder",
-      "sourceIds": [
-        "k8s",
-        "dcn",
-        "aci",
-        "nd"
-      ],
-      "contracts": [
-        1,
-        2
-      ],
+      "sourceIds": ["k8s", "dcn", "aci", "nd"],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1565,13 +1356,8 @@
     {
       "id": "binding",
       "name": "ADM - Service binding",
-      "sourceIds": [
-        "traces"
-      ],
-      "contracts": [
-        1,
-        2
-      ],
+      "sourceIds": ["traces"],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1581,31 +1367,19 @@
     {
       "id": "backends",
       "name": "ADM - Service backends",
-      "sourceIds": [
-        "k8s"
-      ],
-      "contracts": [
-        1,
-        2
-      ],
+      "sourceIds": ["k8s"],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
       "stage": "active",
-      "prerequisiteIds": [
-        "identity"
-      ]
+      "prerequisiteIds": ["identity"]
     },
     {
       "id": "aci_policy",
       "name": "ADM - ACI policy",
-      "sourceIds": [
-        "aci"
-      ],
-      "contracts": [
-        1,
-        2
-      ],
+      "sourceIds": ["aci"],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1615,14 +1389,8 @@
     {
       "id": "interfaces",
       "name": "ADM - Interface inventory",
-      "sourceIds": [
-        "dcn",
-        "nxos"
-      ],
-      "contracts": [
-        1,
-        2
-      ],
+      "sourceIds": ["dcn", "nxos"],
+      "contracts": [1, 2],
       "cadenceSeconds": 3600,
       "graceSeconds": 1800,
       "required": false,
@@ -1642,9 +1410,7 @@
         "hubble",
         "sdwan"
       ],
-      "contracts": [
-        1
-      ],
+      "contracts": [1],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1654,13 +1420,8 @@
     {
       "id": "catalog_v1",
       "name": "ADM - Application catalog",
-      "sourceIds": [
-        "traces",
-        "k8s"
-      ],
-      "contracts": [
-        1
-      ],
+      "sourceIds": ["traces", "k8s"],
+      "contracts": [1],
       "cadenceSeconds": 3600,
       "graceSeconds": 1800,
       "required": true,
@@ -1670,13 +1431,8 @@
     {
       "id": "history",
       "name": "ADM - Network client history builder",
-      "sourceIds": [
-        "catalyst",
-        "meraki"
-      ],
-      "contracts": [
-        2
-      ],
+      "sourceIds": ["catalyst", "meraki"],
+      "contracts": [2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1696,9 +1452,7 @@
         "hubble",
         "sdwan"
       ],
-      "contracts": [
-        2
-      ],
+      "contracts": [2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1718,9 +1472,7 @@
         "hubble",
         "sdwan"
       ],
-      "contracts": [
-        2
-      ],
+      "contracts": [2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": true,
@@ -1730,13 +1482,8 @@
     {
       "id": "catalog_v2",
       "name": "ADM - Application catalog v2",
-      "sourceIds": [
-        "traces",
-        "k8s"
-      ],
-      "contracts": [
-        2
-      ],
+      "sourceIds": ["traces", "k8s"],
+      "contracts": [2],
       "cadenceSeconds": 3600,
       "graceSeconds": 1800,
       "required": true,
@@ -1747,10 +1494,7 @@
       "id": "identity_prune",
       "name": "ADM - Identity prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1761,10 +1505,7 @@
       "id": "binding_prune",
       "name": "ADM - Service binding prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1775,10 +1516,7 @@
       "id": "backends_prune",
       "name": "ADM - Service backends prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1789,10 +1527,7 @@
       "id": "routes_prune",
       "name": "ADM - Service routes prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1803,10 +1538,7 @@
       "id": "aci_policy_prune",
       "name": "ADM - ACI policy prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1817,10 +1549,7 @@
       "id": "history_prune",
       "name": "ADM - Network client history prune",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 86400,
       "graceSeconds": 0,
       "required": false,
@@ -1831,10 +1560,7 @@
       "id": "missed_slots",
       "name": "ADM - Scheduler missed-slot alert",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": false,
@@ -1845,10 +1571,7 @@
       "id": "recovery",
       "name": "ADM - Recovery abandoned-lease alert",
       "sourceIds": [],
-      "contracts": [
-        1,
-        2
-      ],
+      "contracts": [1, 2],
       "cadenceSeconds": 300,
       "graceSeconds": 900,
       "required": false,

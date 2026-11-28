@@ -10,6 +10,8 @@ import {
   StateEventsLensPage,
   buildStateEventsAnalysis,
   normalizeAciFaultEventRow,
+  normalizeChangeMarkerRow,
+  normalizeStateMultiVendorRow,
   normalizeStateSyslogRow,
   resolveStateEventsThresholds,
   type StateEventsInvestigationResult,
@@ -242,5 +244,197 @@ describe("StateEventsLensPage", () => {
     );
     expect(drawerHtml).toContain("ETHPORT-3-IF_DOWN_LINK_FAILURE");
     expect(drawerHtml).toContain("/app/splunk_adm/search?");
+  });
+
+  it("renders multi-vendor operational events on SwimlaneTimeline, HeatMatrix, and Detail Drawer", () => {
+    const mvRows = readFileSync(
+      "fixtures/protocols/state_events/multi_vendor_state_syslog.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const events = mvRows
+      .map((r, i) => normalizeStateMultiVendorRow(r, i))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e))
+      .map((event) => ({ event, indexName: "cisco_dc" }));
+
+    const initial = buildStateEventsAnalysis({
+      events,
+      thresholds: resolveStateEventsThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_state_events",
+          profile: "state-events-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+
+    const overviewHtml = renderToStaticMarkup(
+      <StateEventsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(overviewHtml).toContain('data-testid="protocol-timeline"');
+    expect(overviewHtml).toContain("eos-spine-01");
+    expect(overviewHtml).toContain("pa-fw-01");
+    expect(overviewHtml).toContain("bigip-01");
+
+    const matrixHtml = renderToStaticMarkup(
+      <StateEventsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="matrix"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(matrixHtml).toContain('data-testid="protocol-heat-matrix"');
+    expect(matrixHtml).toContain("eos-spine-01");
+    expect(matrixHtml).toContain("BGP/OSPF/BFD");
+    expect(matrixHtml).toContain("HSRP/VRRP");
+
+    const drawerHtml = renderToStaticMarkup(
+      <StateEventsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem="eos-spine-01"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain('data-testid="protocol-detail-drawer"');
+    expect(drawerHtml).toContain("SC4S Arista EOS");
+    expect(drawerHtml).toContain("BGP-3-ADJCHANGE");
+  });
+
+  it("renders redacted change-marker overlay on SwimlaneTimeline and device drawer without leaking sensitive text", () => {
+    const mvRows = readFileSync(
+      "fixtures/protocols/state_events/multi_vendor_state_syslog.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const overlayRows = readFileSync(
+      "fixtures/protocols/state_events/change_overlay.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    const events = mvRows
+      .filter((r) => r.sourcetype === "pan:system")
+      .map((r, i) => normalizeStateMultiVendorRow(r, i))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e))
+      .map((event) => ({ event, indexName: "netops" }));
+
+    const changeMarkers = overlayRows
+      .map((r, i) =>
+        normalizeChangeMarkerRow(
+          {
+            ...r,
+            cmd: "LEAKED_CMD",
+            user: "LEAKED_USER",
+            short_description: "LEAKED_SNOW_DESC",
+          },
+          i,
+          { earliest: EARLIEST, latest: NOW },
+        ),
+      )
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+    const initial = buildStateEventsAnalysis({
+      events,
+      thresholds: resolveStateEventsThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_state_events",
+          profile: "state-events-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+      changeMarkers,
+      includeChangeMarkers: true,
+    });
+
+    const overviewHtml = renderToStaticMarkup(
+      <StateEventsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(overviewHtml).toContain('data-testid="protocol-timeline"');
+    expect(overviewHtml).toContain("pl-mark-info");
+    expect(overviewHtml).toContain("pl-mark-neutral");
+    expect(overviewHtml).toContain("Config commit (redacted)");
+    expect(overviewHtml).toContain("Change window · CHG0030001 (Closed)");
+    expect(overviewHtml).not.toContain("LEAKED_CMD");
+    expect(overviewHtml).not.toContain("LEAKED_USER");
+    expect(overviewHtml).not.toContain("LEAKED_SNOW_DESC");
+
+    const drawerHtml = renderToStaticMarkup(
+      <StateEventsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem="pa-fw-01"
+        configuration={CONFIG}
+        initialResult={initial}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain("Change context");
+    expect(drawerHtml).toContain("pan_config");
+    expect(drawerHtml).toContain("75230091");
+    expect(drawerHtml).toContain("CHG0030001");
+    expect(drawerHtml).not.toContain("LEAKED_CMD");
+    expect(drawerHtml).not.toContain("LEAKED_USER");
+    expect(drawerHtml).not.toContain("LEAKED_SNOW_DESC");
   });
 });

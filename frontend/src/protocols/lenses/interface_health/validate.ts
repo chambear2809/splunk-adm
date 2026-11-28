@@ -1,4 +1,37 @@
-export type InterfaceHealthSourceKind = "dme" | "syslog" | "auto";
+export type InterfaceHealthSourceKind =
+  | "dme"
+  | "syslog"
+  | "auto"
+  | "sc4snmp_metrics"
+  | "catalyst_interface"
+  | "meraki_switch"
+  | "arista_telemetry"
+  | "sflow_phy"
+  | "cisco_os"
+  | "gnmi";
+
+/** OTel `ciscoosreceiver` remains development-stability / live-unverified. */
+export const CISCO_OS_INTERFACE_SCHEMA_QUALIFIED = false as const;
+/** Multi-vendor OpenConfig gNMI interface counters remain live-unverified. */
+export const GNMI_INTERFACE_SCHEMA_QUALIFIED = false as const;
+
+export const INTERFACE_HEALTH_SOURCE_KINDS: readonly InterfaceHealthSourceKind[] =
+  [
+    "dme",
+    "syslog",
+    "auto",
+    "sc4snmp_metrics",
+    "catalyst_interface",
+    "meraki_switch",
+    "arista_telemetry",
+    "sflow_phy",
+    "cisco_os",
+    "gnmi",
+  ];
+
+const INTERFACE_HEALTH_SOURCE_KIND_SET = new Set<string>(
+  INTERFACE_HEALTH_SOURCE_KINDS,
+);
 
 export interface InterfaceHealthExtraConfig {
   sourceKind?: InterfaceHealthSourceKind;
@@ -51,12 +84,11 @@ export function validateInterfaceHealthExtra(
   const out: Record<string, unknown> = {};
   if (extra.sourceKind !== undefined) {
     if (
-      extra.sourceKind !== "dme" &&
-      extra.sourceKind !== "syslog" &&
-      extra.sourceKind !== "auto"
+      typeof extra.sourceKind !== "string" ||
+      !INTERFACE_HEALTH_SOURCE_KIND_SET.has(extra.sourceKind)
     ) {
       throw new Error(
-        'interface_health extra.sourceKind must be "dme", "syslog", or "auto".',
+        'interface_health extra.sourceKind must be "dme", "syslog", "auto", "sc4snmp_metrics", "catalyst_interface", "meraki_switch", "arista_telemetry", "sflow_phy", "cisco_os", or "gnmi".',
       );
     }
     out.sourceKind = extra.sourceKind;

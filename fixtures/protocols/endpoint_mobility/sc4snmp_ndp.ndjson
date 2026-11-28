@@ -1,0 +1,2 @@
+{"host":"leaf-101.dc1.example","neighbor":"2001:db8:20::11","interface":"Vlan20","ipNetToPhysicalPhysAddress":"02:00:0a:0a:14:0b","ipNetToPhysicalNetAddress":"2001:db8:20::11"}
+{"host":"leaf-101.dc1.example","neighbor":"2001:db8:20::42","interface":"Vlan20","ipNetToPhysicalPhysAddress":"00:50:56:bb:00:01","ipNetToPhysicalNetAddress":"2001:db8:20::42"}

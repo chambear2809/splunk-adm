@@ -96,7 +96,51 @@ export const IMPLEMENTED_PROTOCOL_LENSES = [
     pageExport: "LbHealthLensPage",
     summarizeExport: "summarizeLbHealth",
   },
+  {
+    id: "wan_tunnels",
+    pageExport: "WanTunnelsLensPage",
+    summarizeExport: "summarizeWanTunnels",
+  },
+  {
+    id: "fabric_congestion",
+    pageExport: "FabricCongestionLensPage",
+    summarizeExport: "summarizeFabricCongestion",
+  },
+  {
+    id: "optics_hardware",
+    pageExport: "OpticsHardwareLensPage",
+    summarizeExport: "summarizeOpticsHardware",
+  },
+  {
+    id: "network_access",
+    pageExport: "NetworkAccessLensPage",
+    summarizeExport: "summarizeNetworkAccess",
+  },
+  {
+    id: "remote_sase",
+    pageExport: "RemoteSaseLensPage",
+    summarizeExport: "summarizeRemoteSase",
+  },
+  {
+    id: "wireless_rf",
+    pageExport: "WirelessRfLensPage",
+    summarizeExport: "summarizeWirelessRf",
+  },
+  {
+    id: "evpn_overlay",
+    pageExport: "EvpnOverlayLensPage",
+    summarizeExport: "summarizeEvpnOverlay",
+  },
 ];
+
+/**
+ * Extra source files outside `frontend/src/protocols/lenses/<lens>/` that are
+ * bundled into a lens IIFE asset and must bust its asset hash when edited.
+ */
+const LENS_EXTRA_ASSET_FILES = {
+  interface_health: ["frontend/src/data/sflowProfile.ts"],
+  optics_hardware: ["frontend/src/data/sflowProfile.ts"],
+};
 
 function collectLensFiles(lensId) {
   const dir = `frontend/src/protocols/lenses/${lensId}`;
@@ -117,6 +161,7 @@ export function protocolLensAssetVersion(lensId) {
     "tools/protocol-lenses.mjs",
     "tools/build-protocol-lenses.mjs",
     ...collectLensFiles(lensId),
+    ...(LENS_EXTRA_ASSET_FILES[lensId] ?? []),
   ];
   for (const file of files.sort()) {
     hash.update(file).update(readFileSync(resolve(file)));

@@ -1,0 +1,2 @@
+{"_time":1732752300,"host":"arista-leaf-01","device":"arista-leaf-01","sourcetype":"arista:eos:optics","serial":"JPE20120001","ifName":"Ethernet49/1","transceiver":"QSFP-100G-LR4","dom_rx_power":-4.1,"dom_tx_power":-1.8,"dom_temp":39.5}
+{"_time":1732752360,"host":"arista-leaf-02","device":"arista-leaf-02","sourcetype":"arista:eos:optics","serial":"JPE20120002","ifName":"Ethernet50/1","descr":"TCAM table-scale alert: L3 host table > 90%","cpu_pct":74.0}

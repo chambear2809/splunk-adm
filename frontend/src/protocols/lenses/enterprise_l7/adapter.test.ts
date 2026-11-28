@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
+import { optionalJobs } from "../../../data/optionalJobs";
 import {
   SearchAccessDeniedError,
+  type RunResult,
   type SearchClient,
 } from "../../../data/searchClient";
 import { parseProtocolLink, parseProtocolProfiles } from "../../inputs";
@@ -16,13 +18,16 @@ import {
   ROW_EXPANSION_ONLY_FIELDS,
   assertNoForbiddenFieldsInSpl,
 } from "../../shared/fields";
+import { SEARCH_QUEUE_TIMEOUT_DETAIL } from "../../shared/searchDeadline";
 import {
+  ENTERPRISE_L7_SOURCETYPES,
   buildEnterpriseL7Analysis,
   buildEnterpriseL7RawEventsUrl,
   buildEnterpriseL7RowExpansionSearch,
   buildEnterpriseL7Search,
   fetchEnterpriseL7RowExpansion,
   investigateEnterpriseL7,
+  isSmbNtError,
   isSmbV1Dialect,
   normalizeEnterpriseL7Row,
   resolveEnterpriseL7Thresholds,
@@ -540,21 +545,24 @@ describe("investigateEnterpriseL7, row expansion, degraded/capped downgrades, an
     expect(result.verdictStatus).toBe("unknown");
     expect(result.coverageStatus).toBe("unknown");
     expect(result.bannerState).toBe("partial");
-    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(7);
+    expect(result.outcomes).toHaveLength(7);
   });
 
   it("checks Stream Estimate mode when streams return 0 uncapped rows and surfaces estimate_only", async () => {
-    const search = vi
-      .fn()
-      .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
-      .mockResolvedValueOnce({
-        rows: [
-          { host: "stream-fwd-01", stream_id: "smb", stats_only: "true" },
-          { host: "stream-fwd-01", stream_id: "nfs", stats_only: "false" },
-        ],
-        warnings: [],
-        errors: [],
-      });
+    const search = vi.fn().mockImplementation(async (req) => {
+      if (req.search.includes('sourcetype="stream:stats"')) {
+        return {
+          rows: [
+            { host: "stream-fwd-01", stream_id: "smb", stats_only: "true" },
+            { host: "stream-fwd-01", stream_id: "nfs", stats_only: "false" },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      return { rows: [], warnings: [], errors: [] };
+    });
     const result = await investigateEnterpriseL7(
       { search },
       makeRequest(),
@@ -562,35 +570,40 @@ describe("investigateEnterpriseL7, row expansion, degraded/capped downgrades, an
       new AbortController().signal,
       { skipConfigRecheck: true },
     );
-    expect(search).toHaveBeenCalledTimes(2);
-    expect(search.mock.calls[1][0].search).toContain(
+    expect(search).toHaveBeenCalledTimes(8);
+    expect(search.mock.calls[7][0].search).toContain(
       'sourcetype="stream:stats"',
     );
-    expect(search.mock.calls[1][0].search).toContain('"smb"');
-    expect(search.mock.calls[1][0].search).toContain('"rtcp"');
+    expect(search.mock.calls[7][0].search).toContain('"smb"');
+    expect(search.mock.calls[7][0].search).toContain('"rtcp"');
     expect(result.bannerState).toBe("estimate_only");
     expect(result.verdictStatus).toBe("unknown");
   });
 
   it("downgrades summarizeEnterpriseL7 when a source is blocked or capped", async () => {
-    const search = vi
-      .fn()
-      .mockResolvedValueOnce({
-        rows: [
-          {
-            _time: EARLIEST + 10,
-            sourcetype: "stream:smb",
-            src_ip: "10.10.20.11",
-            dest_ip: "10.10.30.11",
-            dialect: "SMB 3.1.1",
-            nt_status: "STATUS_SUCCESS",
-            response_time: 1800,
-          },
-        ],
-        warnings: [],
-        errors: [],
-      })
-      .mockRejectedValueOnce(new SearchAccessDeniedError());
+    const search = vi.fn().mockImplementation(async (req) => {
+      if (req.search.includes("index=stream_b")) {
+        throw new SearchAccessDeniedError();
+      }
+      if (req.search.includes('sourcetype="stream:smb"')) {
+        return {
+          rows: [
+            {
+              _time: EARLIEST + 10,
+              sourcetype: "stream:smb",
+              src_ip: "10.10.20.11",
+              dest_ip: "10.10.30.11",
+              dialect: "SMB 3.1.1",
+              nt_status: "STATUS_SUCCESS",
+              response_time: 1800,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      return { rows: [], warnings: [], errors: [] };
+    });
 
     const summary = await summarizeEnterpriseL7(
       { search },
@@ -617,25 +630,30 @@ describe("investigateEnterpriseL7, row expansion, degraded/capped downgrades, an
   });
 
   it("strips forbidden and row-expansion fields in Overview and fetches row-expansion only on explicit drilldown", async () => {
-    const search = vi.fn().mockResolvedValue({
-      rows: [
-        {
-          _time: EARLIEST + 10,
-          sourcetype: "stream:smb",
-          src_ip: "10.10.20.11",
-          dest_ip: "10.10.30.10",
-          dialect: "SMB 3.1.1",
-          nt_status: "STATUS_SUCCESS",
-          response_time: 2000,
-          user_id: "alice-uid",
-          calling_station_id: "00:11:22:33:44:55",
-          login: "alice",
-          content: "secret-file-data",
-          _raw: "raw-leak",
-        },
-      ],
-      warnings: [],
-      errors: [],
+    const search = vi.fn().mockImplementation(async (req) => {
+      if (req.search.includes('sourcetype="stream:smb"')) {
+        return {
+          rows: [
+            {
+              _time: EARLIEST + 10,
+              sourcetype: "stream:smb",
+              src_ip: "10.10.20.11",
+              dest_ip: "10.10.30.10",
+              dialect: "SMB 3.1.1",
+              nt_status: "STATUS_SUCCESS",
+              response_time: 2000,
+              user_id: "alice-uid",
+              calling_station_id: "00:11:22:33:44:55",
+              login: "alice",
+              content: "secret-file-data",
+              _raw: "raw-leak",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      return { rows: [], warnings: [], errors: [] };
     });
     const client: SearchClient = { search };
 
@@ -661,8 +679,9 @@ describe("investigateEnterpriseL7, row expansion, degraded/capped downgrades, an
     });
     expect(expansion.fieldName).toBe("user_id");
     expect(expansion.values).toEqual(["alice-uid"]);
-    expect(search.mock.calls[1][0].search).toContain("user_id");
-    expect(search.mock.calls[1][0].search).not.toContain("login");
+    const expansionCall = search.mock.calls.at(-1)![0].search;
+    expect(expansionCall).toContain("user_id");
+    expect(expansionCall).not.toContain("login");
   });
 
   it("detects stale configuration via mocked protocolConfigClient.readProtocolProfileDocument", async () => {
@@ -715,6 +734,585 @@ describe("investigateEnterpriseL7, row expansion, degraded/capped downgrades, an
       expect(stale.rows).toEqual([]);
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+describe("enterprise_l7 audited regressions (M7, M8, L5)", () => {
+  it("M7: runs one bounded search per configured sourcetype so high-volume stream:rtp never starves RADIUS rejects", async () => {
+    const rtpHeavyRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: EARLIEST + 10 + i,
+      sourcetype: "stream:rtp",
+      src_ip: "10.10.40.10",
+      dest_ip: "10.10.30.50",
+      mos: 4.2,
+      codec: "G.711u",
+    }));
+    const search = vi.fn().mockImplementation(async (req) => {
+      if (req.search.includes('sourcetype="stream:rtp"')) {
+        return {
+          rows: rtpHeavyRows,
+          warnings: [],
+          errors: [],
+          truncated: true,
+        };
+      }
+      if (req.search.includes('sourcetype="stream:radius"')) {
+        return {
+          rows: [
+            {
+              _time: EARLIEST + 100,
+              sourcetype: "stream:radius",
+              src_ip: "10.10.1.5",
+              dest_ip: "10.10.30.30",
+              nas_ip_address: "10.10.1.5",
+              code: "Access-Reject",
+              time_taken: 4000,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      return { rows: [], warnings: [], errors: [] };
+    });
+
+    const result = await investigateEnterpriseL7(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(search).toHaveBeenCalledTimes(7);
+    for (const call of search.mock.calls) {
+      expect(call[0].search).toContain("| head 257");
+    }
+    expect(result.capped).toBe(true);
+    expect(result.outcomes).toHaveLength(7);
+    const rtpOutcome = result.outcomes.find((o) =>
+      o.detail?.includes("stream:rtp"),
+    );
+    expect(rtpOutcome?.state).toBe("partial");
+    expect(rtpOutcome?.capped).toBe(true);
+    expect(result.outcomes.filter((o) => o.state === "complete")).toHaveLength(
+      6,
+    );
+
+    const radiusRow = result.rows.find((r) => r.id === "RADIUS__10.10.30.30");
+    expect(radiusRow).toBeDefined();
+    expect(radiusRow?.radiusRejectCount).toBe(1);
+    expect(result.kpis.find((k) => k.id === "radius-rejects")?.value).toBe("1");
+  });
+
+  it("M7: respects extra.sourcetype and extra.sourcetypes restrictions", async () => {
+    const search = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+
+    await investigateEnterpriseL7(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourcetype: "stream:radius" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search.mock.calls[0][0].search).toContain(
+      'sourcetype="stream:radius"',
+    );
+
+    search.mockClear();
+    await investigateEnterpriseL7(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          extra: { sourcetypes: ["stream:smb", "stream:ldap"] },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls[0][0].search).toContain('sourcetype="stream:smb"');
+    expect(search.mock.calls[1][0].search).toContain(
+      'sourcetype="stream:ldap"',
+    );
+  });
+
+  it("M8: converts RTCP rr_fcnlost/sr_fcnlost x/256 to clamped percent and does not present unclocked RTCP jitter as ms", () => {
+    const rtcpSpl = buildEnterpriseL7Search({
+      index: "stream_l7",
+      sourcetypes: ["stream:rtcp"],
+      maxRows: 256,
+    });
+    expect(rtcpSpl).toContain("packet_loss_pct");
+    expect(rtcpSpl).toContain("/ 256");
+    expect(rtcpSpl).not.toContain("rtcp_jitter=coalesce");
+
+    const rtcpLost = normalizeEnterpriseL7Row({
+      _time: EARLIEST + 10,
+      sourcetype: "stream:rtcp",
+      src_ip: "10.10.40.10",
+      dest_ip: "10.10.30.50",
+      rr_fcnlost: 26,
+      rr_jitter: 320,
+    })!;
+    expect(rtcpLost.packetLossPct).toBeCloseTo((26 * 100) / 256, 4);
+    expect(rtcpLost.packetLossPct?.toFixed(1)).toBe("10.2");
+    expect(rtcpLost.jitterMs).toBeUndefined();
+
+    const rtcpJitterOnly = normalizeEnterpriseL7Row({
+      _time: EARLIEST + 20,
+      sourcetype: "stream:rtcp",
+      src_ip: "10.10.40.11",
+      dest_ip: "10.10.30.51",
+      rtcp_jitter: 42,
+    })!;
+    expect(rtcpJitterOnly.jitterMs).toBeUndefined();
+
+    const jitterOnlyAnalysis = buildEnterpriseL7Analysis({
+      events: [{ event: rtcpJitterOnly, indexName: "stream_l7" }],
+      thresholds: resolveEnterpriseL7Thresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_enterprise_l7", state: "complete" }],
+      capped: false,
+    });
+    expect(jitterOnlyAnalysis.rows[0].status).toBe("not_covered");
+    expect(jitterOnlyAnalysis.rows[0].voipMaxJitterMs).toBeUndefined();
+
+    const rtcpWithCodec = normalizeEnterpriseL7Row({
+      _time: EARLIEST + 30,
+      sourcetype: "stream:rtcp",
+      src_ip: "10.10.40.12",
+      dest_ip: "10.10.30.52",
+      rr_jitter: 320,
+      sr_fcnlost: 300,
+      codec: "G.711u",
+    })!;
+    expect(rtcpWithCodec.jitterMs).toBeCloseTo(40);
+    expect(rtcpWithCodec.packetLossPct).toBe(100);
+  });
+
+  it("L5: treats only error-severity NTSTATUS (0xC0000000, excluding 0xC0000016) as SMB errors", () => {
+    expect(isSmbNtError("STATUS_NO_MORE_FILES")).toBe(false);
+    expect(isSmbNtError("0x80000006")).toBe(false);
+    expect(isSmbNtError("STATUS_BUFFER_OVERFLOW")).toBe(false);
+    expect(isSmbNtError("0x80000005")).toBe(false);
+    expect(isSmbNtError("STATUS_PENDING")).toBe(false);
+    expect(isSmbNtError("0x00000103")).toBe(false);
+    expect(isSmbNtError("STATUS_OBJECT_NAME_EXISTS")).toBe(false);
+    expect(isSmbNtError("0x40000000")).toBe(false);
+    expect(isSmbNtError("STATUS_MORE_PROCESSING_REQUIRED")).toBe(false);
+    expect(isSmbNtError("0xC0000016")).toBe(false);
+    expect(isSmbNtError("STATUS_SUCCESS")).toBe(false);
+    expect(isSmbNtError("0x00000000")).toBe(false);
+    expect(isSmbNtError("0")).toBe(false);
+
+    expect(isSmbNtError("STATUS_ACCESS_DENIED")).toBe(true);
+    expect(isSmbNtError("0xC0000022")).toBe(true);
+    expect(isSmbNtError("STATUS_LOGON_FAILURE")).toBe(true);
+    expect(isSmbNtError("0xC000006D")).toBe(true);
+    expect(isSmbNtError("3221225506")).toBe(true);
+
+    const benignEvents = Array.from({ length: 19 }, (_, i) => ({
+      event: normalizeEnterpriseL7Row({
+        _time: EARLIEST + 10 + i,
+        sourcetype: "stream:smb",
+        src_ip: "10.10.20.11",
+        dest_ip: "10.10.30.10",
+        dialect: "SMB 3.1.1",
+        nt_status:
+          i % 3 === 0
+            ? "STATUS_NO_MORE_FILES"
+            : i % 3 === 1
+              ? "STATUS_BUFFER_OVERFLOW"
+              : "STATUS_PENDING",
+        response_time: 1500,
+      })!,
+      indexName: "stream_l7",
+    }));
+    const accessDeniedEvent = {
+      event: normalizeEnterpriseL7Row({
+        _time: EARLIEST + 40,
+        sourcetype: "stream:smb",
+        src_ip: "10.10.20.11",
+        dest_ip: "10.10.30.10",
+        dialect: "SMB 3.1.1",
+        nt_status: "STATUS_ACCESS_DENIED",
+        response_time: 1500,
+      })!,
+      indexName: "stream_l7",
+    };
+
+    const smbAnalysis = buildEnterpriseL7Analysis({
+      events: [...benignEvents, accessDeniedEvent],
+      thresholds: resolveEnterpriseL7Thresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_enterprise_l7", state: "complete" }],
+      capped: false,
+    });
+    expect(smbAnalysis.rows[0].errorCount).toBe(1);
+    expect(smbAnalysis.rows[0].statusSampleCount).toBe(20);
+    expect(smbAnalysis.rows[0].errorPct).toBeCloseTo(5.0);
+    expect(smbAnalysis.rows[0].topNtStatuses).toEqual([
+      { status: "STATUS_ACCESS_DENIED", count: 1 },
+    ]);
+  });
+});
+
+async function waitUntil(predicate: () => boolean, maxAttempts = 100) {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error("Timed out waiting for async test condition.");
+}
+
+describe("enterprise_l7 serial dispatch, queue-deadline safety, degradation, and abort", () => {
+  it("dispatches searches one at a time in configured sourcetype order with max in-flight 1", async () => {
+    const runSpy = vi.spyOn(optionalJobs, "run");
+    const controller = new AbortController();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const dispatchedOrder: string[] = [];
+    let resolveCurrent: (() => void) | undefined;
+
+    const matchSourcetype = (spl: string) =>
+      ENTERPRISE_L7_SOURCETYPES.find((st) =>
+        spl.includes(`sourcetype="${st}"`),
+      )!;
+
+    const client: SearchClient = {
+      search: vi.fn((req) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        dispatchedOrder.push(matchSourcetype(req.search));
+        return new Promise<RunResult>((resolve, reject) => {
+          const onAbort = () => {
+            inFlight -= 1;
+            reject(new Error("aborted"));
+          };
+          req.signal.addEventListener("abort", onAbort, { once: true });
+          resolveCurrent = () => {
+            req.signal.removeEventListener("abort", onAbort);
+            inFlight -= 1;
+            resolve({ rows: [], warnings: [], errors: [] });
+          };
+        });
+      }),
+    };
+
+    try {
+      const investigation = investigateEnterpriseL7(
+        client,
+        makeRequest(),
+        makeConfig([makeProfile()]),
+        controller.signal,
+        { skipConfigRecheck: true, skipEstimateCheck: true },
+      );
+
+      for (let i = 0; i < ENTERPRISE_L7_SOURCETYPES.length; i += 1) {
+        await waitUntil(() => resolveCurrent !== undefined);
+        // Only the current sourcetype is in flight or enqueued; the next is not issued until this resolves.
+        expect(dispatchedOrder).toEqual(
+          ENTERPRISE_L7_SOURCETYPES.slice(0, i + 1),
+        );
+        expect(runSpy).toHaveBeenCalledTimes(i + 1);
+        expect(inFlight).toBe(1);
+        const resolveNow = resolveCurrent!;
+        resolveCurrent = undefined;
+        resolveNow();
+      }
+
+      const result = await investigation;
+      expect(client.search).toHaveBeenCalledTimes(
+        ENTERPRISE_L7_SOURCETYPES.length,
+      );
+      expect(maxInFlight).toBe(1);
+      expect(dispatchedOrder).toEqual([...ENTERPRISE_L7_SOURCETYPES]);
+      expect(result.outcomes).toHaveLength(ENTERPRISE_L7_SOURCETYPES.length);
+    } finally {
+      controller.abort();
+      resolveCurrent?.();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("never triggers SEARCH_QUEUE_TIMEOUT_DETAIL across 7 sourcetypes taking 50s each and yields non-degraded verdict", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+
+    const healthyRowsBySourcetype: Record<string, Record<string, unknown>[]> = {
+      "stream:smb": [
+        {
+          _time: EARLIEST + 10,
+          sourcetype: "stream:smb",
+          src_ip: "10.10.20.11",
+          dest_ip: "10.10.30.10",
+          dialect: "SMB 3.1.1",
+          nt_status: "STATUS_SUCCESS",
+          response_time: 1800,
+        },
+      ],
+      "stream:nfs": [
+        {
+          _time: EARLIEST + 20,
+          sourcetype: "stream:nfs",
+          src_ip: "10.10.20.20",
+          dest_ip: "10.10.30.15",
+          nfs_version: "4.1",
+          status: "NFS4_OK",
+          time_taken: 3000,
+        },
+      ],
+      "stream:ldap": [
+        {
+          _time: EARLIEST + 30,
+          sourcetype: "stream:ldap",
+          src_ip: "10.10.20.30",
+          dest_ip: "10.10.30.20",
+          dest_port: 389,
+          message_type: "bindRequest",
+          auth_type: "sasl",
+          sasl_mechanism: "GSSAPI",
+          result_code: "0",
+          response_time: 4000,
+        },
+      ],
+      "stream:radius": [
+        {
+          _time: EARLIEST + 40,
+          sourcetype: "stream:radius",
+          src_ip: "10.10.1.5",
+          dest_ip: "10.10.30.30",
+          nas_ip_address: "10.10.1.5",
+          code: "Access-Accept",
+          time_taken: 2000,
+        },
+      ],
+      "stream:sip": [
+        {
+          _time: EARLIEST + 50,
+          sourcetype: "stream:sip",
+          src_ip: "10.10.40.10",
+          dest_ip: "10.10.30.50",
+          method: "INVITE",
+          response_code: 200,
+          response_time: 10_000,
+        },
+      ],
+      "stream:rtp": [
+        {
+          _time: EARLIEST + 60,
+          sourcetype: "stream:rtp",
+          src_ip: "10.10.40.10",
+          dest_ip: "10.10.30.50",
+          mos: 4.3,
+          rtp_jitter: 6,
+          packet_loss_pct: 0,
+          codec: "G.711u",
+        },
+      ],
+      "stream:rtcp": [
+        {
+          _time: EARLIEST + 70,
+          sourcetype: "stream:rtcp",
+          src_ip: "10.10.40.10",
+          dest_ip: "10.10.30.50",
+          rr_jitter: 48,
+          packet_loss_pct: 0,
+          codec: "G.711u",
+        },
+      ],
+    };
+
+    try {
+      const search = vi.fn((req) => {
+        const st = ENTERPRISE_L7_SOURCETYPES.find((candidate) =>
+          req.search.includes(`sourcetype="${candidate}"`),
+        )!;
+        req.onLifecycle?.({ state: "creating" });
+        return new Promise<RunResult>((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error("aborted"));
+          };
+          const timer = setTimeout(() => {
+            req.signal.removeEventListener("abort", onAbort);
+            resolve({
+              rows: healthyRowsBySourcetype[st] ?? [],
+              warnings: [],
+              errors: [],
+            });
+          }, 50_000);
+          req.signal.addEventListener("abort", onAbort, { once: true });
+        });
+      });
+
+      let settled = false;
+      const investigation = investigateEnterpriseL7(
+        { search },
+        makeRequest(),
+        makeConfig([makeProfile()]),
+        controller.signal,
+        { skipConfigRecheck: true, skipEstimateCheck: true },
+      ).finally(() => {
+        settled = true;
+      });
+
+      // 7 sourcetypes × 50s = 350s total (> 60s SEARCH_QUEUE_LIMIT_MS), yet each
+      // search is only enqueued when reached so none ever expire in queue.
+      for (let step = 0; step < 40 && !settled; step += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+
+      const result = await investigation;
+      expect(search).toHaveBeenCalledTimes(7);
+      expect(result.outcomes).toHaveLength(7);
+      for (const outcome of result.outcomes) {
+        expect(outcome.state).toBe("complete");
+        expect(outcome.detail).not.toBe(SEARCH_QUEUE_TIMEOUT_DETAIL);
+      }
+      expect(result.rows).toHaveLength(5);
+      expect(result.verdictStatus).toBe("ok");
+      expect(result.bannerState).toBeUndefined();
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+    }
+  });
+
+  it("yields a degraded non-OK verdict with partial banner when one sourcetype fails with execution timeout while others still contribute", async () => {
+    const search = vi.fn().mockImplementation(async (req) => {
+      if (req.search.includes('sourcetype="stream:ldap"')) {
+        throw new Error("Search timed out after 35 seconds.");
+      }
+      if (req.search.includes('sourcetype="stream:smb"')) {
+        return {
+          rows: [
+            {
+              _time: EARLIEST + 10,
+              sourcetype: "stream:smb",
+              src_ip: "10.10.20.11",
+              dest_ip: "10.10.30.11",
+              dialect: "SMB 3.1.1",
+              nt_status: "STATUS_SUCCESS",
+              response_time: 1800,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      if (req.search.includes('sourcetype="stream:radius"')) {
+        return {
+          rows: [
+            {
+              _time: EARLIEST + 20,
+              sourcetype: "stream:radius",
+              src_ip: "10.10.1.5",
+              dest_ip: "10.10.30.30",
+              nas_ip_address: "10.10.1.5",
+              code: "Access-Accept",
+              time_taken: 2500,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      return { rows: [], warnings: [], errors: [] };
+    });
+
+    const result = await investigateEnterpriseL7(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+
+    expect(result.rows.map((r) => r.id)).toContain("SMB__10.10.30.11");
+    expect(result.rows.map((r) => r.id)).toContain("RADIUS__10.10.30.30");
+    expect(result.outcomes).toHaveLength(7);
+    const ldapOutcome = result.outcomes.find((o) =>
+      o.detail?.includes("stream:ldap"),
+    );
+    expect(ldapOutcome).toMatchObject({
+      state: "unavailable",
+      detail: "stream:ldap: Search timed out after 35 seconds.",
+    });
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.verdict).toContain(
+      "one or more sources were capped, blocked, or unavailable",
+    );
+    expect(result.bannerState).toBe("partial");
+    expect(result.bannerReason).toContain("stream:ldap");
+    expect(result.bannerReason).toContain("timed out");
+
+    const summary = await summarizeEnterpriseL7(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    expect(summary.status).toBe("attention");
+  });
+
+  it("aborts the in-flight request signal on AbortSignal and never calls client.search for later sourcetypes", async () => {
+    const controller = new AbortController();
+    let inFlightAborted = false;
+    const dispatchedSourcetypes: string[] = [];
+    const search = vi.fn((req) => {
+      const st = ENTERPRISE_L7_SOURCETYPES.find((candidate) =>
+        req.search.includes(`sourcetype="${candidate}"`),
+      )!;
+      dispatchedSourcetypes.push(st);
+      if (st === "stream:smb" || st === "stream:nfs") {
+        return Promise.resolve({ rows: [], warnings: [], errors: [] });
+      }
+      return new Promise<RunResult>((_resolve, reject) => {
+        req.signal.addEventListener(
+          "abort",
+          () => {
+            inFlightAborted = true;
+            reject(new Error("Search aborted"));
+          },
+          { once: true },
+        );
+      });
+    });
+
+    try {
+      const pending = investigateEnterpriseL7(
+        { search },
+        makeRequest(),
+        makeConfig([makeProfile()]),
+        controller.signal,
+        { skipConfigRecheck: true, skipEstimateCheck: true },
+      );
+
+      // Wait until the 3rd sourcetype (stream:ldap) is in flight, then abort.
+      await waitUntil(() => dispatchedSourcetypes.length === 3);
+      controller.abort();
+
+      await expect(pending).rejects.toThrow(/cancel|abort/i);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(inFlightAborted).toBe(true);
+      expect(dispatchedSourcetypes).toEqual([
+        "stream:smb",
+        "stream:nfs",
+        "stream:ldap",
+      ]);
+      expect(search).toHaveBeenCalledTimes(3);
+    } finally {
+      controller.abort();
     }
   });
 });

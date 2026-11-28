@@ -26,6 +26,7 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -270,8 +271,7 @@ function buildStreamAliasEval(
   }
   if (set.has("stream:rtcp")) {
     exprs.push(
-      `rtcp_jitter=coalesce(rtcp_jitter, if(sourcetype=="stream:rtcp", coalesce(rr_jitter, sr_jitter), null()))`,
-      `packet_loss=coalesce(packet_loss, if(sourcetype=="stream:rtcp", coalesce(rr_fcnlost, sr_fcnlost), null()))`,
+      `packet_loss_pct=coalesce(packet_loss_pct, if(sourcetype=="stream:rtcp" AND isnum(tonumber(coalesce(rr_fcnlost, sr_fcnlost))) AND tonumber(coalesce(rr_fcnlost, sr_fcnlost))>=0, min(100, max(0, (tonumber(coalesce(rr_fcnlost, sr_fcnlost)) * 100) / 256)), null()))`,
     );
   }
   return exprs.length ? `| eval ${exprs.join(", ")} ` : "";
@@ -557,23 +557,167 @@ export function isSmbV1Dialect(dialect: string): boolean {
   return lower.includes("nt lm 0.12") || /\bsmb\s*v?1(?:\.0)?\b/.test(lower);
 }
 
+const NON_ERROR_NT_STATUS_NAMES = new Set<string>([
+  "STATUS_SUCCESS",
+  "STATUS_WAIT_0",
+  "STATUS_WAIT_1",
+  "STATUS_WAIT_2",
+  "STATUS_WAIT_3",
+  "STATUS_WAIT_63",
+  "STATUS_ABANDONED",
+  "STATUS_ABANDONED_WAIT_0",
+  "STATUS_USER_APC",
+  "STATUS_KERNEL_APC",
+  "STATUS_ALERTED",
+  "STATUS_TIMEOUT",
+  "STATUS_PENDING",
+  "STATUS_REPARSE",
+  "STATUS_MORE_ENTRIES",
+  "STATUS_NOT_ALL_ASSIGNED",
+  "STATUS_SOME_NOT_MAPPED",
+  "STATUS_OPLOCK_BREAK_IN_PROGRESS",
+  "STATUS_VOLUME_MOUNTED",
+  "STATUS_RXACT_COMMITTED",
+  "STATUS_NOTIFY_CLEANUP",
+  "STATUS_NOTIFY_ENUM_DIR",
+  "STATUS_NO_QUOTAS_FOR_ACCOUNT",
+  "STATUS_BUFFER_ALL_ZEROS",
+  "STATUS_REPARSE_OBJECT",
+  "STATUS_RESOURCE_REQUIREMENTS_CHANGED",
+  "STATUS_TRANSLATION_COMPLETE",
+  "STATUS_FSFILTER_OP_COMPLETED_SUCCESSFULLY",
+  "STATUS_FILE_LOCKED_WITH_ONLY_READERS",
+  "STATUS_FILE_LOCKED_WITH_WRITERS",
+  // Informational (0x40000000)
+  "STATUS_OBJECT_NAME_EXISTS",
+  "STATUS_THREAD_WAS_SUSPENDED",
+  "STATUS_WORKING_SET_LIMIT_RANGE",
+  "STATUS_IMAGE_NOT_AT_BASE",
+  "STATUS_RXACT_STATE_CREATED",
+  "STATUS_SEGMENT_NOTIFICATION",
+  "STATUS_LOCAL_USER_SESSION_KEY",
+  "STATUS_BAD_CURRENT_DIRECTORY",
+  "STATUS_SERIAL_MORE_WRITES",
+  "STATUS_REGISTRY_RECOVERED",
+  "STATUS_FT_READ_RECOVERY_FROM_BACKUP",
+  "STATUS_FT_WRITE_RECOVERY",
+  "STATUS_SERIAL_COUNTER_TIMEOUT",
+  "STATUS_NULL_LM_PASSWORD",
+  "STATUS_IMAGE_MACHINE_TYPE_MISMATCH",
+  "STATUS_RECEIVE_PARTIAL",
+  "STATUS_RECEIVE_EXPEDITED",
+  "STATUS_RECEIVE_PARTIAL_EXPEDITED",
+  "STATUS_EVENT_DONE",
+  "STATUS_EVENT_PENDING",
+  "STATUS_CHECKING_FILE_SYSTEM",
+  "STATUS_PREDEFINED_HANDLE",
+  "STATUS_WAS_UNLOCKED",
+  "STATUS_WAS_LOCKED",
+  // Warning (0x80000000)
+  "STATUS_GUARD_PAGE_VIOLATION",
+  "STATUS_DATATYPE_MISALIGNMENT",
+  "STATUS_BREAKPOINT",
+  "STATUS_SINGLE_STEP",
+  "STATUS_BUFFER_OVERFLOW",
+  "STATUS_NO_MORE_FILES",
+  "STATUS_WAKE_SYSTEM_DEBUGGER",
+  "STATUS_HANDLES_CLOSED",
+  "STATUS_NO_INHERITANCE",
+  "STATUS_GUID_SUBSTITUTION_MADE",
+  "STATUS_PARTIAL_COPY",
+  "STATUS_DEVICE_PAPER_EMPTY",
+  "STATUS_DEVICE_POWERED_OFF",
+  "STATUS_DEVICE_OFF_LINE",
+  "STATUS_DEVICE_BUSY",
+  "STATUS_NO_MORE_EAS",
+  "STATUS_INVALID_EA_NAME",
+  "STATUS_EA_LIST_INCONSISTENT",
+  "STATUS_INVALID_EA_FLAG",
+  "STATUS_VERIFY_REQUIRED",
+  "STATUS_EXTRANEOUS_INFORMATION",
+  "STATUS_RXACT_COMMIT_NECESSARY",
+  "STATUS_NO_MORE_ENTRIES",
+  "STATUS_FILEMARK_DETECTED",
+  "STATUS_MEDIA_CHANGED",
+  "STATUS_BUS_RESET",
+  "STATUS_END_OF_MEDIA",
+  "STATUS_BEGINNING_OF_MEDIA",
+  "STATUS_MEDIA_CHECK",
+  "STATUS_SETMARK_DETECTED",
+  "STATUS_NO_DATA_DETECTED",
+  "STATUS_REDIRECTOR_HAS_OPEN_HANDLES",
+  "STATUS_SERVER_HAS_OPEN_HANDLES",
+  "STATUS_ALREADY_DISCONNECTED",
+  "STATUS_STOPPED_ON_SYMLINK",
+  "STATUS_NO_MORE_MATCHES",
+  "STATUS_DEVICE_REQUIRES_CLEANING",
+  "STATUS_DEVICE_DOOR_OPEN",
+  // Multi-leg NTLM/SPNEGO handshake continuation (0xC0000016), normal in SMB
+  "STATUS_MORE_PROCESSING_REQUIRED",
+]);
+
+const NT_STATUS_MORE_PROCESSING_REQUIRED_CODE = 0xc0000016;
+const NT_STATUS_SEVERITY_MASK = 0xc0000000;
+
 export function isSmbNtError(status: string): boolean {
   const norm = status.trim().toUpperCase();
   if (!norm) return false;
-  if (
-    norm === "STATUS_SUCCESS" ||
-    norm === "SUCCESS" ||
-    norm === "OK" ||
-    norm === "NT_STATUS_OK" ||
-    norm === "STATUS_MORE_PROCESSING_REQUIRED" ||
-    norm === "0" ||
-    norm === "0X0" ||
-    norm === "0X00000000" ||
-    norm === "0XC0000016"
-  ) {
+  if (norm === "SUCCESS" || norm === "OK") return false;
+  const canonicalName = norm.replace(/^NT_STATUS_/, "STATUS_");
+  if (NON_ERROR_NT_STATUS_NAMES.has(canonicalName)) {
     return false;
   }
+  const hexMatch = norm.match(/\b0X([0-9A-F]{1,8})\b/);
+  if (hexMatch) {
+    const code = Number.parseInt(hexMatch[1], 16) >>> 0;
+    if (code === NT_STATUS_MORE_PROCESSING_REQUIRED_CODE) return false;
+    return (code & NT_STATUS_SEVERITY_MASK) >>> 0 === NT_STATUS_SEVERITY_MASK;
+  }
+  if (/^-?\d+$/.test(norm)) {
+    const num = Number(norm);
+    if (Number.isSafeInteger(num)) {
+      const code = num >>> 0;
+      if (code === NT_STATUS_MORE_PROCESSING_REQUIRED_CODE) return false;
+      return (code & NT_STATUS_SEVERITY_MASK) >>> 0 === NT_STATUS_SEVERITY_MASK;
+    }
+  }
   return true;
+}
+
+export function resolveRtpCodecClockRateHz(codec: string): number | undefined {
+  const norm = codec
+    .trim()
+    .toLowerCase()
+    .replace(/[\s._-]+/g, "");
+  if (!norm) return undefined;
+  if (
+    norm === "pcmu" ||
+    norm === "pcma" ||
+    norm === "g711" ||
+    norm === "g711u" ||
+    norm === "g711a" ||
+    norm === "g722" ||
+    norm === "g723" ||
+    norm === "g726" ||
+    norm === "g728" ||
+    norm === "g729" ||
+    norm === "gsm" ||
+    norm === "ilbc" ||
+    norm === "amr" ||
+    norm === "amrnb"
+  ) {
+    return 8000;
+  }
+  if (norm === "amrwb" || norm === "g7221") {
+    return 16000;
+  }
+  if (norm === "opus") {
+    return 48000;
+  }
+  if (norm === "h264" || norm === "vp8" || norm === "vp9" || norm === "h265") {
+    return 90000;
+  }
+  return undefined;
 }
 
 export function isNfsError(status: string): boolean {
@@ -810,17 +954,54 @@ export function normalizeEnterpriseL7Row(
   const rawMos = asFiniteNumber(row.mos);
   const mos =
     rawMos !== undefined && rawMos >= 1 && rawMos <= 5 ? rawMos : undefined;
-  const rawJitter =
-    asFiniteNumber(row.jitter) ??
-    asFiniteNumber(row.rtp_jitter) ??
-    asFiniteNumber(row.rtcp_jitter);
-  const jitterMs =
-    rawJitter !== undefined && rawJitter >= 0 ? rawJitter : undefined;
+  const codec = asString(row.codec) || undefined;
 
-  let packetLossPct =
-    asFiniteNumber(row.packet_loss_pct) ?? asFiniteNumber(row.packet_loss);
-  if (packetLossPct !== undefined && packetLossPct < 0) {
-    packetLossPct = undefined;
+  // RFC 3550: RTCP rr_jitter/sr_jitter are in RTP timestamp units, not ms.
+  // Present RTCP jitter in ms only when a known codec clock rate is available
+  // from allowlisted fields; otherwise treat RTCP jitter as not covered.
+  let jitterMs: number | undefined;
+  if (sourcetype === "stream:rtp") {
+    const rawJitter =
+      asFiniteNumber(row.jitter) ?? asFiniteNumber(row.rtp_jitter);
+    jitterMs =
+      rawJitter !== undefined && rawJitter >= 0 ? rawJitter : undefined;
+  } else {
+    const rawRtcpJitter =
+      asFiniteNumber(row.rr_jitter) ??
+      asFiniteNumber(row.sr_jitter) ??
+      asFiniteNumber(row.rtcp_jitter) ??
+      asFiniteNumber(row.jitter);
+    const clockRateHz = codec ? resolveRtpCodecClockRateHz(codec) : undefined;
+    if (
+      rawRtcpJitter !== undefined &&
+      rawRtcpJitter >= 0 &&
+      clockRateHz !== undefined &&
+      clockRateHz > 0
+    ) {
+      jitterMs = (rawRtcpJitter * 1000) / clockRateHz;
+    }
+  }
+
+  let packetLossPct = asFiniteNumber(row.packet_loss_pct);
+  if (packetLossPct !== undefined) {
+    packetLossPct =
+      packetLossPct >= 0 ? Math.min(100, packetLossPct) : undefined;
+  }
+  if (packetLossPct === undefined && sourcetype === "stream:rtcp") {
+    const fcnLost =
+      asFiniteNumber(row.rr_fcnlost) ?? asFiniteNumber(row.sr_fcnlost);
+    if (fcnLost !== undefined && fcnLost >= 0) {
+      packetLossPct = Math.min(100, (fcnLost * 100) / 256);
+    }
+  }
+  if (packetLossPct === undefined) {
+    const rawPacketLoss = asFiniteNumber(row.packet_loss);
+    if (rawPacketLoss !== undefined && rawPacketLoss >= 0) {
+      packetLossPct =
+        sourcetype === "stream:rtcp"
+          ? Math.min(100, (rawPacketLoss * 100) / 256)
+          : Math.min(100, rawPacketLoss);
+    }
   }
   if (packetLossPct === undefined) {
     const lost = asFiniteNumber(row.packets_lost);
@@ -828,10 +1009,9 @@ export function normalizeEnterpriseL7Row(
     const pktsOut = asFiniteNumber(row.packets_out) ?? 0;
     const total = pktsIn + pktsOut + (lost ?? 0);
     if (lost !== undefined && lost >= 0 && total > 0) {
-      packetLossPct = (lost / total) * 100;
+      packetLossPct = Math.min(100, (lost / total) * 100);
     }
   }
-  const codec = asString(row.codec) || undefined;
   const callId = asString(row.call_id) || undefined;
 
   return {
@@ -1753,6 +1933,12 @@ export function buildEnterpriseL7Analysis(options: {
     verdict = `${rows.length} of ${rows.length} Enterprise L7 ${rows.length === 1 ? "service" : "services"} within auth, error, and VoIP quality bounds.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
@@ -1768,11 +1954,16 @@ export function buildEnterpriseL7Analysis(options: {
   const unavailableDetail = outcomes.find(
     (o) => o.state === "unavailable",
   )?.detail;
+  const partialDetails = outcomes
+    .filter((o) => o.state === "partial" && o.detail)
+    .map((o) => o.detail!);
   const partialReason = anyBlocked
     ? `One or more sources denied access (${blockedDetail ?? "access denied"}); results are incomplete.`
     : anyUnavailable
       ? `One or more sources failed (${unavailableDetail ?? "search unavailable"}); results are incomplete.`
-      : "Sample capped at 256 rows — narrow the UTC window or filter.";
+      : partialDetails.length
+        ? `Results incomplete (${partialDetails.join("; ")}) — narrow the UTC window or filter.`
+        : "Sample capped at 256 rows — narrow the UTC window or filter.";
 
   return {
     verdict,
@@ -1858,32 +2049,45 @@ export async function investigateEnterpriseL7(
     for (const profile of scoped) {
       signal.throwIfAborted();
       const profileThresholds = resolveEnterpriseL7Thresholds(profile);
-      for (const st of profileThresholds.sourcetypes) {
-        configuredSourcetypes.add(st);
+      for (const sourcetype of profileThresholds.sourcetypes) {
+        configuredSourcetypes.add(sourcetype);
       }
-      const spl = buildEnterpriseL7Search({
-        index: profile.index,
-        sourcetypes: profileThresholds.sourcetypes,
-        filter: request.filter,
-        maxRows: 256,
-      });
-      const res = await runBoundedProtocolSearch(client, {
-        lens: "enterprise_l7",
-        profile,
-        spl,
-        earliest: request.earliest,
-        latest: request.latest,
-        signal,
-      });
-      outcomes.push(res.outcome);
-      if (res.capped) capped = true;
-      for (const row of res.rows) {
-        const norm = normalizeEnterpriseL7Row(row);
-        if (!norm) continue;
-        if (!matchesFlowEndpoints(request.filter, norm.srcIp, norm.server)) {
-          continue;
+
+      // Serial on purpose: optionalJobs admits one search per source, and the
+      // queue deadline starts at enqueue, so queuing every sourcetype at once
+      // would time out the tail of wide profiles without running faster.
+      for (const sourcetype of profileThresholds.sourcetypes) {
+        signal.throwIfAborted();
+        const spl = buildEnterpriseL7Search({
+          index: profile.index,
+          sourcetypes: [sourcetype],
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "enterprise_l7",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          signal,
+          keySuffix: sourcetype,
+        });
+        outcomes.push({
+          ...res.outcome,
+          ...(res.outcome.detail
+            ? { detail: `${sourcetype}: ${res.outcome.detail}` }
+            : {}),
+        });
+        if (res.capped) capped = true;
+        for (const row of res.rows) {
+          const norm = normalizeEnterpriseL7Row(row);
+          if (!norm) continue;
+          if (!matchesFlowEndpoints(request.filter, norm.srcIp, norm.server)) {
+            continue;
+          }
+          collected.push({ event: norm, indexName: profile.index });
         }
-        collected.push({ event: norm, indexName: profile.index });
       }
     }
 
@@ -1911,6 +2115,10 @@ export async function investigateEnterpriseL7(
         client,
         idsToCheck,
         signal,
+        {
+          earliest: request.earliest,
+          latest: request.latest,
+        },
       );
       for (const entry of streamReadiness) {
         if (entry.state === "estimate_only") {

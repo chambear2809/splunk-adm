@@ -102,7 +102,7 @@ describe("demo trace presentation", () => {
     expect(html).toContain("Eth1/5");
     expect(html.match(/atlas-hop-badge inferred/g)).toHaveLength(3);
     expect(html.match(/atlas-hop-badge blocked/g)).toHaveLength(1);
-    expect(html).not.toContain("Observed");
+    expect(html).not.toMatch(/atlas-hop-badge[^>]*>\s*Observed/);
   });
 
   it("resolves names to addresses for the live search", () => {

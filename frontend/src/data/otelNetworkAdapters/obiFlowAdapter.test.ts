@@ -1,0 +1,242 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  OBI_ADAPTER_ID,
+  OBI_EXPERIMENTAL_OPT_IN_DEFAULT,
+  OBI_MATURITY,
+  OBI_SCHEMA_QUALIFIED,
+  OBI_SPAN_PROJECTED_FIELDS,
+  areFlowPlanesMergeable,
+  assertNoCrossPlaneFlowMix,
+  assertObiNoDoubleCount,
+  buildObiMetricsMstatsSpl,
+  buildObiSpanSearch,
+  evaluateObiClusterOptIn,
+  normalizeObiBatch,
+  normalizeObiObservation,
+} from "./index";
+
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
+const OBI_FIXTURE = path.join(
+  REPO_ROOT,
+  "fixtures/otel-network/obi_ebpf_flows.ndjson",
+);
+
+function readNdjson(filePath: string): Array<Record<string, unknown>> {
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  return raw
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("obiFlowAdapter", () => {
+  it("defaults experimental opt-in to false and marks schema unqualified", () => {
+    expect(OBI_ADAPTER_ID).toBe("otel_obi_ebpf");
+    expect(OBI_EXPERIMENTAL_OPT_IN_DEFAULT).toBe(false);
+    expect(OBI_MATURITY).toBe("alpha_unqualified");
+    expect(OBI_SCHEMA_QUALIFIED).toBe(false);
+    expect(OBI_SPAN_PROJECTED_FIELDS).not.toContain("_raw");
+    expect(OBI_SPAN_PROJECTED_FIELDS).not.toContain("http_url");
+    expect(OBI_SPAN_PROJECTED_FIELDS).not.toContain("url.full");
+    expect(OBI_SPAN_PROJECTED_FIELDS).not.toContain("db.statement");
+    expect(OBI_SPAN_PROJECTED_FIELDS).not.toContain("src_user");
+  });
+
+  it("blocks activation by default when optIn is omitted or false", () => {
+    const decision = evaluateObiClusterOptIn({
+      cluster: "calico-prod-west",
+      cni: "calico",
+      hubbleActive: false,
+    });
+    expect(decision.enabled).toBe(false);
+    if (!decision.enabled) {
+      expect(decision.blockCode).toBe("opt_in_required");
+    }
+    expect(() =>
+      assertObiNoDoubleCount({
+        cluster: "calico-prod-west",
+        cni: "calico",
+      }),
+    ).toThrow(/opt-in/i);
+  });
+
+  it("prevents double-counting when Cilium/Hubble is active even if optIn is true", () => {
+    const hubbleFlagDecision = evaluateObiClusterOptIn({
+      cluster: "calico-prod-west",
+      optIn: true,
+      hubbleActive: true,
+      cni: "calico",
+    });
+    expect(hubbleFlagDecision.enabled).toBe(false);
+    if (!hubbleFlagDecision.enabled) {
+      expect(hubbleFlagDecision.blockCode).toBe(
+        "hubble_active_double_count_guard",
+      );
+    }
+
+    const ciliumCniDecision = evaluateObiClusterOptIn({
+      cluster: "cilium-prod-east",
+      optIn: true,
+      cni: "cilium",
+    });
+    expect(ciliumCniDecision.enabled).toBe(false);
+    if (!ciliumCniDecision.enabled) {
+      expect(ciliumCniDecision.blockCode).toBe("cilium_cni_use_hubble");
+    }
+
+    const sourceListDecision = evaluateObiClusterOptIn({
+      cluster: "mixed-prod",
+      optIn: true,
+      activeSources: ["otel:k8s:events", "cilium:hubble:flow"],
+    });
+    expect(sourceListDecision.enabled).toBe(false);
+    if (!sourceListDecision.enabled) {
+      expect(sourceListDecision.blockCode).toBe(
+        "hubble_active_double_count_guard",
+      );
+    }
+  });
+
+  it("blocks unsupported runtimes (Fargate, GKE Autopilot, Windows, FIPS)", () => {
+    for (const distribution of [
+      "eks/fargate",
+      "gke/autopilot",
+      "windows",
+      "fips",
+    ]) {
+      const decision = evaluateObiClusterOptIn({
+        cluster: "managed-cluster",
+        optIn: true,
+        cni: "calico",
+        distribution,
+      });
+      expect(decision.enabled).toBe(false);
+      if (!decision.enabled) {
+        expect(decision.blockCode).toBe("unsupported_runtime");
+      }
+    }
+  });
+
+  it("allows opted-in non-Cilium Linux cluster and rejects cross-plane flow mixing", () => {
+    const decision = evaluateObiClusterOptIn({
+      cluster: "calico-prod-west",
+      optIn: true,
+      cni: "calico",
+      hubbleActive: false,
+      distribution: "eks-linux-amd64",
+    });
+    expect(decision.enabled).toBe(true);
+
+    expect(areFlowPlanesMergeable("otel_obi_ebpf", "otel_obi_ebpf")).toBe(true);
+    expect(areFlowPlanesMergeable("otel_obi_ebpf", "cilium_hubble")).toBe(
+      false,
+    );
+    expect(areFlowPlanesMergeable("otel_obi_ebpf", "stream_netflow")).toBe(
+      false,
+    );
+    expect(areFlowPlanesMergeable("otel_obi_ebpf", "stream_sflow")).toBe(false);
+
+    expect(() =>
+      assertNoCrossPlaneFlowMix([
+        { sourcetype: "otel:traces" },
+        { sourcetype: "cilium:hubble:flow" },
+      ]),
+    ).toThrow(/double-counting/i);
+  });
+
+  it("builds bounded OBI span and mstats SPL queries only when opted in without Hubble", () => {
+    expect(() =>
+      buildObiSpanSearch({
+        index: "otel_traces",
+        cluster: "calico-prod-west",
+        optIn: false,
+        cni: "calico",
+      }),
+    ).toThrow(/opt-in/i);
+
+    const spanSpl = buildObiSpanSearch({
+      index: "otel_traces",
+      earliest: 1764246600,
+      latest: 1764246900,
+      cluster: "calico-prod-west",
+      maxRows: 40,
+      optIn: true,
+      cni: "calico",
+      hubbleActive: false,
+    });
+    expect(spanSpl).toContain('index="otel_traces"');
+    expect(spanSpl).toContain("| head 41 | table ");
+    expect(spanSpl).not.toContain("_raw");
+    expect(spanSpl).not.toContain("http_url");
+    expect(spanSpl).not.toContain("db.statement");
+
+    const metricSpl = buildObiMetricsMstatsSpl({
+      index: "netmetrics",
+      earliest: 1764246600,
+      latest: 1764246900,
+      cluster: "calico-prod-west",
+      maxRows: 40,
+      optIn: true,
+      cni: "flannel",
+      hubbleActive: false,
+    });
+    expect(metricSpl).toContain("| mstats");
+    expect(metricSpl).toContain("http.server.request.duration");
+    expect(metricSpl).toContain("| head 41");
+    expect(metricSpl).not.toContain("_raw");
+  });
+
+  it("normalizes fixture OBI observations, strips sensitive fields, and rejects Hubble/NetFlow records", () => {
+    const records = readNdjson(OBI_FIXTURE);
+    const batch = normalizeObiBatch(
+      records.map((rec, i) =>
+        i === 0
+          ? {
+              ...rec,
+              _raw: "raw-event",
+              http_url: "https://example.invalid/checkout?token=abc",
+              "url.full": "https://example.invalid/checkout?token=abc",
+              "db.statement": "SELECT * FROM users",
+              src_user: "alice",
+              cookie: "session=secret",
+            }
+          : rec,
+      ),
+      {
+        cluster: "calico-prod-west",
+        optIn: true,
+        cni: "calico",
+        hubbleActive: false,
+        maxRows: 50,
+      },
+    );
+
+    expect(batch.enabled).toBe(true);
+    expect(batch.rows).toHaveLength(3);
+    expect(batch.mergeableWithHubbleOrNetflow).toBe(false);
+    expect(batch.maturity).toBe("alpha_unqualified");
+    expect(batch.rows[0].deliveryGuaranteed).toBe(false);
+    expect(batch.rows[0].policyEnforcementClaimed).toBe(false);
+    expect(batch.rows[0].destPort).toBe(8080);
+
+    const serialized = JSON.stringify(batch);
+    expect(serialized).not.toContain("raw-event");
+    expect(serialized).not.toContain("token=abc");
+    expect(serialized).not.toContain("SELECT * FROM users");
+    expect(serialized).not.toContain("alice");
+    expect(serialized).not.toContain("session=secret");
+
+    const rejected = normalizeObiObservation(
+      { sourcetype: "cilium:hubble:flow", src_ip: "10.42.0.5" },
+      {
+        cluster: "calico-prod-west",
+        optIn: true,
+        cni: "calico",
+        hubbleActive: false,
+      },
+    );
+    expect(rejected.status).toBe("rejected");
+  });
+});

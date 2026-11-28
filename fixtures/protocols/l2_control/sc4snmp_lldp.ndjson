@@ -1,0 +1,2 @@
+{"host":"access-sw-01.campus","interface":"GigabitEthernet1/0/48","vlan":"110","lldpRemSysName":"dist-sw-01.campus","lldpRemPortId":"TenGigabitEthernet1/1/1","dot1dBasePort":"48"}
+{"host":"access-sw-02.campus","interface":"GigabitEthernet1/0/47","vlan":"110","lldpRemSysName":"dist-sw-02.campus","lldpRemPortId":"TenGigabitEthernet1/1/2","dot1dBasePort":"47"}

@@ -18,6 +18,10 @@ import { pageURL, URL_STATE_CHANGED } from "../app/urlState";
 import { LazyEcosystemReceiptPanel } from "../ecosystem/EcosystemLazyEvidence";
 import { ModifiedVendorTaCallout } from "../components/ModifiedVendorTaCallout";
 import { observerMappingClient } from "../data/observerMappingClient";
+import {
+  CLOCK_SKEW_HEALTH_COPY,
+  mgmtPlaneClockSkewHref,
+} from "../admin/clockSkewHealth";
 
 type ContextFetchLike = (
   input: string,
@@ -210,6 +214,7 @@ export function HealthPage({
             asOf={range.asOf}
           />
           <UnmappedObserversCallout refresh={report} />
+          <ClockSkewHealthCallout />
           <ModifiedVendorTaCallout
             client={client}
             live={checkModifiedVendorTas}
@@ -263,6 +268,20 @@ function SummaryHealthSection({
           {h.duplicatedRuns > 0 && ` · ${h.duplicatedRuns} duplicated runs`}
         </p>
       )}
+    </section>
+  );
+}
+
+function ClockSkewHealthCallout() {
+  return (
+    <section className="callout" aria-labelledby="clock-skew-health-title">
+      <h3 id="clock-skew-health-title">{CLOCK_SKEW_HEALTH_COPY.title}</h3>
+      <p>{CLOCK_SKEW_HEALTH_COPY.body}</p>
+      <p>
+        <a href={mgmtPlaneClockSkewHref()}>
+          {CLOCK_SKEW_HEALTH_COPY.linkLabel}
+        </a>
+      </p>
     </section>
   );
 }

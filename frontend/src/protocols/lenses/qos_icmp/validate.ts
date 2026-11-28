@@ -1,5 +1,13 @@
-export type QosIcmpSourceKind =
-  "stream_netflow" | "stream_icmp" | "nd_flows" | "auto";
+export const QOS_ICMP_SOURCE_KINDS = [
+  "stream_netflow",
+  "stream_icmp",
+  "nd_flows",
+  "icmp_check",
+  "oc_qos",
+  "auto",
+] as const;
+
+export type QosIcmpSourceKind = (typeof QOS_ICMP_SOURCE_KINDS)[number];
 
 export interface QosIcmpExtraConfig {
   sourceKind?: QosIcmpSourceKind;
@@ -25,12 +33,7 @@ export const DEFAULT_QOS_ICMP_THRESHOLDS: ResolvedQosIcmpThresholds = {
   unexpectedDscpValues: [],
 };
 
-const ALLOWED_SOURCE_KINDS = new Set<string>([
-  "stream_netflow",
-  "stream_icmp",
-  "nd_flows",
-  "auto",
-]);
+const ALLOWED_SOURCE_KINDS = new Set<string>(QOS_ICMP_SOURCE_KINDS);
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "sourceKind",
@@ -82,7 +85,7 @@ export function validateQosIcmpExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
     ) {
       throw new Error(
-        'qos_icmp extra.sourceKind must be "stream_netflow", "stream_icmp", "nd_flows", or "auto".',
+        'qos_icmp extra.sourceKind must be "stream_netflow", "stream_icmp", "nd_flows", "icmp_check", "oc_qos", or "auto".',
       );
     }
     out.sourceKind = extra.sourceKind;

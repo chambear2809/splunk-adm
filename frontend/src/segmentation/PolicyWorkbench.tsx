@@ -24,6 +24,12 @@ import {
   type SeedResult,
   type Tally,
 } from "./model";
+import {
+  conversationsFromGraph,
+  evaluateFmcRuleCoverage,
+  FMC_POLICY_INTENT_LABEL,
+  type FmcPolicyRule,
+} from "./fmcPolicy";
 import "./segmentation.css";
 
 export interface PolicyWorkbenchProps {
@@ -37,6 +43,11 @@ export interface PolicyWorkbenchProps {
   /** Selects a conversation of the current map; only offered for the map's own window. */
   onShowEdge?: (edgeId: string) => void;
   onClose: () => void;
+  /**
+   * Optional FMC Access Control Policy snapshot (`cisco:sfw:policy`).
+   * Evaluates configured intent only; it is never observed packet enforcement.
+   */
+  fmcPolicyRules?: readonly FmcPolicyRule[];
 }
 
 const count = (t: Tally) =>
@@ -71,6 +82,7 @@ export function PolicyWorkbench({
   loadWindow,
   onShowEdge,
   onClose,
+  fmcPolicyRules,
 }: PolicyWorkbenchProps) {
   const [historical, setHistorical] = useState<Graph>();
   const evidence = historical ?? graph;
@@ -172,6 +184,13 @@ export function PolicyWorkbench({
     [ruleSet, draftContext, evidence],
   );
   const noRules = ruleSet.rules.length === 0;
+  const fmcCoverage = useMemo(() => {
+    if (!fmcPolicyRules?.length) return undefined;
+    return evaluateFmcRuleCoverage(
+      conversationsFromGraph(evidence),
+      fmcPolicyRules,
+    );
+  }, [evidence, fmcPolicyRules]);
 
   return (
     <section className="atlas-seg" aria-labelledby="atlas-seg-title">
@@ -243,6 +262,36 @@ export function PolicyWorkbench({
         </p>
         <CompletenessNote completeness={coverage.completeness} />
       </section>
+
+      {fmcCoverage ? (
+        <section
+          className="atlas-seg-section"
+          aria-label="FMC policy intent"
+          data-testid="fmc-policy-intent"
+        >
+          <h3>FMC policy intent</h3>
+          <p className="muted small">{FMC_POLICY_INTENT_LABEL}</p>
+          <div className="atlas-seg-tallies">
+            <div className="atlas-seg-tally ok">
+              <b>Allow intent</b>
+              <span>{fmcCoverage.counts.coveredByAllowIntent}</span>
+            </div>
+            <div className="atlas-seg-tally blocked">
+              <b>Deny intent</b>
+              <span>{fmcCoverage.counts.coveredByDenyIntent}</span>
+            </div>
+            <div className="atlas-seg-tally">
+              <b>No matching rule</b>
+              <span>{fmcCoverage.counts.noMatchingRule}</span>
+            </div>
+          </div>
+          <p className="muted small">
+            {fmcCoverage.snapshotLabel}. {fmcCoverage.shadowedRules.length}{" "}
+            shadowed, {fmcCoverage.unhitRules.length} unhit,{" "}
+            {fmcCoverage.waveBlockers.length} pre-migration blockers.
+          </p>
+        </section>
+      ) : null}
 
       <section
         className="atlas-seg-section"

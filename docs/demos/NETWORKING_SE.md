@@ -75,6 +75,7 @@ Record the chosen scope, source owners, representative time window and desired d
 - **VMs or no Kubernetes catalog:** run the [five-minute endpoint/DNS segment](README.md#optional-endpoint-and-dns-segment--5-minutes). Emphasize the scoped-IP starting point and one-hop traffic table. Describe the fixture as a mock UI demonstration before opening it.
 - **ACI policy discussion:** open the [ACI pilot bookmark](http://127.0.0.1:5173/applications?mode=demo&scenario=aci), choose **Open map for frontend**, and use the **Blocked conversation → Show path** finding for `win-client-01 → orders-db-01`. The fabric records a drop at `pod-1/node-103`. The separate **No permitting contract** finding describes collected policy; absence from the collection is not proof that no effective permit exists anywhere.
 - **Five-minute version:** Catalyst Find → client Details → checkout conversation → Context evidence export → agree on the pilot scope. Skip scenario switching and DNS.
+- **Protocols hub:** if the audience asks about BGP, TLS, drops, WAN SLA, or EVPN, open **Protocols**. Twenty on-demand lenses run **zero searches on page load**. Unconfigured or unqualified OTel sourceKinds (`cisco_os`, `gnmi`, `coredns`) report **Not covered**, never a green OK. See [protocol workbenches](../operators/README.md#protocol-analysis-workbenches).
 
 ## Answers to likely questions
 

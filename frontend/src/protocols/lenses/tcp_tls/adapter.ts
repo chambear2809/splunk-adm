@@ -22,11 +22,17 @@ import {
   formatDurationMs,
 } from "../../shared/format";
 import {
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+} from "../../shared/metricsRunner";
+import {
   ProtocolConfigurationChangedError,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -34,24 +40,42 @@ import {
 } from "../../shared/streamReadiness";
 import {
   DEFAULT_TCP_TLS_THRESHOLDS,
+  TCP_TLS_SOURCE_KINDS,
   validateTcpTlsExtra,
   type ResolvedTcpTlsThresholds,
   type TcpTlsExtraConfig,
+  type TcpTlsSourceKind,
   type TcpTlsSourcetype,
 } from "./validate";
 
 export {
   DEFAULT_TCP_TLS_THRESHOLDS,
+  TCP_TLS_SOURCE_KINDS,
   validateTcpTlsExtra,
   type ResolvedTcpTlsThresholds,
   type TcpTlsExtraConfig,
+  type TcpTlsSourceKind,
   type TcpTlsSourcetype,
 };
+
+export type ResolvedTcpTlsKind =
+  | "stream_tcp"
+  | "stream_netflow"
+  | "tcp_check"
+  | "tls_check"
+  | "happy_eyeballs";
+
+const SOURCE_KIND_SET = new Set<string>(TCP_TLS_SOURCE_KINDS);
 
 export function resolveTcpTlsThresholds(
   profile?: BaseProtocolProfile,
 ): ResolvedTcpTlsThresholds {
   const extra = profile?.extra as TcpTlsExtraConfig | undefined;
+  const sourceKind =
+    typeof extra?.sourceKind === "string" &&
+    SOURCE_KIND_SET.has(extra.sourceKind)
+      ? (extra.sourceKind as TcpTlsSourceKind)
+      : undefined;
   return {
     rttWarnMs:
       typeof extra?.rttWarnMs === "number"
@@ -69,7 +93,32 @@ export function resolveTcpTlsThresholds(
       extra?.sourcetype === "stream:netflow"
         ? "stream:netflow"
         : DEFAULT_TCP_TLS_THRESHOLDS.sourcetype,
+    ...(sourceKind !== undefined ? { sourceKind } : {}),
   };
+}
+
+/**
+ * Resolves the effective execution path for one `tcp_tls` profile.
+ * - Absent `sourceKind` or `"auto"` preserves existing `sourcetype`-driven
+ *   `stream:tcp` / `stream:netflow` behavior without auto-running OTel checks.
+ * - `"tcp_check"`, `"tls_check"`, and `"happy_eyeballs"` are strictly opt-in.
+ */
+export function resolveTcpTlsProfileKind(
+  profile?: BaseProtocolProfile,
+): ResolvedTcpTlsKind {
+  const thresholds = resolveTcpTlsThresholds(profile);
+  if (
+    thresholds.sourceKind === "tcp_check" ||
+    thresholds.sourceKind === "tls_check" ||
+    thresholds.sourceKind === "happy_eyeballs" ||
+    thresholds.sourceKind === "stream_tcp" ||
+    thresholds.sourceKind === "stream_netflow"
+  ) {
+    return thresholds.sourceKind;
+  }
+  return thresholds.sourcetype === "stream:netflow"
+    ? "stream_netflow"
+    : "stream_tcp";
 }
 
 export const TCP_TLS_PROJECTED_FIELDS = [
@@ -95,6 +144,7 @@ export const TCP_TLS_PROJECTED_FIELDS = [
   "canceled",
   "refused",
   "tcp_status",
+  "tcp_flags",
   "time_taken",
   "tls_version",
   "ssl_version",
@@ -113,6 +163,10 @@ export const TCP_TLS_PROJECTED_FIELDS = [
   "cipher_suite",
   "sni",
   "vxlan_id",
+  "ip_version",
+  "ipv6",
+  "aaaa_attempt",
+  "happy_eyeballs",
   "total_bytes",
   "total_packets",
   "retransmits",
@@ -186,22 +240,114 @@ export function buildTcpTlsSearch(options: {
 }
 
 /**
- * Builds a safe Splunk Search URL for raw events of a selected client→server pair.
+ * Builds bounded `| mstats` summary options for OpenTelemetry Contrib
+ * `tcpcheck` (`tcp_check`) or `tlscheck` (`tls_check`) synthetic probes.
+ * Uses explicit metric names (no wildcards) and strictly allowlisted aliases
+ * and dimensions (`host`, `dest_ip`, `dest_port`).
+ */
+export function buildTcpTlsMetricsSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  sourceKind: "tcp_check" | "tls_check";
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  } else if (options.filter?.src && !options.filter.bidirectional) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.src],
+    });
+  }
+  if (options.filter?.dst) {
+    filters.push({
+      field: "dest_ip",
+      op: "=",
+      values: [options.filter.dst],
+    });
+  }
+  if (options.filter?.port) {
+    filters.push({
+      field: "dest_port",
+      op: "=",
+      values: [options.filter.port],
+    });
+  }
+
+  const metrics =
+    options.sourceKind === "tcp_check"
+      ? ([
+          { metric: "tcp.check.duration", agg: "avg", alias: "client_rtt" },
+          { metric: "tcp.check.result", agg: "latest", alias: "probe_status" },
+        ] as const)
+      : ([
+          { metric: "tls.check.duration", agg: "avg", alias: "time_taken" },
+          { metric: "tls.check.result", agg: "latest", alias: "check_status" },
+          {
+            metric: "tls.certificate.time_left",
+            agg: "min",
+            alias: "ssl_cert_days_remaining",
+          },
+        ] as const);
+
+  return {
+    lens: "tcp_tls",
+    profile: options.profile,
+    metrics,
+    dimensions: ["host", "dest_ip", "dest_port"],
+    ...(filters.length ? { filters } : {}),
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: options.maxRows ?? 256,
+  };
+}
+
+/**
+ * Builds a safe Splunk Search URL for raw events or `| mstats` inspection of a
+ * selected pair or synthetic probe target.
  */
 export function buildTcpTlsRawEventsUrl(options: {
   index: string;
-  sourcetype: TcpTlsSourcetype;
+  sourcetype?: TcpTlsSourcetype;
+  sourceKind?: "stream_tcp" | "netflow_only" | "tcp_check" | "tls_check";
   client: string;
   server: string;
+  destPort?: number;
   earliest: number;
   latest: number;
 }): string {
   const index = literal(options.index, 80);
   const src = literal(options.client, 128);
   const dst = literal(options.server, 128);
-  const st: TcpTlsSourcetype =
-    options.sourcetype === "stream:netflow" ? "stream:netflow" : "stream:tcp";
-  const q = `search index=${index} sourcetype="${st}" src_ip="${src}" dest_ip="${dst}"`;
+  let q: string;
+  if (options.sourceKind === "tcp_check") {
+    const portPred =
+      options.destPort && options.destPort > 0
+        ? ` AND dest_port="${literal(String(options.destPort), 16)}"`
+        : "";
+    q = `| mstats avg("tcp.check.duration") AS client_rtt latest("tcp.check.result") AS probe_status WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
+  } else if (options.sourceKind === "tls_check") {
+    const portPred =
+      options.destPort && options.destPort > 0
+        ? ` AND dest_port="${literal(String(options.destPort), 16)}"`
+        : "";
+    q = `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_days_remaining WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
+  } else {
+    const st: TcpTlsSourcetype =
+      options.sourcetype === "stream:netflow" ||
+      options.sourceKind === "netflow_only"
+        ? "stream:netflow"
+        : "stream:tcp";
+    q = `search index=${index} sourcetype="${st}" src_ip="${src}" dest_ip="${dst}"`;
+  }
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -210,8 +356,11 @@ export function buildTcpTlsRawEventsUrl(options: {
   return `/app/splunk_adm/search?${params.toString()}`;
 }
 
+export type TcpTlsNormalizedSourceType =
+  TcpTlsSourcetype | "tcp_check" | "tls_check";
+
 export interface NormalizedTcpTlsEvent {
-  sourceType: TcpTlsSourcetype;
+  sourceType: TcpTlsNormalizedSourceType;
   timestamp: number | undefined;
   host: string;
   exporterIp?: string;
@@ -238,21 +387,36 @@ export interface NormalizedTcpTlsEvent {
   sslError?: string;
   sni?: string;
   hasTlsData: boolean;
+  /** Synthetic probe fields (`tcp_check` / `tls_check` only). */
+  isSyntheticProbe?: boolean;
+  probeLatencyMs?: number;
+  probeStatus?: "pass" | "fail" | "unknown";
+  probeStatusRaw?: string;
+  /** IPv6 / Happy Eyeballs telemetry (`stream:tcp` only). */
+  ipVersion?: 4 | 6;
+  hasIpv6Fields?: boolean;
+  aaaaAttempt?: boolean;
+  ipv6Failed?: boolean;
+  ipv4Succeeded?: boolean;
+  happyEyeballsFlag?: boolean;
 }
 
 export interface TcpTlsPairRow {
-  /** URL-safe `ITEM_ID` matching `^[A-Za-z0-9._:/-]{1,128}$` (`client__server`). */
+  /** URL-safe `ITEM_ID` matching `^[A-Za-z0-9:][A-Za-z0-9._:/@[\]-]{0,191}$`. */
   id: string;
   attention: boolean;
+  isSyntheticProbe: boolean;
   client: string;
   server: string;
   destPorts: number[];
-  sourceKind: "stream_tcp" | "netflow_only";
+  sourceKind: "stream_tcp" | "netflow_only" | "tcp_check" | "tls_check";
   flowCount: number;
   serverRttP50Ms?: number;
   serverRttP95Ms?: number;
   clientRttP50Ms?: number;
   clientRttP95Ms?: number;
+  probeLatencyMs?: number;
+  probeStatusLabel?: string;
   retransmits: number;
   resets: number;
   retransmitPct?: number;
@@ -271,6 +435,8 @@ export interface TcpTlsPairRow {
   hasTlsData: boolean;
   tlsStatus: ProtocolStatus;
   tlsPostureLabel: string;
+  happy_eyeballs: boolean;
+  happyEyeballsStatus?: ProtocolStatus;
   status: ProtocolStatus;
   reasons: string[];
   indexName: string;
@@ -291,7 +457,8 @@ export interface TcpTlsInvestigationResult {
   distribution: ProtocolDistributionMetric[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
-  sourceMode: "stream_tcp" | "netflow_only" | "mixed" | "none";
+  sourceMode:
+    "stream_tcp" | "netflow_only" | "synthetic_probe" | "mixed" | "none";
   streamReadiness?: StreamReadinessEntry;
   bannerState?:
     | "empty"
@@ -334,21 +501,27 @@ function asEpochSeconds(value: unknown): number | undefined {
 function parseTcpStatusFlags(tcpStatus: unknown): {
   retransmit: boolean;
   reset: boolean;
+  failed: boolean;
 } {
   const raw = asString(tcpStatus);
-  if (!raw) return { retransmit: false, reset: false };
+  if (!raw) return { retransmit: false, reset: false, failed: false };
   if (/^\d+$/.test(raw)) {
     const code = Number(raw);
     // Splunk Stream 8.1.6 streams/tcp: tcp_status 0=OK, 1=RESET, 2=IGNORED.
     return {
       reset: code === 1,
       retransmit: false,
+      failed: code === 1,
     };
   }
   const upper = raw.toUpperCase();
+  const reset = /\bRST\b|RESET/.test(upper);
+  const retransmit = /RETRANS/.test(upper);
+  const failed = reset || /FAIL|REFUSED|CANCEL|TIMEOUT|ERR/.test(upper);
   return {
-    reset: /\bRST\b|RESET/.test(upper),
-    retransmit: /RETRANS/.test(upper),
+    reset,
+    retransmit,
+    failed,
   };
 }
 
@@ -356,6 +529,31 @@ function asTruthyFlag(value: unknown): boolean {
   if (value === true || value === 1) return true;
   const s = asString(value).toLowerCase();
   return s === "true" || s === "1" || s === "yes";
+}
+
+function asFalseyFlag(value: unknown): boolean {
+  if (value === false || value === 0) return true;
+  const s = asString(value).toLowerCase();
+  return s === "false" || s === "0" || s === "no";
+}
+
+function cleanIdPart(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^A-Za-z0-9._:/@[\]-]+/g, "_")
+    .replace(/^[^A-Za-z0-9:]+/, "");
+  return cleaned || "unknown";
+}
+
+export function makeTcpTlsProbeRowId(
+  sourceKind: "tcp_check" | "tls_check",
+  host: string,
+  destIp: string,
+  destPort?: number,
+): string {
+  const portPart = destPort && destPort > 0 ? `__${Math.trunc(destPort)}` : "";
+  const full = `probe__${sourceKind}__${cleanIdPart(host)}__${cleanIdPart(destIp)}${portPart}`;
+  return full.slice(0, 192);
 }
 
 // Matches SSLv2/SSLv3/SSL 3.0, OpenSSL "TLSv1", TLS 1.0, TLS 1.1, 1.0, 1.1;
@@ -379,6 +577,119 @@ function parseCertDaysRemaining(
   );
   if (notAfterEpoch === undefined) return undefined;
   return Math.floor((notAfterEpoch - referenceEpoch) / 86400);
+}
+
+function parseProbeStatus(rawValue: unknown): {
+  status: "pass" | "fail" | "unknown";
+  label: string;
+} {
+  if (rawValue === undefined || rawValue === null) {
+    return { status: "unknown", label: "Not covered" };
+  }
+  const num = asFiniteNumber(rawValue);
+  if (num !== undefined) {
+    if (num === 1) return { status: "pass", label: "Pass" };
+    if (num === 0) return { status: "fail", label: "Fail" };
+  }
+  const s = asString(rawValue).toLowerCase();
+  if (!s) return { status: "unknown", label: "Not covered" };
+  if (
+    s === "1" ||
+    s === "pass" ||
+    s === "ok" ||
+    s === "success" ||
+    s === "up" ||
+    s === "true" ||
+    s === "healthy"
+  ) {
+    return { status: "pass", label: "Pass" };
+  }
+  if (
+    s === "0" ||
+    s === "fail" ||
+    s === "failed" ||
+    s === "error" ||
+    s === "down" ||
+    s === "false" ||
+    s === "timeout" ||
+    s === "refused" ||
+    s === "unhealthy"
+  ) {
+    return {
+      status: "fail",
+      label: s === "0" || s === "false" ? "Fail" : asString(rawValue),
+    };
+  }
+  return { status: "unknown", label: asString(rawValue) };
+}
+
+function parseIpVersionFromRow(
+  row: ProtocolRow,
+  client: string,
+  server: string,
+): {
+  ipVersion?: 4 | 6;
+  hasIpv6Fields: boolean;
+  aaaaAttempt?: boolean;
+  aaaaFailed: boolean;
+} {
+  const rawVer = asString(row.ip_version).toLowerCase();
+  let ipVersion: 4 | 6 | undefined;
+  if (rawVer === "6" || rawVer === "ipv6" || rawVer === "v6") {
+    ipVersion = 6;
+  } else if (rawVer === "4" || rawVer === "ipv4" || rawVer === "v4") {
+    ipVersion = 4;
+  }
+
+  const ipv6Truthy = asTruthyFlag(row.ipv6);
+  const ipv6Falsey = asFalseyFlag(row.ipv6);
+  if (ipVersion === undefined) {
+    if (ipv6Truthy) ipVersion = 6;
+    else if (ipv6Falsey) ipVersion = 4;
+    else if (client.includes(":") || server.includes(":")) ipVersion = 6;
+  }
+
+  const rawAaaa = asString(row.aaaa_attempt).toLowerCase();
+  let aaaaAttempt: boolean | undefined;
+  let aaaaFailed = false;
+  if (row.aaaa_attempt !== undefined) {
+    if (asTruthyFlag(row.aaaa_attempt)) {
+      aaaaAttempt = true;
+    } else if (asFalseyFlag(row.aaaa_attempt)) {
+      aaaaAttempt = false;
+    } else if (/FAIL|REFUSED|CANCEL|TIMEOUT|ERR|RST/i.test(rawAaaa)) {
+      aaaaAttempt = true;
+      aaaaFailed = true;
+    } else if (/OK|SUCCESS|PASS/i.test(rawAaaa)) {
+      aaaaAttempt = true;
+    }
+  }
+
+  const hasIpv6Fields = Boolean(
+    row.ip_version !== undefined ||
+    row.ipv6 !== undefined ||
+    row.aaaa_attempt !== undefined ||
+    row.happy_eyeballs !== undefined ||
+    client.includes(":") ||
+    server.includes(":"),
+  );
+
+  return { ipVersion, hasIpv6Fields, aaaaAttempt, aaaaFailed };
+}
+
+function normalizeDestMatchAddress(dest: string): string {
+  const trimmed = dest.trim().toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(trimmed);
+  if (mapped) return mapped[1];
+  const fullMapped = /^(?:0+:){5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(
+    trimmed,
+  );
+  if (fullMapped) {
+    const hi = Number.parseInt(fullMapped[1], 16);
+    const lo = Number.parseInt(fullMapped[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return trimmed;
 }
 
 /**
@@ -537,6 +848,14 @@ export function normalizeTcpTlsRow(
     sslError,
   );
 
+  const { ipVersion, hasIpv6Fields, aaaaAttempt, aaaaFailed } =
+    parseIpVersionFromRow(row, client, server);
+  const synFailed = canceledOrRefused || statusFlags.failed || aaaaFailed;
+  const ipv6Failed =
+    (ipVersion === 6 || (aaaaAttempt === true && ipVersion !== 4)) && synFailed;
+  const ipv4Succeeded = ipVersion === 4 && !synFailed;
+  const happyEyeballsFlag = asTruthyFlag(row.happy_eyeballs);
+
   return {
     sourceType,
     timestamp,
@@ -565,6 +884,101 @@ export function normalizeTcpTlsRow(
     ...(sslError ? { sslError } : {}),
     ...(sni ? { sni } : {}),
     hasTlsData,
+    ...(ipVersion !== undefined ? { ipVersion } : {}),
+    hasIpv6Fields,
+    ...(aaaaAttempt !== undefined ? { aaaaAttempt } : {}),
+    ipv6Failed,
+    ipv4Succeeded,
+    happyEyeballsFlag,
+  };
+}
+
+/**
+ * Normalizes an OTel `tcpcheck` (`tcp_check`) `| mstats` summary row.
+ * Unverified live against a real OTel collector feed; assumes `tcp.check.duration`
+ * (aliased to `client_rtt`) is reported in milliseconds.
+ */
+export function normalizeTcpCheckRow(
+  row: ProtocolRow,
+): NormalizedTcpTlsEvent | undefined {
+  const target = asString(row.dest_ip);
+  if (!target) return undefined;
+  const host = asString(row.host) || "otel-probe";
+  const destPort = asFiniteNumber(row.dest_port);
+  const rawDuration = asFiniteNumber(row.client_rtt ?? row.time_taken);
+  const probeLatencyMs =
+    rawDuration !== undefined && rawDuration >= 0 ? rawDuration : undefined;
+  const parsedStatus = parseProbeStatus(row.probe_status ?? row.check_status);
+
+  return {
+    sourceType: "tcp_check",
+    timestamp: asEpochSeconds(row._time),
+    host,
+    client: host,
+    server: target,
+    ...(destPort !== undefined && destPort > 0 ? { destPort } : {}),
+    totalBytes: 0,
+    totalPackets: 0,
+    retransmitCount: 0,
+    hasRetransmitFlag: false,
+    resetCount: 0,
+    hasResetFlag: false,
+    legacyTls: false,
+    certSelfSigned: false,
+    hasTlsData: false,
+    isSyntheticProbe: true,
+    ...(probeLatencyMs !== undefined ? { probeLatencyMs } : {}),
+    probeStatus: parsedStatus.status,
+    probeStatusRaw: parsedStatus.label,
+  };
+}
+
+/**
+ * Normalizes an OTel `tlscheck` (`tls_check`) `| mstats` summary row.
+ * Unverified live against a real OTel collector feed; assumes `tls.check.duration`
+ * (`time_taken`) is in milliseconds and `tls.certificate.time_left`
+ * (`ssl_cert_days_remaining`) is either days (`<= 3650`) or seconds (`> 3650`).
+ */
+export function normalizeTlsCheckRow(
+  row: ProtocolRow,
+): NormalizedTcpTlsEvent | undefined {
+  const target = asString(row.dest_ip);
+  if (!target) return undefined;
+  const host = asString(row.host) || "otel-probe";
+  const destPort = asFiniteNumber(row.dest_port);
+  const rawDuration = asFiniteNumber(row.time_taken ?? row.client_rtt);
+  const probeLatencyMs =
+    rawDuration !== undefined && rawDuration >= 0 ? rawDuration : undefined;
+  const parsedStatus = parseProbeStatus(row.check_status ?? row.probe_status);
+  const rawTimeLeft = asFiniteNumber(row.ssl_cert_days_remaining);
+  const certDaysRemaining =
+    rawTimeLeft !== undefined
+      ? rawTimeLeft > 3650
+        ? Math.floor(rawTimeLeft / 86400)
+        : Math.floor(rawTimeLeft)
+      : undefined;
+
+  return {
+    sourceType: "tls_check",
+    timestamp: asEpochSeconds(row._time),
+    host,
+    client: host,
+    server: target,
+    ...(destPort !== undefined && destPort > 0 ? { destPort } : {}),
+    totalBytes: 0,
+    totalPackets: 0,
+    retransmitCount: 0,
+    hasRetransmitFlag: false,
+    resetCount: 0,
+    hasResetFlag: false,
+    legacyTls: false,
+    certSelfSigned: false,
+    ...(certDaysRemaining !== undefined ? { certDaysRemaining } : {}),
+    hasTlsData: certDaysRemaining !== undefined,
+    isSyntheticProbe: true,
+    ...(probeLatencyMs !== undefined ? { probeLatencyMs } : {}),
+    probeStatus: parsedStatus.status,
+    probeStatusRaw: parsedStatus.label,
   };
 }
 
@@ -618,6 +1032,34 @@ function buildMatrixCellLabel(
   row: TcpTlsPairRow,
   thresholds: ResolvedTcpTlsThresholds,
 ): string {
+  if (row.isSyntheticProbe) {
+    if (row.status === "not_covered") return "Synthetic Probe · Not covered";
+    if (row.attention) {
+      if (row.probeStatusLabel && row.probeStatusLabel !== "Pass") {
+        return `Synthetic Probe · ${row.probeStatusLabel}`;
+      }
+      if (row.certDaysRemaining !== undefined && row.certDaysRemaining <= 0) {
+        return "Synthetic Probe · Expired";
+      }
+      if (
+        row.certDaysRemaining !== undefined &&
+        row.certDaysRemaining <= thresholds.certExpiryWarnDays
+      ) {
+        return `Synthetic Probe · ${row.certDaysRemaining}d`;
+      }
+      if (
+        row.probeLatencyMs !== undefined &&
+        row.probeLatencyMs >= thresholds.rttWarnMs
+      ) {
+        return `Synthetic Probe · ${formatDurationMs(row.probeLatencyMs)}`;
+      }
+      return "Synthetic Probe · Attention";
+    }
+    if (row.probeLatencyMs !== undefined) {
+      return `Synthetic Probe · ${formatDurationMs(row.probeLatencyMs)}`;
+    }
+    return "Synthetic Probe · OK";
+  }
   if (row.sourceKind === "netflow_only") return "Not covered";
   if (row.attention) {
     if (
@@ -634,6 +1076,9 @@ function buildMatrixCellLabel(
     }
     if (row.resets > 0) {
       return `${row.resets} ${row.resets === 1 ? "reset" : "resets"}`;
+    }
+    if (row.happy_eyeballs) {
+      return "IPv4 fallback";
     }
     if (row.tlsStatus === "attention") {
       if (row.sslError) return "TLS error";
@@ -655,9 +1100,89 @@ function buildMatrixCellLabel(
       : "OK";
 }
 
+function eventsMatchSameDest(
+  v6: NormalizedTcpTlsEvent,
+  v4: NormalizedTcpTlsEvent,
+): boolean {
+  if (v6.sni && v4.sni) {
+    if (v6.sni.toLowerCase() !== v4.sni.toLowerCase()) return false;
+    if (
+      v6.destPort !== undefined &&
+      v4.destPort !== undefined &&
+      v6.destPort !== v4.destPort
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (v6.certSubject && v4.certSubject) {
+    if (v6.certSubject.toLowerCase() === v4.certSubject.toLowerCase()) {
+      return true;
+    }
+  }
+  return (
+    normalizeDestMatchAddress(v6.server) ===
+    normalizeDestMatchAddress(v4.server)
+  );
+}
+
 /**
- * Pure aggregation of normalized TCP/TLS and NetFlow events into Overview rows,
- * KPI tiles, Matrix cells, RTT distribution bars, and a single-sentence verdict.
+ * Detects Happy Eyeballs IPv4 fallback strictly from observed passive `stream:tcp`
+ * events: an AAAA/IPv6 SYN failure followed within `[earliest, latest]` by a
+ * successful IPv4 SYN to the same destination. Never invents fallback when
+ * AAAA/IPv6 fields are absent, and never claims IPv6 is broken without an
+ * observed failed IPv6 attempt.
+ */
+function detectHappyEyeballsPairs(
+  entries: readonly { pairId: string; event: NormalizedTcpTlsEvent }[],
+  earliest: number,
+  latest: number,
+): {
+  fallbackPairIds: Set<string>;
+  fallbackEpisodes: number;
+  anyIpv6Coverage: boolean;
+} {
+  const anyIpv6Coverage = entries.some((e) => Boolean(e.event.hasIpv6Fields));
+  if (!anyIpv6Coverage) {
+    return {
+      fallbackPairIds: new Set(),
+      fallbackEpisodes: 0,
+      anyIpv6Coverage: false,
+    };
+  }
+
+  const failedV6 = entries.filter((e) => e.event.ipv6Failed);
+  const succeededV4 = entries.filter((e) => e.event.ipv4Succeeded);
+  const fallbackPairIds = new Set<string>();
+  let fallbackEpisodes = 0;
+
+  for (const v6Entry of failedV6) {
+    const v6Ts = v6Entry.event.timestamp ?? earliest;
+    if (v6Ts < earliest || v6Ts > latest) continue;
+    const matchV4 = succeededV4.find((v4Entry) => {
+      const v4Ts = v4Entry.event.timestamp ?? earliest;
+      if (v4Ts < v6Ts || v4Ts > latest) return false;
+      return eventsMatchSameDest(v6Entry.event, v4Entry.event);
+    });
+    if (matchV4) {
+      fallbackPairIds.add(v6Entry.pairId);
+      fallbackPairIds.add(matchV4.pairId);
+      fallbackEpisodes += 1;
+    }
+  }
+
+  return { fallbackPairIds, fallbackEpisodes, anyIpv6Coverage };
+}
+
+export function matrixRowLabelForTcpTls(row: TcpTlsPairRow): string {
+  return row.isSyntheticProbe ? `${row.client} [Synthetic Probe]` : row.client;
+}
+
+/**
+ * Pure aggregation of normalized passive TCP/TLS, NetFlow, and OTel Synthetic Probe
+ * events into Overview rows, KPI tiles, Matrix cells, RTT distribution bars, and
+ * a single-sentence verdict. Passive wire events and Synthetic Probe results stay
+ * strictly separated.
  */
 export function buildTcpTlsAnalysis(options: {
   events: readonly { event: NormalizedTcpTlsEvent; indexName: string }[];
@@ -667,6 +1192,7 @@ export function buildTcpTlsAnalysis(options: {
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
   streamReadiness?: StreamReadinessEntry;
+  happyEyeballsRequested?: boolean;
 }): TcpTlsInvestigationResult {
   const {
     events,
@@ -676,6 +1202,7 @@ export function buildTcpTlsAnalysis(options: {
     outcomes,
     capped,
     streamReadiness,
+    happyEyeballsRequested = false,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -755,7 +1282,8 @@ export function buildTcpTlsAnalysis(options: {
       };
     }
     return {
-      verdict: "No matching TCP or NetFlow events observed in this UTC window.",
+      verdict:
+        "No matching TCP, NetFlow, or probe events observed in this UTC window.",
       verdictStatus: "none_observed",
       coverageStatus: "none_observed",
       coverageLabel: "None observed",
@@ -778,6 +1306,17 @@ export function buildTcpTlsAnalysis(options: {
     };
   }
 
+  // Strictly partition passive wire events from OTel Synthetic Probe events.
+  const passiveEntries = events.filter(
+    (e) =>
+      e.event.sourceType === "stream:tcp" ||
+      e.event.sourceType === "stream:netflow",
+  );
+  const probeEntries = events.filter(
+    (e) =>
+      e.event.sourceType === "tcp_check" || e.event.sourceType === "tls_check",
+  );
+
   const pairMap = new Map<
     string,
     {
@@ -788,7 +1327,7 @@ export function buildTcpTlsAnalysis(options: {
     }
   >();
 
-  for (const entry of events) {
+  for (const entry of passiveEntries) {
     const key = `${entry.event.client}__${entry.event.server}`;
     const existing = pairMap.get(key);
     if (existing) {
@@ -806,20 +1345,28 @@ export function buildTcpTlsAnalysis(options: {
     }
   }
 
-  const allTcpEvents = events
+  const allTcpEvents = passiveEntries
     .map((e) => e.event)
     .filter((e) => e.sourceType === "stream:tcp");
-  const allNetflowEvents = events
+  const allNetflowEvents = passiveEntries
     .map((e) => e.event)
     .filter((e) => e.sourceType === "stream:netflow");
-  const sourceMode: TcpTlsInvestigationResult["sourceMode"] =
-    allTcpEvents.length > 0 && allNetflowEvents.length > 0
-      ? "mixed"
-      : allTcpEvents.length > 0
-        ? "stream_tcp"
-        : "netflow_only";
 
-  const rows: TcpTlsPairRow[] = [];
+  const happyEyeballsEntries: {
+    pairId: string;
+    event: NormalizedTcpTlsEvent;
+  }[] = [];
+  for (const [id, group] of pairMap.entries()) {
+    for (const ev of group.events) {
+      if (ev.sourceType === "stream:tcp") {
+        happyEyeballsEntries.push({ pairId: id, event: ev });
+      }
+    }
+  }
+  const { fallbackPairIds, fallbackEpisodes, anyIpv6Coverage } =
+    detectHappyEyeballsPairs(happyEyeballsEntries, earliest, latest);
+
+  const passiveRows: TcpTlsPairRow[] = [];
   for (const [id, group] of pairMap.entries()) {
     const tcpEvents = group.events.filter((e) => e.sourceType === "stream:tcp");
     const isNetflowOnly = tcpEvents.length === 0;
@@ -920,6 +1467,21 @@ export function buildTcpTlsAnalysis(options: {
       reasons.push(`${resets} TCP ${resets === 1 ? "reset" : "resets"}`);
     }
 
+    const isHappyEyeballsFallback = !isNetflowOnly && fallbackPairIds.has(id);
+    const hasActiveIpv6Telemetry = tcpEvents.some(
+      (e) => e.ipVersion === 6 || e.aaaaAttempt === true,
+    );
+    const happyEyeballsStatus: ProtocolStatus = isNetflowOnly
+      ? "not_covered"
+      : isHappyEyeballsFallback
+        ? "attention"
+        : hasActiveIpv6Telemetry
+          ? "ok"
+          : "not_covered";
+    if (isHappyEyeballsFallback) {
+      reasons.push("Happy Eyeballs IPv4 fallback");
+    }
+
     let tlsStatus: ProtocolStatus =
       isNetflowOnly || !hasTlsData ? "not_covered" : "ok";
     let tlsPostureLabel = isNetflowOnly || !hasTlsData ? "Not covered" : "";
@@ -957,22 +1519,31 @@ export function buildTcpTlsAnalysis(options: {
     }
 
     const attention = !isNetflowOnly && reasons.length > 0;
+    const happyEyeballsUncoveredOnly =
+      happyEyeballsRequested &&
+      !isNetflowOnly &&
+      !anyIpv6Coverage &&
+      !attention;
     // Never mark a NetFlow-only pair green `ok` — RTT & TLS health were not collected.
-    const status: ProtocolStatus = isNetflowOnly
-      ? "not_covered"
-      : attention
-        ? "attention"
-        : "ok";
+    const status: ProtocolStatus =
+      isNetflowOnly || happyEyeballsUncoveredOnly
+        ? "not_covered"
+        : attention
+          ? "attention"
+          : "ok";
     const rowReasons = isNetflowOnly
       ? ["NetFlow fallback only — TCP RTT and TLS posture are not covered."]
-      : reasons;
+      : happyEyeballsUncoveredOnly
+        ? ["Missing AAAA/IPv6 fields — Happy Eyeballs status is not covered."]
+        : reasons;
     const timestamps = group.events
       .map((e) => e.timestamp)
       .filter((t): t is number => t !== undefined);
 
-    rows.push({
+    passiveRows.push({
       id,
       attention,
+      isSyntheticProbe: false,
       client: group.client,
       server: group.server,
       destPorts,
@@ -1012,6 +1583,8 @@ export function buildTcpTlsAnalysis(options: {
       hasTlsData,
       tlsStatus,
       tlsPostureLabel,
+      happy_eyeballs: isHappyEyeballsFallback,
+      happyEyeballsStatus,
       status,
       reasons: rowReasons,
       indexName: group.indexName,
@@ -1020,8 +1593,158 @@ export function buildTcpTlsAnalysis(options: {
     });
   }
 
-  rows.sort((a, b) => {
+  // Build Synthetic Probe rows strictly separated from passive pairs.
+  const probeMap = new Map<
+    string,
+    {
+      sourceKind: "tcp_check" | "tls_check";
+      host: string;
+      server: string;
+      destPort?: number;
+      events: NormalizedTcpTlsEvent[];
+      indexName: string;
+    }
+  >();
+
+  for (const entry of probeEntries) {
+    const sk = entry.event.sourceType as "tcp_check" | "tls_check";
+    const id = makeTcpTlsProbeRowId(
+      sk,
+      entry.event.host,
+      entry.event.server,
+      entry.event.destPort,
+    );
+    const existing = probeMap.get(id);
+    if (existing) {
+      existing.events.push(entry.event);
+    } else {
+      probeMap.set(id, {
+        sourceKind: sk,
+        host: entry.event.host,
+        server: entry.event.server,
+        destPort: entry.event.destPort,
+        events: [entry.event],
+        indexName: entry.indexName,
+      });
+    }
+  }
+
+  const probeRows: TcpTlsPairRow[] = [];
+  for (const [id, group] of probeMap.entries()) {
+    const latencies = group.events
+      .map((e) => e.probeLatencyMs)
+      .filter((v): v is number => v !== undefined);
+    const probeLatencyMs = latencies.length
+      ? percentile(latencies, 95)
+      : undefined;
+    const failedProbe = group.events.find((e) => e.probeStatus === "fail");
+    const passedProbe = group.events.find((e) => e.probeStatus === "pass");
+    const probeStatusLabel = failedProbe
+      ? (failedProbe.probeStatusRaw ?? "Fail")
+      : passedProbe
+        ? (passedProbe.probeStatusRaw ?? "Pass")
+        : "Not covered";
+
+    const daysList = group.events
+      .map((e) => e.certDaysRemaining)
+      .filter((d): d is number => d !== undefined);
+    const minDaysRemaining = daysList.length
+      ? Math.min(...daysList)
+      : undefined;
+    const hasTlsData =
+      group.sourceKind === "tls_check" && minDaysRemaining !== undefined;
+
+    const reasons: string[] = [];
+    if (failedProbe) {
+      reasons.push(
+        group.sourceKind === "tls_check"
+          ? `TLS probe failed (${probeStatusLabel})`
+          : `TCP probe failed (${probeStatusLabel})`,
+      );
+    }
+    if (
+      probeLatencyMs !== undefined &&
+      probeLatencyMs >= thresholds.rttWarnMs
+    ) {
+      reasons.push(
+        `Probe latency ${formatDurationMs(probeLatencyMs)} (≥ ${thresholds.rttWarnMs} ms)`,
+      );
+    }
+
+    let tlsStatus: ProtocolStatus = "not_covered";
+    let tlsPostureLabel = "Not covered";
+    if (group.sourceKind === "tls_check" && minDaysRemaining !== undefined) {
+      if (minDaysRemaining <= 0) {
+        tlsStatus = "attention";
+        tlsPostureLabel = "Probe · expired";
+        reasons.push("Proactive certificate expired");
+      } else if (minDaysRemaining <= thresholds.certExpiryWarnDays) {
+        tlsStatus = "attention";
+        tlsPostureLabel = `Probe · ${minDaysRemaining}d`;
+        reasons.push(`Proactive cert expires in ${minDaysRemaining}d`);
+      } else {
+        tlsStatus = "ok";
+        tlsPostureLabel = `Probe · ${minDaysRemaining}d`;
+      }
+    }
+
+    const hasObservedProbeSignal =
+      Boolean(failedProbe) ||
+      Boolean(passedProbe) ||
+      minDaysRemaining !== undefined;
+    const attention = reasons.length > 0;
+    const status: ProtocolStatus = !hasObservedProbeSignal
+      ? "not_covered"
+      : attention
+        ? "attention"
+        : "ok";
+    const timestamps = group.events
+      .map((e) => e.timestamp)
+      .filter((t): t is number => t !== undefined);
+
+    probeRows.push({
+      id,
+      attention,
+      isSyntheticProbe: true,
+      client: group.host,
+      server: group.server,
+      destPorts:
+        group.destPort !== undefined && group.destPort > 0
+          ? [group.destPort]
+          : [],
+      sourceKind: group.sourceKind,
+      flowCount: group.events.length,
+      ...(probeLatencyMs !== undefined ? { probeLatencyMs } : {}),
+      probeStatusLabel,
+      retransmits: 0,
+      resets: 0,
+      retransmitBasis: "none",
+      totalBytes: 0,
+      totalPackets: 0,
+      ...(minDaysRemaining !== undefined
+        ? { certDaysRemaining: minDaysRemaining }
+        : {}),
+      certSelfSigned: false,
+      hasTlsData,
+      tlsStatus,
+      tlsPostureLabel,
+      happy_eyeballs: false,
+      status,
+      reasons:
+        status === "not_covered"
+          ? ["Probe status and cert expiry not covered in metrics feed."]
+          : reasons,
+      indexName: group.indexName,
+      ...(timestamps.length ? { firstSeen: Math.min(...timestamps) } : {}),
+      ...(timestamps.length ? { lastSeen: Math.max(...timestamps) } : {}),
+    });
+  }
+
+  const rows: TcpTlsPairRow[] = [...passiveRows, ...probeRows].sort((a, b) => {
     if (a.attention !== b.attention) return a.attention ? -1 : 1;
+    if (a.isSyntheticProbe !== b.isSyntheticProbe) {
+      return a.isSyntheticProbe ? 1 : -1;
+    }
     if (a.sourceKind !== b.sourceKind) {
       return a.sourceKind === "stream_tcp" ? -1 : 1;
     }
@@ -1031,21 +1754,102 @@ export function buildTcpTlsAnalysis(options: {
     if ((b.serverRttP95Ms ?? -1) !== (a.serverRttP95Ms ?? -1)) {
       return (b.serverRttP95Ms ?? -1) - (a.serverRttP95Ms ?? -1);
     }
+    if ((b.probeLatencyMs ?? -1) !== (a.probeLatencyMs ?? -1)) {
+      return (b.probeLatencyMs ?? -1) - (a.probeLatencyMs ?? -1);
+    }
     return b.totalBytes - a.totalBytes;
   });
 
-  // Overall KPI metrics — one clear metric per tile with readable units.
+  const sourceMode: TcpTlsInvestigationResult["sourceMode"] =
+    passiveRows.length > 0 && probeRows.length > 0
+      ? "mixed"
+      : probeRows.length > 0
+        ? "synthetic_probe"
+        : allTcpEvents.length > 0 && allNetflowEvents.length > 0
+          ? "mixed"
+          : allTcpEvents.length > 0
+            ? "stream_tcp"
+            : "netflow_only";
+
+  // KPIs: passive wire metrics and synthetic probe metrics NEVER mix.
   let kpis: ProtocolKpi[];
-  if (sourceMode === "netflow_only") {
-    const totalBytesAll = rows.reduce((sum, r) => sum + r.totalBytes, 0);
-    const totalFlowsAll = rows.reduce((sum, r) => sum + r.flowCount, 0);
+  if (sourceMode === "synthetic_probe") {
+    const failingProbes = probeRows.filter((r) => r.attention).length;
+    const probeLatencies = probeRows
+      .map((r) => r.probeLatencyMs)
+      .filter((v): v is number => v !== undefined);
+    const probeLatencyP95 = percentile(probeLatencies, 95);
+    const hasTlsCheck = probeRows.some((r) => r.sourceKind === "tls_check");
+    const certExpiringCount = probeRows.filter(
+      (r) => r.sourceKind === "tls_check" && r.tlsStatus === "attention",
+    ).length;
+    const anyCertCoverage = probeRows.some(
+      (r) => r.sourceKind === "tls_check" && r.hasTlsData,
+    );
+    const capPrefix = capped ? "≥ " : "";
+
+    kpis = [
+      {
+        id: "synthetic-probes",
+        label: "Synthetic Probes",
+        value: `${capPrefix}${formatCount(probeRows.length)}`,
+        unit: probeRows.length === 1 ? "target" : "targets",
+      },
+      {
+        id: "failing-probes",
+        label: "Failing Probes",
+        value: formatCount(failingProbes),
+        unit: failingProbes === 1 ? "target" : "targets",
+        status: failingProbes > 0 ? "attention" : "ok",
+      },
+      {
+        id: "probe-latency-p95",
+        label: "Probe Latency p95",
+        value:
+          probeLatencyP95 !== undefined
+            ? probeLatencyP95 < 10
+              ? probeLatencyP95.toFixed(1)
+              : String(Math.round(probeLatencyP95))
+            : "Not covered",
+        ...(probeLatencyP95 !== undefined ? { unit: "ms" } : {}),
+        status:
+          probeLatencyP95 === undefined
+            ? "not_covered"
+            : probeLatencyP95 >= thresholds.rttWarnMs
+              ? "attention"
+              : "ok",
+      },
+      {
+        id: "proactive-certs",
+        label: "Proactive Certs",
+        value:
+          !hasTlsCheck || !anyCertCoverage
+            ? "Not covered"
+            : String(certExpiringCount),
+        ...(hasTlsCheck && anyCertCoverage
+          ? { unit: certExpiringCount === 1 ? "issue" : "issues" }
+          : {}),
+        status:
+          !hasTlsCheck || !anyCertCoverage
+            ? "not_covered"
+            : certExpiringCount > 0
+              ? "attention"
+              : "ok",
+      },
+    ];
+  } else if (
+    sourceMode === "netflow_only" ||
+    (allTcpEvents.length === 0 && allNetflowEvents.length > 0)
+  ) {
+    const totalBytesAll = passiveRows.reduce((sum, r) => sum + r.totalBytes, 0);
+    const totalFlowsAll = passiveRows.reduce((sum, r) => sum + r.flowCount, 0);
     const capPrefix = capped ? "≥ " : "";
     kpis = [
       {
         id: "netflow-pairs",
         label: "Observed pairs",
-        value: `${capPrefix}${formatCount(rows.length)}`,
-        unit: rows.length === 1 ? "pair" : "pairs",
+        value: `${capPrefix}${formatCount(passiveRows.length)}`,
+        unit: passiveRows.length === 1 ? "pair" : "pairs",
       },
       {
         id: "netflow-bytes",
@@ -1070,18 +1874,18 @@ export function buildTcpTlsAnalysis(options: {
       .map((e) => e.serverRttMs)
       .filter((v): v is number => v !== undefined);
     const overallServerRttP95 = percentile(allServerRtts, 95);
-    const maxPairRetransPct = rows.reduce(
+    const maxPairRetransPct = passiveRows.reduce(
       (max, r) =>
         r.retransmitPct !== undefined && r.retransmitPct > max
           ? r.retransmitPct
           : max,
       0,
     );
-    const totalResets = rows.reduce((sum, r) => sum + r.resets, 0);
-    const tlsIssueCount = rows.filter(
+    const totalResets = passiveRows.reduce((sum, r) => sum + r.resets, 0);
+    const tlsIssueCount = passiveRows.filter(
       (r) => r.tlsStatus === "attention",
     ).length;
-    const anyTlsObserved = rows.some((r) => r.hasTlsData);
+    const anyTlsObserved = passiveRows.some((r) => r.hasTlsData);
 
     const serverRttSpark = buildSparklineBuckets(
       allTcpEvents,
@@ -1118,6 +1922,33 @@ export function buildTcpTlsAnalysis(options: {
       "sum",
     );
 
+    const secondKpi: ProtocolKpi = happyEyeballsRequested
+      ? {
+          id: "happy-eyeballs",
+          label: "Happy Eyeballs",
+          value: !anyIpv6Coverage
+            ? "Not covered"
+            : formatCount(fallbackEpisodes),
+          ...(anyIpv6Coverage
+            ? { unit: fallbackEpisodes === 1 ? "fallback" : "fallbacks" }
+            : {}),
+          status: !anyIpv6Coverage
+            ? "not_covered"
+            : fallbackEpisodes > 0
+              ? "attention"
+              : "ok",
+        }
+      : {
+          id: "max-retransmit",
+          label: "Max Retransmit",
+          value: `${maxPairRetransPct.toFixed(1)}%`,
+          status:
+            maxPairRetransPct >= thresholds.retransmitWarnPct
+              ? "attention"
+              : "ok",
+          ...(retransSpark.length ? { sparkline: retransSpark } : {}),
+        };
+
     kpis = [
       {
         id: "server-rtt-p95",
@@ -1137,16 +1968,7 @@ export function buildTcpTlsAnalysis(options: {
               : "ok",
         ...(serverRttSpark.length ? { sparkline: serverRttSpark } : {}),
       },
-      {
-        id: "max-retransmit",
-        label: "Max Retransmit",
-        value: `${maxPairRetransPct.toFixed(1)}%`,
-        status:
-          maxPairRetransPct >= thresholds.retransmitWarnPct
-            ? "attention"
-            : "ok",
-        ...(retransSpark.length ? { sparkline: retransSpark } : {}),
-      },
+      secondKpi,
       {
         id: "tcp-resets",
         label: "TCP Resets",
@@ -1172,26 +1994,33 @@ export function buildTcpTlsAnalysis(options: {
     ];
   }
 
-  // Matrix dimensions and cells
-  const matrixRows = [...new Set(rows.map((r) => r.client))].sort((a, b) =>
-    a.localeCompare(b),
-  );
+  // Matrix dimensions and cells (probe rows keep distinct row labels so they
+  // never collide with passive client IPs in HeatMatrix).
+  const matrixRows = [
+    ...new Set(rows.map((r) => matrixRowLabelForTcpTls(r))),
+  ].sort((a, b) => a.localeCompare(b));
   const matrixCols = [...new Set(rows.map((r) => r.server))].sort((a, b) =>
     a.localeCompare(b),
   );
   const matrixCells: ProtocolMatrixCell[] = rows.map((row) => ({
-    row: row.client,
+    row: matrixRowLabelForTcpTls(row),
     col: row.server,
     status: row.status,
     value: buildMatrixCellLabel(row, thresholds),
     count: row.flowCount,
-    detail: row.reasons.length
-      ? row.reasons.join("; ")
-      : "RTT, retransmits, and TLS within bounds",
+    detail: row.isSyntheticProbe
+      ? `Synthetic Probe (${row.sourceKind}): ${
+          row.reasons.length
+            ? row.reasons.join("; ")
+            : "probe within latency and cert bounds"
+        }`
+      : row.reasons.length
+        ? row.reasons.join("; ")
+        : "RTT, retransmits, and TLS within bounds",
     itemId: row.id,
   }));
 
-  // Top servers RTT p50/p95 distribution bars
+  // Top servers RTT p50/p95 distribution bars — passive stream:tcp ONLY.
   const serverGroups = new Map<string, number[]>();
   for (const ev of allTcpEvents) {
     if (ev.serverRttMs === undefined) continue;
@@ -1217,43 +2046,91 @@ export function buildTcpTlsAnalysis(options: {
     .sort((a, b) => b.p95 - a.p95)
     .slice(0, 6);
 
-  // Single-sentence plain-language verdict (keep thresholds in tooltips, not the headline).
-  const flaggedRows = rows.filter((r) => r.attention);
+  // Single-sentence plain-language verdict (passive pairs & synthetic probes counted separately).
+  const flaggedPassive = passiveRows.filter((r) => r.attention);
+  const flaggedProbes = probeRows.filter((r) => r.attention);
+  const netflowOnlyPassive =
+    allTcpEvents.length === 0 && allNetflowEvents.length > 0;
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (sourceMode === "netflow_only") {
-    verdict = `NetFlow fallback only (${capped ? "≥ " : ""}${rows.length} ${rows.length === 1 ? "pair" : "pairs"} observed) — TCP RTT and TLS posture are not covered.`;
-    verdictStatus = "not_covered";
-  } else if (flaggedRows.length > 0) {
-    const lead = flaggedRows[0];
-    const leadSummary =
-      lead.serverRttP95Ms !== undefined &&
-      lead.serverRttP95Ms >= thresholds.rttWarnMs
-        ? `high RTT (${formatDurationMs(lead.serverRttP95Ms)})`
-        : lead.retransmitPct !== undefined &&
-            lead.retransmitPct >= thresholds.retransmitWarnPct
-          ? `${lead.retransmitPct.toFixed(1)}% retransmits`
-          : lead.resets > 0
-            ? `${lead.resets} TCP ${lead.resets === 1 ? "reset" : "resets"}`
-            : (lead.reasons[0] ?? "exception");
-    const tlsIssues = rows.filter((r) => r.tlsStatus === "attention").length;
-    const extras: string[] = [
-      `${leadSummary} on ${lead.client} → ${lead.server}`,
-    ];
-    if (tlsIssues > 0) {
-      extras.push(`${tlsIssues} TLS ${tlsIssues === 1 ? "issue" : "issues"}`);
+  if (sourceMode === "synthetic_probe") {
+    if (flaggedProbes.length > 0) {
+      const lead = flaggedProbes[0];
+      verdict = `${flaggedProbes.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe needs" : "probes need"} attention: ${lead.reasons[0] ?? "exception"} on ${lead.client} → ${lead.server}.`;
+      verdictStatus = "attention";
+    } else if (probeRows.every((r) => r.status === "not_covered")) {
+      verdict = `${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} returned without probe status or cert expiry coverage.`;
+      verdictStatus = "not_covered";
+    } else {
+      verdict = `${probeRows.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} within latency and cert bounds.`;
+      verdictStatus = "ok";
     }
-    verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "pair needs" : "pairs need"} attention: ${extras.join("; ")}.`;
+  } else if (sourceMode === "netflow_only") {
+    verdict = `NetFlow fallback only (${capped ? "≥ " : ""}${passiveRows.length} ${passiveRows.length === 1 ? "pair" : "pairs"} observed) — TCP RTT and TLS posture are not covered.`;
+    verdictStatus = "not_covered";
+  } else if (
+    happyEyeballsRequested &&
+    !anyIpv6Coverage &&
+    probeRows.length === 0 &&
+    flaggedPassive.length === 0
+  ) {
+    verdict =
+      "Happy Eyeballs telemetry (ip_version / ipv6 / aaaa_attempt) is not covered in observed stream:tcp pairs.";
+    verdictStatus = "not_covered";
+  } else if (flaggedPassive.length > 0 || flaggedProbes.length > 0) {
+    const leadPassive = flaggedPassive[0];
+    const leadProbe = flaggedProbes[0];
+    const passiveLeadSummary = leadPassive
+      ? leadPassive.serverRttP95Ms !== undefined &&
+        leadPassive.serverRttP95Ms >= thresholds.rttWarnMs
+        ? `high RTT (${formatDurationMs(leadPassive.serverRttP95Ms)})`
+        : leadPassive.retransmitPct !== undefined &&
+            leadPassive.retransmitPct >= thresholds.retransmitWarnPct
+          ? `${leadPassive.retransmitPct.toFixed(1)}% retransmits`
+          : leadPassive.resets > 0
+            ? `${leadPassive.resets} TCP ${leadPassive.resets === 1 ? "reset" : "resets"}`
+            : (leadPassive.reasons[0] ?? "exception")
+      : undefined;
+
+    if (probeRows.length === 0 && leadPassive) {
+      const tlsIssues = passiveRows.filter(
+        (r) => r.tlsStatus === "attention",
+      ).length;
+      const extras: string[] = [
+        `${passiveLeadSummary} on ${leadPassive.client} → ${leadPassive.server}`,
+      ];
+      if (tlsIssues > 0) {
+        extras.push(`${tlsIssues} TLS ${tlsIssues === 1 ? "issue" : "issues"}`);
+      }
+      verdict = `${flaggedPassive.length} of ${passiveRows.length} ${passiveRows.length === 1 ? "pair needs" : "pairs need"} attention: ${extras.join("; ")}.`;
+    } else if (leadPassive && leadProbe) {
+      verdict = `${flaggedPassive.length} of ${passiveRows.length} wire ${passiveRows.length === 1 ? "pair" : "pairs"} and ${flaggedProbes.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} need attention: ${passiveLeadSummary} on ${leadPassive.client} → ${leadPassive.server}.`;
+    } else if (leadPassive) {
+      verdict = `${flaggedPassive.length} of ${passiveRows.length} wire ${passiveRows.length === 1 ? "pair needs" : "pairs need"} attention (${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} OK): ${passiveLeadSummary} on ${leadPassive.client} → ${leadPassive.server}.`;
+    } else {
+      verdict = `${flaggedProbes.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe needs" : "probes need"} attention${netflowOnlyPassive ? " (NetFlow fallback only for wire pairs)" : ` (${passiveRows.length} wire ${passiveRows.length === 1 ? "pair" : "pairs"} OK)`}: ${leadProbe!.reasons[0] ?? "exception"} on ${leadProbe!.client} → ${leadProbe!.server}.`;
+    }
     verdictStatus = "attention";
+  } else if (probeRows.length > 0) {
+    verdict = netflowOnlyPassive
+      ? `${probeRows.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} OK; NetFlow fallback only for ${passiveRows.length} wire ${passiveRows.length === 1 ? "pair" : "pairs"}.`
+      : `${passiveRows.length} of ${passiveRows.length} wire ${passiveRows.length === 1 ? "pair" : "pairs"} and ${probeRows.length} of ${probeRows.length} synthetic ${probeRows.length === 1 ? "probe" : "probes"} within bounds.`;
+    verdictStatus = "ok";
   } else {
-    verdict = `${rows.length} of ${rows.length} ${rows.length === 1 ? "pair" : "pairs"} within RTT, retransmit, and TLS bounds.`;
+    verdict = `${passiveRows.length} of ${passiveRows.length} ${passiveRows.length === 1 ? "pair" : "pairs"} within RTT, retransmit, and TLS bounds.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const anySourceFailed = anyBlocked || anyUnavailable;
   const coverageStatus: ProtocolStatus =
-    sourceMode === "netflow_only"
+    sourceMode === "netflow_only" || verdictStatus === "not_covered"
       ? "not_covered"
       : anySourceFailed
         ? "attention"
@@ -1264,7 +2141,11 @@ export function buildTcpTlsAnalysis(options: {
   const coverageLabel =
     sourceMode === "netflow_only"
       ? "NetFlow only"
-      : `${activeCount} ${activeCount === 1 ? "source" : "sources"}`;
+      : verdictStatus === "not_covered"
+        ? "Not covered"
+        : sourceMode === "synthetic_probe"
+          ? `${activeCount} probe ${activeCount === 1 ? "source" : "sources"}`
+          : `${activeCount} ${activeCount === 1 ? "source" : "sources"}`;
 
   const blockedDetail = outcomes.find((o) => o.state === "blocked")?.detail;
   const unavailableDetail = outcomes.find(
@@ -1312,8 +2193,11 @@ export interface InvestigateTcpTlsOptions {
 
 /**
  * Executes the on-demand TCP/TLS investigation across configured `tcp_tls`
- * profiles (`stream:tcp` primary, `stream:netflow` fallback), rechecking the
- * `adm_protocol_profiles` fingerprint to discard stale results.
+ * profiles:
+ * - Passive `stream:tcp` primary (and opt-in `happy_eyeballs`), with
+ *   `stream:netflow` fallback only when `stream:tcp` yields zero rows
+ * - Opt-in OTel Synthetic Probes (`tcp_check`, `tls_check`) via `metricsRunner.ts`
+ * Rechecks the `adm_protocol_profiles` fingerprint to discard stale results.
  */
 export async function investigateTcpTls(
   client: SearchClient,
@@ -1350,11 +2234,21 @@ export async function investigateTcpTls(
     };
   }
 
-  const tcpProfiles = scoped.filter(
-    (p) => resolveTcpTlsThresholds(p).sourcetype === "stream:tcp",
+  const tcpProfiles = scoped.filter((p) => {
+    const kind = resolveTcpTlsProfileKind(p);
+    return kind === "stream_tcp" || kind === "happy_eyeballs";
+  });
+  const happyEyeballsRequested = scoped.some(
+    (p) => resolveTcpTlsProfileKind(p) === "happy_eyeballs",
   );
   const netflowProfiles = scoped.filter(
-    (p) => resolveTcpTlsThresholds(p).sourcetype === "stream:netflow",
+    (p) => resolveTcpTlsProfileKind(p) === "stream_netflow",
+  );
+  const tcpCheckProfiles = scoped.filter(
+    (p) => resolveTcpTlsProfileKind(p) === "tcp_check",
+  );
+  const tlsCheckProfiles = scoped.filter(
+    (p) => resolveTcpTlsProfileKind(p) === "tls_check",
   );
 
   const runProfiles = async () => {
@@ -1362,7 +2256,10 @@ export async function investigateTcpTls(
     const collected: { event: NormalizedTcpTlsEvent; indexName: string }[] = [];
     let capped = false;
     let chosenThresholds = resolveTcpTlsThresholds(
-      tcpProfiles[0] ?? netflowProfiles[0],
+      tcpProfiles[0] ??
+        tcpCheckProfiles[0] ??
+        tlsCheckProfiles[0] ??
+        netflowProfiles[0],
     );
 
     for (const profile of tcpProfiles) {
@@ -1401,12 +2298,17 @@ export async function investigateTcpTls(
       request.filter?.device,
     );
     const primarySucceeded = outcomes.some(
-      (o) => o.state === "complete" || o.state === "partial",
+      (o) =>
+        tcpProfiles.some((tp) => tp.id === o.profile) &&
+        (o.state === "complete" || o.state === "partial"),
     );
     const allowNetflowFallback =
       !tcpProfiles.length || !hasEndpointFilter || !primarySucceeded;
+    const passiveTcpCount = collected.filter(
+      (c) => c.event.sourceType === "stream:tcp",
+    ).length;
     if (
-      collected.length === 0 &&
+      passiveTcpCount === 0 &&
       netflowProfiles.length > 0 &&
       !request.filter?.vni &&
       allowNetflowFallback
@@ -1443,6 +2345,61 @@ export async function investigateTcpTls(
       }
     }
 
+    // Opt-in OTel Synthetic Probes (never auto-run on tap profiles).
+    if (!request.filter?.vni) {
+      for (const profile of tcpCheckProfiles) {
+        signal.throwIfAborted();
+        if (!tcpProfiles.length) {
+          chosenThresholds = resolveTcpTlsThresholds(profile);
+        }
+        const summaryOpts = buildTcpTlsMetricsSummaryOptions({
+          profile,
+          sourceKind: "tcp_check",
+          earliest: request.earliest,
+          latest: request.latest,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedMetricsSummary(client, {
+          ...summaryOpts,
+          signal,
+          keySuffix: "tcp_check",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        for (const row of res.rows) {
+          const norm = normalizeTcpCheckRow(row);
+          if (norm) collected.push({ event: norm, indexName: profile.index });
+        }
+      }
+
+      for (const profile of tlsCheckProfiles) {
+        signal.throwIfAborted();
+        if (!tcpProfiles.length && !tcpCheckProfiles.length) {
+          chosenThresholds = resolveTcpTlsThresholds(profile);
+        }
+        const summaryOpts = buildTcpTlsMetricsSummaryOptions({
+          profile,
+          sourceKind: "tls_check",
+          earliest: request.earliest,
+          latest: request.latest,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedMetricsSummary(client, {
+          ...summaryOpts,
+          signal,
+          keySuffix: "tls_check",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        for (const row of res.rows) {
+          const norm = normalizeTlsCheckRow(row);
+          if (norm) collected.push({ event: norm, indexName: profile.index });
+        }
+      }
+    }
+
     // Check Stream Estimate mode ONLY when stream:tcp returned 0 rows and
     // an explicit investigation was requested.
     let streamReadiness: StreamReadinessEntry | undefined;
@@ -1455,7 +2412,10 @@ export async function investigateTcpTls(
           o.state === "complete",
       );
     if (tcpCompletedEmpty && !options.skipEstimateCheck) {
-      const entries = await checkStreamEstimateMode(client, ["tcp"], signal);
+      const entries = await checkStreamEstimateMode(client, ["tcp"], signal, {
+        earliest: request.earliest,
+        latest: request.latest,
+      });
       streamReadiness = entries[0];
       if (streamReadiness?.state === "estimate_only") {
         outcomes.push({
@@ -1474,6 +2434,7 @@ export async function investigateTcpTls(
       outcomes,
       capped,
       streamReadiness,
+      happyEyeballsRequested,
     });
   };
 

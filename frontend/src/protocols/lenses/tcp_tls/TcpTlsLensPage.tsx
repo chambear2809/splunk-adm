@@ -12,6 +12,7 @@ import {
   formatCount,
   formatDurationMs,
 } from "../../shared/format";
+import { selectActiveProfiles } from "../../shared/runner";
 import { checkStreamEstimateMode } from "../../shared/streamReadiness";
 import {
   CopyableIp,
@@ -25,7 +26,8 @@ import {
 import {
   buildTcpTlsRawEventsUrl,
   investigateTcpTls,
-  resolveTcpTlsThresholds,
+  matrixRowLabelForTcpTls,
+  resolveTcpTlsProfileKind,
   type TcpTlsInvestigationResult,
   type TcpTlsPairRow,
 } from "./adapter";
@@ -60,9 +62,11 @@ function formatRttPair(p50?: number, p95?: number): string {
 
 function safeRawEventsUrl(options: {
   index: string;
-  sourcetype: "stream:tcp" | "stream:netflow";
+  sourcetype?: "stream:tcp" | "stream:netflow";
+  sourceKind?: "stream_tcp" | "netflow_only" | "tcp_check" | "tls_check";
   client: string;
   server: string;
+  destPort?: number;
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -175,16 +179,30 @@ export function TcpTlsLensPage({
 
   const scopedProfiles = useMemo(
     () =>
-      configuration.profiles.filter(
-        (p) => p.lens === "tcp_tls" && p.scope === scope,
+      selectActiveProfiles(
+        configuration.profiles,
+        "tcp_tls",
+        scope,
+        earliest,
+        latest,
       ),
-    [configuration.profiles, scope],
+    [configuration.profiles, scope, earliest, latest],
   );
   const hasTcpProfile = useMemo(
     () =>
-      scopedProfiles.some(
-        (p) => resolveTcpTlsThresholds(p).sourcetype === "stream:tcp",
-      ),
+      scopedProfiles.some((p) => {
+        const kind = resolveTcpTlsProfileKind(p);
+        return kind === "stream_tcp" || kind === "happy_eyeballs";
+      }),
+    [scopedProfiles],
+  );
+  const isMetricsOnlyScope = useMemo(
+    () =>
+      scopedProfiles.length > 0 &&
+      scopedProfiles.every((p) => {
+        const kind = resolveTcpTlsProfileKind(p);
+        return kind === "tcp_check" || kind === "tls_check";
+      }),
     [scopedProfiles],
   );
 
@@ -198,7 +216,10 @@ export function TcpTlsLensPage({
 
   const selectedCell = useMemo(() => {
     if (selectedRow) {
-      return { row: selectedRow.client, col: selectedRow.server };
+      return {
+        row: matrixRowLabelForTcpTls(selectedRow),
+        col: selectedRow.server,
+      };
     }
     return missingCell
       ? { row: missingCell.row, col: missingCell.col }
@@ -224,6 +245,7 @@ export function TcpTlsLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -359,6 +381,7 @@ export function TcpTlsLensPage({
   };
 
   const isNetflowOnlyMode = result?.sourceMode === "netflow_only";
+  const isProbeOnlyMode = result?.sourceMode === "synthetic_probe";
 
   const columns: ProtocolTableColumn<TcpTlsPairRow>[] = isNetflowOnlyMode
     ? [
@@ -401,70 +424,160 @@ export function TcpTlsLensPage({
           render: (r) => formatBytes(r.totalBytes),
         },
       ]
-    : [
-        {
-          key: "client",
-          header: "Client",
-          render: (r) => <CopyableIp value={r.client} label="client" />,
-        },
-        {
-          key: "server",
-          header: "Server",
-          render: (r) => <CopyableIp value={r.server} label="server" />,
-        },
-        {
-          key: "serverRtt",
-          header: "Server RTT p95",
-          align: "right",
-          render: (r) =>
-            r.serverRttP95Ms !== undefined
-              ? formatDurationMs(r.serverRttP95Ms)
-              : "Not covered",
-        },
-        {
-          key: "clientRtt",
-          header: "Client RTT p95",
-          align: "right",
-          render: (r) =>
-            r.clientRttP95Ms !== undefined
-              ? formatDurationMs(r.clientRttP95Ms)
-              : "Not covered",
-        },
-        {
-          key: "retransResets",
-          header: "Retrans / Resets",
-          align: "right",
-          render: (r) =>
-            r.sourceKind === "netflow_only"
-              ? "Not covered"
-              : `${(r.retransmitPct ?? 0).toFixed(1)}% / ${r.resets}`,
-        },
-        {
-          key: "tls",
-          header: "TLS Posture",
-          render: (r) => (
-            <StatusChip
-              status={r.tlsStatus}
-              label={r.tlsPostureLabel}
-              title={
-                r.sslError ??
-                r.certIssuer ??
-                (r.hasTlsData ? undefined : "TLS metadata not present in feed")
-              }
-            />
-          ),
-        },
-        {
-          key: "status",
-          header: "Status",
-          render: (r) => (
-            <StatusChip
-              status={r.status}
-              title={r.reasons.length ? r.reasons.join("; ") : undefined}
-            />
-          ),
-        },
-      ];
+    : isProbeOnlyMode
+      ? [
+          {
+            key: "client",
+            header: "Probe Host",
+            render: (r) => <CopyableIp value={r.client} label="probe host" />,
+          },
+          {
+            key: "server",
+            header: "Target",
+            render: (r) => <CopyableIp value={r.server} label="target" />,
+          },
+          {
+            key: "destPorts",
+            header: "Port",
+            align: "right",
+            render: (r) =>
+              r.destPorts.length ? (
+                <span className="pl-mono">{r.destPorts.join(", ")}</span>
+              ) : (
+                "—"
+              ),
+          },
+          {
+            key: "probeLatency",
+            header: "Latency",
+            align: "right",
+            render: (r) =>
+              r.probeLatencyMs !== undefined
+                ? formatDurationMs(r.probeLatencyMs)
+                : "Not covered",
+          },
+          {
+            key: "tls",
+            header: "Cert Expiry",
+            render: (r) => (
+              <StatusChip
+                status={r.tlsStatus}
+                label={r.tlsPostureLabel}
+                title={
+                  r.sourceKind === "tls_check"
+                    ? "Proactive certificate check via OTel tls_check (Synthetic Probe)"
+                    : "TCP reachability probe does not inspect TLS certificates"
+                }
+              />
+            ),
+          },
+          {
+            key: "probeType",
+            header: "Type",
+            render: () => (
+              <span className="pl-neutral-tag">Synthetic Probe</span>
+            ),
+          },
+          {
+            key: "status",
+            header: "Status",
+            render: (r) => (
+              <StatusChip
+                status={r.status}
+                title={r.reasons.length ? r.reasons.join("; ") : undefined}
+              />
+            ),
+          },
+        ]
+      : [
+          {
+            key: "client",
+            header: "Client",
+            render: (r) =>
+              r.isSyntheticProbe ? (
+                <span>
+                  <CopyableIp value={r.client} label="probe host" />{" "}
+                  <span className="pl-neutral-tag">Synthetic Probe</span>
+                </span>
+              ) : (
+                <CopyableIp value={r.client} label="client" />
+              ),
+          },
+          {
+            key: "server",
+            header: "Server",
+            render: (r) => (
+              <CopyableIp
+                value={r.server}
+                label={r.isSyntheticProbe ? "target" : "server"}
+              />
+            ),
+          },
+          {
+            key: "serverRtt",
+            header: "Server RTT p95",
+            align: "right",
+            render: (r) =>
+              r.isSyntheticProbe
+                ? "Not covered"
+                : r.serverRttP95Ms !== undefined
+                  ? formatDurationMs(r.serverRttP95Ms)
+                  : "Not covered",
+          },
+          {
+            key: "clientRtt",
+            header: "Client RTT p95",
+            align: "right",
+            render: (r) =>
+              r.isSyntheticProbe
+                ? r.probeLatencyMs !== undefined
+                  ? `${formatDurationMs(r.probeLatencyMs)} (probe)`
+                  : "Not covered"
+                : r.clientRttP95Ms !== undefined
+                  ? formatDurationMs(r.clientRttP95Ms)
+                  : "Not covered",
+          },
+          {
+            key: "retransResets",
+            header: "Retrans / Resets",
+            align: "right",
+            render: (r) =>
+              r.sourceKind === "netflow_only" || r.isSyntheticProbe
+                ? "Not covered"
+                : `${(r.retransmitPct ?? 0).toFixed(1)}% / ${r.resets}`,
+          },
+          {
+            key: "tls",
+            header: "TLS Posture",
+            render: (r) => (
+              <StatusChip
+                status={r.tlsStatus}
+                label={r.tlsPostureLabel}
+                title={
+                  r.isSyntheticProbe
+                    ? r.sourceKind === "tls_check"
+                      ? "Proactive certificate check via OTel tls_check (Synthetic Probe)"
+                      : "TCP reachability probe does not inspect TLS certificates"
+                    : (r.sslError ??
+                      r.certIssuer ??
+                      (r.hasTlsData
+                        ? undefined
+                        : "TLS metadata not present in feed"))
+                }
+              />
+            ),
+          },
+          {
+            key: "status",
+            header: "Status",
+            render: (r) => (
+              <StatusChip
+                status={r.status}
+                title={r.reasons.length ? r.reasons.join("; ") : undefined}
+              />
+            ),
+          },
+        ];
 
   // Determine banner, verdict, and coverage without auto-searching on mount.
   let banner:
@@ -548,7 +661,9 @@ export function TcpTlsLensPage({
     : streamModeNotice?.verdict
       ? streamModeNotice.verdict
       : scopedProfiles.length > 0
-        ? "Click Investigate to inspect TCP RTT, retransmits, and TLS posture."
+        ? isMetricsOnlyScope
+          ? "Click Investigate to run OTel synthetic TCP/TLS probe checks."
+          : "Click Investigate to inspect TCP RTT, retransmits, and TLS posture."
         : "No active source profile covers this scope.";
   const verdictStatus: ProtocolStatus = result
     ? result.verdictStatus
@@ -567,16 +682,19 @@ export function TcpTlsLensPage({
           selectedRow.sourceKind === "netflow_only"
             ? "stream:netflow"
             : "stream:tcp",
+        sourceKind: selectedRow.sourceKind,
         client: selectedRow.client,
         server: selectedRow.server,
+        destPort: selectedRow.destPorts[0],
         earliest,
         latest,
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   return (
     <ProtocolLensLayout
@@ -585,6 +703,7 @@ export function TcpTlsLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -639,8 +758,15 @@ export function TcpTlsLensPage({
       drawerTitleNode={
         selectedRow ? (
           <span>
-            <CopyableIp value={selectedRow.client} label="client" /> →{" "}
-            <CopyableIp value={selectedRow.server} label="server" />
+            <CopyableIp
+              value={selectedRow.client}
+              label={selectedRow.isSyntheticProbe ? "probe host" : "client"}
+            />{" "}
+            →{" "}
+            <CopyableIp
+              value={selectedRow.server}
+              label={selectedRow.isSyntheticProbe ? "target" : "server"}
+            />
           </span>
         ) : missingCell ? (
           <span>
@@ -652,102 +778,171 @@ export function TcpTlsLensPage({
       drawerOpen={drawerOpen}
       drawerBody={
         selectedRow ? (
-          <dl className="pl-kv">
-            <dt>Status</dt>
-            <dd>
-              <StatusChip status={selectedRow.status} />
-            </dd>
-            <dt>Source</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "netflow_only"
-                ? "stream:netflow (fallback)"
-                : "stream:tcp"}
-            </dd>
-            <dt>Dest ports</dt>
-            <dd className="pl-mono">
-              {selectedRow.destPorts.length
-                ? selectedRow.destPorts.join(", ")
-                : "—"}
-            </dd>
-            <dt>Client RTT (p50 / p95)</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "netflow_only"
-                ? "Not covered"
-                : formatRttPair(
-                    selectedRow.clientRttP50Ms,
-                    selectedRow.clientRttP95Ms,
-                  )}
-            </dd>
-            <dt>Server RTT (p50 / p95)</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "netflow_only"
-                ? "Not covered"
-                : formatRttPair(
-                    selectedRow.serverRttP50Ms,
-                    selectedRow.serverRttP95Ms,
-                  )}
-            </dd>
-            <dt>Retransmits / Resets</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "netflow_only"
-                ? "Not covered"
-                : `${selectedRow.retransmits} (${(selectedRow.retransmitPct ?? 0).toFixed(1)}% ${selectedRow.retransmitBasis}) / ${selectedRow.resets} resets`}
-            </dd>
-            <dt>Bytes / Packets</dt>
-            <dd className="pl-mono">
-              {formatBytes(selectedRow.totalBytes)} /{" "}
-              {formatCount(selectedRow.totalPackets)} pkts
-            </dd>
-            {selectedRow.hasTlsData ? (
-              <>
-                <dt>TLS version</dt>
-                <dd className="pl-mono">{selectedRow.tlsVersion ?? "—"}</dd>
-                <dt>Cipher suite</dt>
-                <dd className="pl-mono">{selectedRow.cipher ?? "—"}</dd>
-                <dt>Cert subject</dt>
-                <dd className="pl-mono">{selectedRow.certSubject ?? "—"}</dd>
-                <dt>Cert issuer</dt>
-                <dd className="pl-mono">{selectedRow.certIssuer ?? "—"}</dd>
-                <dt>Days remaining</dt>
-                <dd className="pl-mono">
-                  {selectedRow.certDaysRemaining !== undefined
-                    ? `${selectedRow.certDaysRemaining}d`
-                    : (selectedRow.certNotAfter ?? "—")}
-                </dd>
-                {selectedRow.sni ? (
-                  <>
-                    <dt>SNI</dt>
-                    <dd className="pl-mono">{selectedRow.sni}</dd>
-                  </>
-                ) : null}
-                {selectedRow.sslError ? (
-                  <>
-                    <dt>SSL error</dt>
-                    <dd className="pl-mono">{selectedRow.sslError}</dd>
-                  </>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <dt>TLS posture</dt>
-                <dd>
-                  <StatusChip status="not_covered" />
-                </dd>
-              </>
-            )}
-            {selectedRow.reasons.length ? (
-              <>
-                <dt>Exceptions</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {selectedRow.reasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-          </dl>
+          selectedRow.isSyntheticProbe ? (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />{" "}
+                <span className="pl-neutral-tag">Synthetic Probe</span>
+              </dd>
+              <dt>Source</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "tls_check"
+                  ? "OTel tls_check (Synthetic Probe)"
+                  : "OTel tcp_check (Synthetic Probe)"}
+              </dd>
+              <dt>Dest ports</dt>
+              <dd className="pl-mono">
+                {selectedRow.destPorts.length
+                  ? selectedRow.destPorts.join(", ")
+                  : "—"}
+              </dd>
+              <dt>Probe status</dt>
+              <dd className="pl-mono">
+                {selectedRow.probeStatusLabel ?? "Not covered"}
+              </dd>
+              <dt>Probe latency</dt>
+              <dd className="pl-mono">
+                {selectedRow.probeLatencyMs !== undefined
+                  ? formatDurationMs(selectedRow.probeLatencyMs)
+                  : "Not covered"}
+              </dd>
+              <dt>Proactive cert expiry</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "tls_check" &&
+                selectedRow.certDaysRemaining !== undefined
+                  ? `${selectedRow.certDaysRemaining}d`
+                  : "Not covered"}
+              </dd>
+              <dt>Passive wire RTT</dt>
+              <dd className="pl-mono">Not covered</dd>
+              <dt>Retransmits / Resets</dt>
+              <dd className="pl-mono">Not covered</dd>
+              {selectedRow.reasons.length ? (
+                <>
+                  <dt>Exceptions</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          ) : (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />
+              </dd>
+              <dt>Source</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "netflow_only"
+                  ? "stream:netflow (fallback)"
+                  : "stream:tcp"}
+              </dd>
+              <dt>Dest ports</dt>
+              <dd className="pl-mono">
+                {selectedRow.destPorts.length
+                  ? selectedRow.destPorts.join(", ")
+                  : "—"}
+              </dd>
+              <dt>Client RTT (p50 / p95)</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "netflow_only"
+                  ? "Not covered"
+                  : formatRttPair(
+                      selectedRow.clientRttP50Ms,
+                      selectedRow.clientRttP95Ms,
+                    )}
+              </dd>
+              <dt>Server RTT (p50 / p95)</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "netflow_only"
+                  ? "Not covered"
+                  : formatRttPair(
+                      selectedRow.serverRttP50Ms,
+                      selectedRow.serverRttP95Ms,
+                    )}
+              </dd>
+              <dt>Retransmits / Resets</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "netflow_only"
+                  ? "Not covered"
+                  : `${selectedRow.retransmits} (${(selectedRow.retransmitPct ?? 0).toFixed(1)}% ${selectedRow.retransmitBasis}) / ${selectedRow.resets} resets`}
+              </dd>
+              <dt>Bytes / Packets</dt>
+              <dd className="pl-mono">
+                {formatBytes(selectedRow.totalBytes)} /{" "}
+                {formatCount(selectedRow.totalPackets)} pkts
+              </dd>
+              {selectedRow.sourceKind === "stream_tcp" ? (
+                <>
+                  <dt>Happy Eyeballs</dt>
+                  <dd>
+                    {selectedRow.happy_eyeballs ? (
+                      <StatusChip status="attention" label="IPv4 fallback" />
+                    ) : selectedRow.happyEyeballsStatus === "ok" ? (
+                      <StatusChip status="ok" label="IPv6 OK" />
+                    ) : (
+                      <StatusChip status="not_covered" />
+                    )}
+                  </dd>
+                </>
+              ) : null}
+              {selectedRow.hasTlsData ? (
+                <>
+                  <dt>TLS version</dt>
+                  <dd className="pl-mono">{selectedRow.tlsVersion ?? "—"}</dd>
+                  <dt>Cipher suite</dt>
+                  <dd className="pl-mono">{selectedRow.cipher ?? "—"}</dd>
+                  <dt>Cert subject</dt>
+                  <dd className="pl-mono">{selectedRow.certSubject ?? "—"}</dd>
+                  <dt>Cert issuer</dt>
+                  <dd className="pl-mono">{selectedRow.certIssuer ?? "—"}</dd>
+                  <dt>Days remaining</dt>
+                  <dd className="pl-mono">
+                    {selectedRow.certDaysRemaining !== undefined
+                      ? `${selectedRow.certDaysRemaining}d`
+                      : (selectedRow.certNotAfter ?? "—")}
+                  </dd>
+                  {selectedRow.sni ? (
+                    <>
+                      <dt>SNI</dt>
+                      <dd className="pl-mono">{selectedRow.sni}</dd>
+                    </>
+                  ) : null}
+                  {selectedRow.sslError ? (
+                    <>
+                      <dt>SSL error</dt>
+                      <dd className="pl-mono">{selectedRow.sslError}</dd>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <dt>TLS posture</dt>
+                  <dd>
+                    <StatusChip status="not_covered" />
+                  </dd>
+                </>
+              )}
+              {selectedRow.reasons.length ? (
+                <>
+                  <dt>Exceptions</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          )
         ) : missingCell ? (
           <dl className="pl-kv">
             <dt>Observation</dt>
@@ -758,7 +953,7 @@ export function TcpTlsLensPage({
             <dd>
               {missingCell.status === "unknown"
                 ? "Result hit the search row cap — this pair may have unseen traffic outside the capped rows."
-                : "No TCP or NetFlow events observed for this pair in the selected UTC window."}
+                : "No TCP, NetFlow, or probe events observed for this pair in the selected UTC window."}
             </dd>
           </dl>
         ) : undefined
@@ -794,20 +989,29 @@ export function TcpTlsLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
         selectedRow
           ? () => {
-              const next: ProtocolFilter = {
-                src: selectedRow.client,
-                dst: selectedRow.server,
-                ...(selectedRow.destPorts.length === 1 &&
+              const singlePort =
+                selectedRow.destPorts.length === 1 &&
                 selectedRow.destPorts[0] <= 32767
-                  ? { port: String(selectedRow.destPorts[0]) }
-                  : {}),
-                bidirectional: true,
-              };
+                  ? String(selectedRow.destPorts[0])
+                  : undefined;
+              const next: ProtocolFilter = selectedRow.isSyntheticProbe
+                ? {
+                    device: selectedRow.client,
+                    dst: selectedRow.server,
+                    ...(singlePort ? { port: singlePort } : {}),
+                  }
+                : {
+                    src: selectedRow.client,
+                    dst: selectedRow.server,
+                    ...(singlePort ? { port: singlePort } : {}),
+                    bidirectional: true,
+                  };
               setMissingCell(undefined);
               if (serializeFilter(next) !== filterKey) {
                 pendingAutoInvestigateRef.current = Boolean(client);
@@ -827,7 +1031,24 @@ export function TcpTlsLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextActive = selectActiveProfiles(
+          configuration.profiles,
+          "tcp_tls",
+          nextScope,
+          earliest,
+          latest,
+        );
+        const nextMetricsOnly =
+          nextActive.length > 0 &&
+          nextActive.every((p) => {
+            const kind = resolveTcpTlsProfileKind(p);
+            return kind === "tcp_check" || kind === "tls_check";
+          });
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

@@ -42,6 +42,16 @@ readback pass on the target tenant.
    product-specific unmatched/default route separately before redirecting
    those sources to this input.
 
+## High-volume network telemetry (SC4S and Edge Processor)
+
+Keep Edge Processor / Ingest Processor v1 profiles on their exact `stream:netflow` and `atlas:o11y_health` partitions. Do **not** send SC4S syslog, SC4SNMP traps, OTel `| mstats` metrics, or `yang_grpc` / `gnmi` streams through these v1 templates.
+
+For chatty operational syslog (routing flaps, link events, DNS query logs):
+
+1. Prefer **SC4S pre-filtering** (`splunk_metadata.csv` + vendor parser filters) so AAA/auth and config-change facilities never leave the collection tier.
+2. If Edge Processor is used for a *new* sourcetype, qualify a dedicated exact-sourcetype pipeline first; unmatched `where` filters drop rather than fall through.
+3. Protocol lenses already exclude AUTH/AAA/config-change categories in SPL and never select `_raw`. Pre-filtering reduces license volume; it does not authorize extra fields.
+
 ## Preview and runtime qualification
 
 Keep the profile disabled while previewing. Use the product pipeline preview

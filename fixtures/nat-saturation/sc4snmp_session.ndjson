@@ -1,0 +1,4 @@
+{"time": 1795705320, "host": "sc4snmp-asa-01", "sourcetype": "sc4snmp:event", "fields": {"metric_name:sc4snmp.CISCO-FIREWALL-MIB.cfwConnectionStatValue": 185400, "cfwConnectionStatType": "6"}}
+{"time": 1795705350, "host": "sc4snmp-asa-01", "sourcetype": "sc4snmp:event", "fields": {"metric_name:sc4snmp.CISCO-FIREWALL-MIB.cfwConnectionStatValue": 210000, "cfwConnectionStatType": "7"}}
+{"time": 1795705350, "host": "sc4snmp-asa-01", "sourcetype": "sc4snmp:event", "fields": {"metric_name:sc4snmp.HOST-RESOURCES-MIB.hrProcessorLoad": 93}}
+{"time": 1795705350, "host": "sc4snmp-asa-01", "sourcetype": "sc4snmp:event", "fields": {"metric_name:sc4snmp.HOST-RESOURCES-MIB.hrStorageUsed": 16777216}}

@@ -8,6 +8,8 @@ import type {
 import {
   QosIcmpLensPage,
   buildQosIcmpAnalysis,
+  normalizeIcmpCheckMetricRow,
+  normalizeOcQosMetricRow,
   normalizeQosIcmpRow,
   resolveQosIcmpThresholds,
   type QosIcmpInvestigationResult,
@@ -152,6 +154,17 @@ function sampleQosIcmpResult(): QosIcmpInvestigationResult {
   });
 }
 
+function countChromeWords(html: string): number {
+  const stripped = html
+    .replace(/<svg[\s\S]*?<\/svg>/g, " ")
+    .replace(/<([a-z0-9-]+)[^>]*data-pl-data="true"[^>]*>[\s\S]*?<\/\1>/g, " ")
+    .replace(/<span class="atlas-visually-hidden">[^<]*<\/span>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .trim();
+  return stripped.split(/\s+/).filter(Boolean).length;
+}
+
 const noop = () => undefined;
 
 describe("QosIcmpLensPage", () => {
@@ -230,19 +243,7 @@ describe("QosIcmpLensPage", () => {
     expect(html).toContain('data-testid="protocol-timeline"');
     expect(html).toContain("PMTUD candidate: Fragmentation Needed");
     expect(html).toContain("192.0.2.254");
-
-    const stripped = html
-      .replace(/<svg[\s\S]*?<\/svg>/g, " ")
-      .replace(
-        /<([a-z0-9-]+)[^>]*data-pl-data="true"[^>]*>[\s\S]*?<\/\1>/g,
-        " ",
-      )
-      .replace(/<span class="atlas-visually-hidden">[^<]*<\/span>/g, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&amp;/g, "&")
-      .trim();
-    const words = stripped.split(/\s+/).filter(Boolean);
-    expect(words.length).toBeLessThan(60);
+    expect(countChromeWords(html)).toBeLessThan(60);
   });
 
   it("renders Not covered status chips in table columns when ICMP and ND were not collected", () => {
@@ -621,5 +622,181 @@ describe("QosIcmpLensPage", () => {
     expect(drawerHtml).toContain("NetFlow sample capped");
     expect(drawerHtml).toContain("Unknown");
     expect(drawerHtml).not.toContain("None observed");
+  });
+
+  it("enables 24h/7d metricsPresets ONLY when ALL active profiles are icmp_check and/or oc_qos", () => {
+    const probeProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "qos-probe",
+      index: "netmetrics",
+      extra: { sourceKind: "icmp_check" },
+    };
+    const ocProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "qos-oc",
+      index: "netmetrics",
+      extra: { sourceKind: "oc_qos" },
+    };
+    const netflowProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "qos-nf",
+      index: "netflow",
+      extra: { sourceKind: "stream_netflow" },
+    };
+
+    const metricsOnlyHtml = renderToStaticMarkup(
+      <QosIcmpLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={{
+          profiles: [probeProfile, ocProfile],
+          fingerprint: "fp-metrics",
+        }}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(metricsOnlyHtml).toContain("1d");
+    expect(metricsOnlyHtml).toContain("7d");
+
+    const mixedHtml = renderToStaticMarkup(
+      <QosIcmpLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={{
+          profiles: [probeProfile, netflowProfile],
+          fingerprint: "fp-mixed",
+        }}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(mixedHtml).not.toContain(">1d<");
+    expect(mixedHtml).not.toContain(">7d<");
+  });
+
+  it("renders Synthetic Probe badge, sub-ms RTT in ms, and OpenConfig QoS queue drops within chrome/column budgets", () => {
+    const metricsResult = buildQosIcmpAnalysis({
+      events: [
+        {
+          event: normalizeIcmpCheckMetricRow({
+            host: "otel-probe-dc1-01",
+            dest_ip: "10.42.0.1",
+            probe_rtt_ms: 0.425,
+            probe_loss_pct: 0,
+            check_status: "1",
+          })!,
+          indexName: "netmetrics",
+        },
+        {
+          event: normalizeIcmpCheckMetricRow({
+            host: "otel-probe-dc1-01",
+            dest_ip: "10.42.0.254",
+            probe_rtt_ms: 0.812,
+            probe_loss_pct: 12.5,
+            check_status: "0",
+          })!,
+          indexName: "netmetrics",
+        },
+        {
+          event: normalizeOcQosMetricRow({
+            host: "leaf-101.dc1",
+            interface: "Ethernet1/1",
+            queue_name: "EF-queue",
+            qos_queue: "q6",
+            oc_qos_queue_drops: 18,
+          })!,
+          indexName: "netmetrics",
+        },
+      ],
+      thresholds: resolveQosIcmpThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_qos_icmp",
+          profile: "qos-probe",
+          state: "complete",
+        },
+        { source: "protocol_qos_icmp", profile: "qos-oc", state: "complete" },
+      ],
+      capped: false,
+      icmpCheckConfigured: true,
+      ocQosConfigured: true,
+    });
+
+    const probeConfig: ProtocolConfiguration = {
+      profiles: [
+        {
+          ...PROFILE,
+          id: "qos-probe",
+          index: "netmetrics",
+          extra: { sourceKind: "icmp_check" },
+        },
+        {
+          ...PROFILE,
+          id: "qos-oc",
+          index: "netmetrics",
+          extra: { sourceKind: "oc_qos" },
+        },
+      ],
+      fingerprint: "fp-m",
+    };
+
+    const html = renderToStaticMarkup(
+      <QosIcmpLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={probeConfig}
+        initialResult={metricsResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+
+    expect(html).toContain("Synthetic Probe");
+    expect(html).toContain("0.812 ms");
+    expect(html).toContain("18 pkts");
+    expect(html.match(/<th\b/g)?.length).toBeLessThanOrEqual(8);
+    expect(
+      html.match(/data-testid="protocol-kpi-tile"/g)?.length,
+    ).toBeLessThanOrEqual(4);
+    expect(countChromeWords(html)).toBeLessThan(60);
+
+    const probeDrawerHtml = renderToStaticMarkup(
+      <QosIcmpLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem="synth__otel-probe-dc1-01__10.42.0.254"
+        configuration={probeConfig}
+        initialResult={metricsResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(probeDrawerHtml).toContain("Synthetic Probe");
+    expect(probeDrawerHtml).toContain("0.812 ms");
+    expect(probeDrawerHtml).toContain("12.5%");
+    expect(probeDrawerHtml).toContain("Passive ICMP");
   });
 });

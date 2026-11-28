@@ -35,6 +35,15 @@ import {
 export type EcosystemSource =
   FirewallSource | LoadBalancerSource | CloudFlowSource;
 
+/** Investigation panels that share the ecosystem optional bundle. */
+export type EcosystemInvestigationSource =
+  | EcosystemSource
+  | "juniper_traffic"
+  | "checkpoint_traffic"
+  | "nsx_dfw_traffic"
+  | "cloud_transit"
+  | "nat_saturation";
+
 /** Ecosystem sources whose receipt and field quality can be checked on demand. */
 export const ECOSYSTEM_RECEIPT_SOURCES: readonly EcosystemSource[] = [
   "pan_traffic",

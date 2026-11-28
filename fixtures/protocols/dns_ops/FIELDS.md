@@ -1,6 +1,6 @@
 # `dns_ops` Synthetic Fixture Field Grounding
 
-All fields in `fixtures/protocols/dns_ops/` are grounded in the extracted Splunk Stream 8.1.6 DNS stream definition at `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/dns` and the `cilium:hubble:flow` DNS L7 schema documented in `fixtures/raw-aci/FIELDS.md` and `tests/splunk/test_dns_evidence.py`.
+All fields in `fixtures/protocols/dns_ops/` are grounded in the extracted Splunk Stream 8.1.6 DNS stream definition at `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/dns`, the `cilium:hubble:flow` DNS L7 schema documented in `fixtures/raw-aci/FIELDS.md` and `tests/splunk/test_dns_evidence.py`, and the pinned vendor/collector documentation below for unextracted opt-in sources.
 
 ## `stream:dns` (`stream_dns.ndjson`)
 
@@ -46,3 +46,38 @@ Grounded in `fixtures/raw-aci/FIELDS.md` (`cilium:hubble:flow` `ExportEvent` / `
 | `flow.l7.dns.ttl` | integer (seconds) | Reported RRset TTL |
 
 Hubble DNS L7 export does **not** carry resolver latency (`response_time` / `time_taken`). `dns_ops` always surfaces latency as `Not covered` in Hubble-only mode and never marks a Hubble-only row green `OK`.
+
+## Infoblox DNS (`infoblox_dns_unverified.ndjson`) — UNQUALIFIED
+
+- **Qualification status:** **UNQUALIFIED** (not yet verified in a deployed feed).
+- Per `research/package-manifest.json`, Splunkbase `7473` (`Infoblox App for Splunk`, target `2.0.0`) is `pending_authenticated_download` and has **not** been extracted under `research/extracted/`.
+- **Pinned vendor documentation:**
+  - Splunkbase App 7473: https://splunkbase.splunk.com/app/7473
+  - SC4S Infoblox NIOS (`infoblox:dns`): https://splunk.github.io/splunk-connect-for-syslog/main/sources/vendor/Infoblox/nios/
+- **Fail-closed behavior:** Opt-in only (`extra.sourceKind: "infoblox_dns"`; excluded from `auto`). `buildInfobloxDnsSearch` projects only pre-allowlisted fields (`_time`, `host`, `sourcetype`, `src_ip`, `dest_ip`, `resolver`, `query`, `dns_query`, `query_type`, `qtype`, `reply_code`, `reply_code_id`, `rcode`, `message_type`, `response_time`, `time_taken`, `zone`, `view`, `answer`, `answers`, `ttl`) after `| head <maxRows + 1>`. No Infoblox-specific RPZ or DNSSEC field names are invented. Missing latency stays `Not covered` (never `0`).
+
+## AWS Route 53 Resolver (`route53_resolver.ndjson`)
+
+- **Qualification status:** Unextracted TA; schema grounded from pinned AWS documentation (**not yet verified in a deployed feed**).
+- **Pinned vendor documentation:**
+  - AWS Route 53 Resolver query logs format: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs-format.html
+- **Field mapping (`buildRoute53DnsSearch`):** Opt-in only (`extra.sourceKind: "route53"`). Maps AWS Resolver JSON fields onto allowlisted `LENS_FIELD_ALLOWLISTS.dns_ops` names after `| head <maxRows + 1>`:
+  - `srcaddr` → `src_ip`
+  - `srcids.resolver_endpoint` (or `dest_ip`/`host`) → `resolver`
+  - `query_name` → `dns_query`
+  - `query_type` → `query_type`
+  - `rcode` → `rcode`
+  - `answers[].Rdata` → `answers`
+- Query payload blobs (`src_content`, `dest_content`, `txt_vals`, `_raw`) are never projected. AWS Route 53 Resolver query logs do not carry latency, so latency stays `Not covered`.
+
+## OTel Collector `dns_check` (`otel_dns_check_metrics.ndjson`) — Synthetic Probe
+
+- **Qualification status:** OTel Collector `dnscheck` receiver (`checkreceiver`) is **not** extracted under `research/extracted/`; metric names and dimensions are grounded from pinned upstream docs and remain **unverified in a deployed live feed**.
+- **Pinned upstream documentation:**
+  - OpenTelemetry Collector Contrib `dnscheckreceiver`: https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/dnscheckreceiver
+  - Splunk Distribution of OpenTelemetry Collector: https://github.com/signalfx/splunk-otel-collector
+- **Bounded `| mstats` contract (`buildDnsCheckSummaryOptions`):** Opt-in only (`extra.sourceKind: "dns_check"`). Summary queries omit `span=`, use explicit non-wildcard metric names, and project only allowlisted aliases and dimensions (`host`, `resolver`):
+  - `avg(dns.check.duration) AS response_time` (ms)
+  - `max(dns.check.duration) AS p95` (ms)
+  - `latest(dns.check.result) AS probe_status` (`1` = pass, `0` = fail)
+- **Strict Synthetic Probe isolation:** `dns_check` rows always carry an explicit **Synthetic Probe** badge/sourceKind across Overview, Matrix, Detail drawer, and KPIs, and are **never** added into passive `stream:dns`, `infoblox:dns`, or `aws:route53:resolver` query counts, `NXDOMAIN%`, or `SERVFAIL%` denominators.

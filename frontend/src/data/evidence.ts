@@ -29,7 +29,13 @@ export type SupplementalSource =
   | "f5_ltm_http"
   | "aws_elb_access"
   | "azure_vnet_flow"
-  | "gcp_vpc_flow";
+  | "gcp_vpc_flow"
+  | "fmc_policy"
+  | "juniper_traffic"
+  | "checkpoint_traffic"
+  | "nsx_dfw_traffic"
+  | "cloud_transit"
+  | "nat_saturation";
 export type ProtocolSource =
   | "protocol_tcp_tls"
   | "protocol_dns_ops"
@@ -44,6 +50,13 @@ export type ProtocolSource =
   | "protocol_state_events"
   | "protocol_mgmt_plane"
   | "protocol_lb_health"
+  | "protocol_wan_tunnels"
+  | "protocol_fabric_congestion"
+  | "protocol_optics_hardware"
+  | "protocol_network_access"
+  | "protocol_remote_sase"
+  | "protocol_wireless_rf"
+  | "protocol_evpn_overlay"
   | "protocol_stream_readiness"
   | "protocol_traffic_mix";
 export type OptionalSource =
@@ -174,8 +187,17 @@ export function validText(value: unknown, max = 255): value is string {
     )
   );
 }
+/** RFC 5952 IPv6 forms that start with `::` (`::1`, `::ffff:10.1.2.3`); excludes bare `::`. */
+export const LEADING_COLON_IPV6 =
+  /^::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6}|ffff:\d{1,3}(?:\.\d{1,3}){3})$/i;
 export function literal(value: string, max = 255): string {
-  if (!validText(value, max) || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(value))
+  if (
+    !validText(value, max) ||
+    !(
+      /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(value) ||
+      LEADING_COLON_IPV6.test(value)
+    )
+  )
     throw new Error("Invalid literal evidence selector.");
   return value;
 }

@@ -25,6 +25,13 @@ export const PROTOCOL_LENS_IDS = [
   "state_events",
   "mgmt_plane",
   "lb_health",
+  "wan_tunnels",
+  "fabric_congestion",
+  "optics_hardware",
+  "network_access",
+  "remote_sase",
+  "wireless_rf",
+  "evpn_overlay",
 ] as const;
 
 export type ProtocolLensId = (typeof PROTOCOL_LENS_IDS)[number];
@@ -94,6 +101,12 @@ export interface BaseProtocolProfile {
   observer: string;
   validFrom: number;
   validUntil: number;
+  /**
+   * Days of `_time` history DME snapshot searches scan for objects whose
+   * `modTs` predates the window (1-365, default 180). Lower trims bucket
+   * scans; objects last modified before the lookback are not returned.
+   */
+  dmeLookbackDays?: number;
   /** Optional lens-specific vetted fields validated by the registered per-lens validator. */
   extra?: Record<string, unknown>;
   /**

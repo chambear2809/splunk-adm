@@ -1,6 +1,16 @@
 import { literal } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import {
+  MULTI_VENDOR_SC4S_SOURCETYPES,
+  buildAristaEosSyslogSearch,
+  buildCiscoAsaFtdSyslogSearch,
+  buildF5SyslogSearch,
+  buildFortigateEventSearch,
+  buildJuniperJunosSyslogSearch,
+  buildPanSystemSearch,
+  normalizeMultiVendorSyslogRow,
+} from "../../shared/adapters/multiVendorSyslog";
+import {
   ALLOWED_SYSLOG_SOURCETYPES,
   CONFIG_CHANGE_MNEMONICS,
   EXCLUDED_AUTH_CATEGORIES,
@@ -25,7 +35,7 @@ import {
   type ProtocolTimelineEvent,
 } from "../../shared/contract";
 import { buildAllowedFieldsClause } from "../../shared/fields";
-import { formatCount } from "../../shared/format";
+import { formatCount, formatUtcTimestamp } from "../../shared/format";
 import {
   buildDmeDispatchBounds,
   buildDmeSnapshotWindowPredicate,
@@ -35,9 +45,12 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
+  ALLOWED_STATE_EVENTS_SOURCE_KINDS,
   DEFAULT_STATE_EVENTS_THRESHOLDS,
+  K8S_EVENTS_SCHEMA_QUALIFIED,
   validateStateEventsExtra,
   type ResolvedStateEventsThresholds,
   type StateEventsExtraConfig,
@@ -45,15 +58,57 @@ import {
 } from "./validate";
 
 export {
+  ALLOWED_STATE_EVENTS_SOURCE_KINDS,
   ALLOWED_SYSLOG_SOURCETYPES,
   CONFIG_CHANGE_MNEMONICS,
   DEFAULT_STATE_EVENTS_THRESHOLDS,
   EXCLUDED_AUTH_CATEGORIES,
+  MULTI_VENDOR_SC4S_SOURCETYPES,
   validateStateEventsExtra,
   type ResolvedStateEventsThresholds,
   type StateEventsExtraConfig,
   type StateEventsSourceKind,
 };
+
+export type MultiVendorStateSourceKind =
+  | "arista_eos"
+  | "juniper_junos"
+  | "pan_system"
+  | "fortigate_event"
+  | "f5_syslog"
+  | "cisco_asa_ftd";
+
+export const MULTI_VENDOR_SOURCE_KINDS: readonly MultiVendorStateSourceKind[] =
+  [
+    "arista_eos",
+    "juniper_junos",
+    "pan_system",
+    "fortigate_event",
+    "f5_syslog",
+    "cisco_asa_ftd",
+  ];
+
+export type TimelineStateEventSourceKind =
+  | "syslog"
+  | "aci_fault"
+  | "sc4s_arista_eos"
+  | "sc4s_juniper_junos"
+  | "sc4s_pan_system"
+  | "sc4s_fortigate_event"
+  | "sc4s_f5_syslog"
+  | "sc4s_cisco_asa_ftd";
+
+export const SOURCE_KIND_LABELS: Record<TimelineStateEventSourceKind, string> =
+  {
+    syslog: "SC4S / NX-OS / ACI Syslog",
+    aci_fault: "ACI faultInst / eventRecord",
+    sc4s_arista_eos: "SC4S Arista EOS",
+    sc4s_juniper_junos: "SC4S Juniper Junos",
+    sc4s_pan_system: "SC4S PAN-OS System",
+    sc4s_fortigate_event: "SC4S FortiGate Event",
+    sc4s_f5_syslog: "SC4S F5 BIG-IP",
+    sc4s_cisco_asa_ftd: "SC4S Cisco ASA/FTD",
+  };
 
 export type StateEventDomainKey =
   "link" | "routing" | "l2" | "hsrp_vrrp" | "pim" | "aci_faults" | "other";
@@ -125,16 +180,19 @@ export const ACI_FAULT_EVENT_FIELDS = [
   "lastTransition",
 ] as const;
 
+const ALLOWED_SOURCE_KIND_SET = new Set<string>(
+  ALLOWED_STATE_EVENTS_SOURCE_KINDS,
+);
+
 export function resolveStateEventsThresholds(
   profile?: BaseProtocolProfile,
 ): ResolvedStateEventsThresholds {
   const extra = profile?.extra as StateEventsExtraConfig | undefined;
   return {
     sourceKind:
-      extra?.sourceKind === "auto" ||
-      extra?.sourceKind === "syslog" ||
-      extra?.sourceKind === "aci_faults"
-        ? extra.sourceKind
+      typeof extra?.sourceKind === "string" &&
+      ALLOWED_SOURCE_KIND_SET.has(extra.sourceKind)
+        ? (extra.sourceKind as StateEventsSourceKind)
         : DEFAULT_STATE_EVENTS_THRESHOLDS.sourceKind,
     burstWarnCount:
       typeof extra?.burstWarnCount === "number" &&
@@ -150,6 +208,10 @@ export function resolveStateEventsThresholds(
       typeof extra?.includeAci === "boolean"
         ? extra.includeAci
         : DEFAULT_STATE_EVENTS_THRESHOLDS.includeAci,
+    includeChangeMarkers:
+      typeof extra?.includeChangeMarkers === "boolean"
+        ? extra.includeChangeMarkers
+        : DEFAULT_STATE_EVENTS_THRESHOLDS.includeChangeMarkers,
   };
 }
 
@@ -276,6 +338,37 @@ export function buildStateSyslogSearch(options: {
 }
 
 /**
+ * Dispatches the matching Wave 0 `multiVendorSyslog.ts` builder for one of the
+ * six non-Cisco/ASA SC4S vendor operational syslog families.
+ */
+export function buildMultiVendorStateSearch(options: {
+  kind: MultiVendorStateSourceKind;
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const common = {
+    index: options.index,
+    device: options.filter?.device,
+    maxRows: options.maxRows,
+  };
+  switch (options.kind) {
+    case "arista_eos":
+      return buildAristaEosSyslogSearch(common);
+    case "juniper_junos":
+      return buildJuniperJunosSyslogSearch(common);
+    case "pan_system":
+      return buildPanSystemSearch(common);
+    case "fortigate_event":
+      return buildFortigateEventSearch(common);
+    case "f5_syslog":
+      return buildF5SyslogSearch(common);
+    case "cisco_asa_ftd":
+      return buildCiscoAsaFtdSyslogSearch(common);
+  }
+}
+
+/**
  * Builds a bounded, allowlisted SPL query for ACI `faultInst` and `eventRecord`
  * events (`cisco:dc:aci:fault`, `cisco:dc:aci:event`, or `cisco:dc:aci:class`).
  * Emits `| head <maxRows + 1>` BEFORE `| table ...` and omits post-head `| where`.
@@ -359,6 +452,173 @@ export function buildAciFaultEventSearch(options: {
   return `search ${predicates.join(" ")} | head ${preDedupLimit} | eventstats count AS _pre_dedup_count | eval _dk=if(sourcetype=="cisco:dc:nexus9k:dme", coalesce(device, host, "none") . "|" . coalesce(dn, 'Row_info.dn', "none") . "|" . coalesce(code, 'Row_info.code', "none") . "|" . coalesce(lifecycle, 'Row_info.lc', "none"), _cd . "|" . coalesce(splunk_server, "") . "|" . coalesce(index, "")) | dedup _dk | head ${headLimit} ${evalClause}${tableClause}`;
 }
 
+export type ChangeMarkerSource =
+  "pan_config" | "snow" | "aci_audit" | "catalyst_audit" | "sdwan_audit";
+
+export type ChangeOverlayCoverage =
+  "covered" | "none_observed" | "not_covered" | "disabled";
+
+export interface NormalizedChangeMarker {
+  id: string;
+  changeSource: ChangeMarkerSource;
+  changeId: string;
+  timestamp: number;
+  windowStart?: number;
+  windowEnd?: number;
+  changeWindow?: string;
+  device?: string;
+  rawHost?: string;
+  stateLabel?: string;
+  label: string;
+  detail: string;
+  kind: "info" | "neutral";
+}
+
+const CHANGE_NUMBER_RE = /^[A-Za-z]{2,10}[0-9]{1,16}$/;
+const SAFE_CHANGE_ID_RE = /^[A-Za-z0-9._:/@-]{1,128}$/;
+const SAFE_STATE_LABEL_RE = /^[A-Za-z0-9 _/-]{1,40}$/;
+const SERVICENOW_UTC_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
+
+function parseServiceNowUtc(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const m = SERVICENOW_UTC_RE.exec(value.trim());
+  if (!m) return undefined;
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number);
+  const ms = Date.UTC(y, mo - 1, d, h, mi, s);
+  const back = new Date(ms);
+  if (
+    back.getUTCFullYear() !== y ||
+    back.getUTCMonth() !== mo - 1 ||
+    back.getUTCDate() !== d ||
+    back.getUTCHours() !== h ||
+    back.getUTCMinutes() !== mi ||
+    back.getUTCSeconds() !== s
+  ) {
+    return undefined;
+  }
+  return Math.floor(ms / 1000);
+}
+
+/**
+ * Builds a bounded, allowlisted SPL query for Palo Alto PAN-OS `pan:config`
+ * commit events (Splunkbase 7523). Never selects CLI args (`cmd`/`command`),
+ * diffs, `xpath`, admin usernames, or `_raw`; skips events lacking an opaque ID.
+ */
+export function buildPanConfigChangeSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const hostClause = options.filter?.device
+    ? ` host="${literal(options.filter.device, 128)}"`
+    : "";
+  const tableClause = buildAllowedFieldsClause("state_events", [
+    "_time",
+    "host",
+    "sourcetype",
+    "change_source",
+    "change_id",
+    "subtype",
+  ]);
+  return (
+    `search index=${index} sourcetype="pan:config"${hostClause} ` +
+    `| eval change_source="pan_config", change_id=coalesce(change_id, seqno) ` +
+    `| where isnotnull(change_id) AND change_id!="" ` +
+    `| head ${headLimit} ` +
+    tableClause
+  );
+}
+
+/**
+ * Builds a bounded, allowlisted SPL query for ServiceNow `snow:change_request`
+ * windows (Splunkbase 1928) overlapping `[earliest, latest]`. Projects only
+ * ticket `number` (`change_id`), `state`/`dv_state` (`lifecycle`), and window
+ * bounds (`change_window`), never `short_description` or user identities.
+ */
+export function buildSnowChangeWindowSearch(options: {
+  index: string;
+  earliest: number;
+  latest: number;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const e = Math.trunc(options.earliest);
+  const l = Math.trunc(options.latest);
+  if (!Number.isFinite(e) || !Number.isFinite(l) || l <= e) {
+    throw new Error("Invalid UTC window for ServiceNow change window search.");
+  }
+  const tableClause = buildAllowedFieldsClause("state_events", [
+    "_time",
+    "host",
+    "sourcetype",
+    "change_source",
+    "change_id",
+    "change_window",
+    "lifecycle",
+  ]);
+  return (
+    `search index=${index} sourcetype="snow:change_request" ` +
+    `| eval _chg_start=coalesce(strptime(nullif(work_start,""), "%Y-%m-%d %H:%M:%S"), strptime(nullif(start_date,""), "%Y-%m-%d %H:%M:%S")), ` +
+    `_chg_end=coalesce(strptime(nullif(work_end,""), "%Y-%m-%d %H:%M:%S"), strptime(nullif(end_date,""), "%Y-%m-%d %H:%M:%S")) ` +
+    `| where isnotnull(number) AND match(number, "^[A-Za-z]{2,10}[0-9]{1,16}$") ` +
+    `AND isnotnull(_chg_start) AND isnotnull(_chg_end) AND _chg_end > _chg_start ` +
+    `AND _chg_start <= ${l} AND _chg_end >= ${e} ` +
+    `| sort 0 - sys_updated_on ` +
+    `| dedup number keepempty=false ` +
+    `| eval change_source="snow", change_id=number, change_window=tostring(_chg_start) . ".." . tostring(_chg_end), lifecycle=coalesce(dv_state, state), _time=coalesce(_chg_start, _time) ` +
+    `| head ${headLimit} ` +
+    tableClause
+  );
+}
+
+/**
+ * Builds a bounded, allowlisted SPL query for redacted change-correlation
+ * audit markers (`cisco:dnac:audit:logs`, `cisco:sdwan:audit:logs`, and ACI
+ * `aaaModLR`). Never projects actors, changeSet payloads, CLI text, or `_raw`.
+ */
+export function buildChangeCorrelationOverlaySearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  includeAci?: boolean;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const includeAci = options.includeAci ?? true;
+  const aciClause = includeAci
+    ? ` OR (sourcetype="cisco:dc:aci:class" component="aaaModLR")`
+    : "";
+  const stClause = `(sourcetype="cisco:dnac:audit:logs" OR sourcetype="cisco:sdwan:audit:logs"${aciClause})`;
+  const hostClause = options.filter?.device
+    ? ` (host="${literal(options.filter.device, 128)}" OR apic_host="${literal(options.filter.device, 128)}")`
+    : "";
+  const tableClause = buildAllowedFieldsClause("state_events", [
+    "_time",
+    "host",
+    "sourcetype",
+    "apic_host",
+    "component",
+    "change_source",
+    "change_id",
+    "code",
+    "affected",
+    "domain",
+    "type",
+  ]);
+  return (
+    `search index=${index} ${stClause}${hostClause} ` +
+    `| eval change_source=case(sourcetype=="cisco:dnac:audit:logs", "catalyst_audit", sourcetype=="cisco:sdwan:audit:logs", "sdwan_audit", true(), "aci_audit"), ` +
+    `change_id=coalesce(change_id, instanceId, logid, txId, id), ` +
+    `host=coalesce(apic_host, host) ` +
+    `| where isnotnull(change_id) AND change_id!="" ` +
+    `| head ${headLimit} ` +
+    tableClause
+  );
+}
+
 /**
  * Builds a `literal()`-quoted Splunk Search URL for raw events of a selected device.
  */
@@ -388,8 +648,10 @@ export function buildStateEventsRawEventsUrl(options: {
       : `(${hostPredicates.join(" OR ")})`;
 
   const syslogSts = options.includeAci
-    ? ALLOWED_SYSLOG_SOURCETYPES
-    : (["cisco:ios", "cisco:dc:nexus9k:syslog"] as const);
+    ? MULTI_VENDOR_SC4S_SOURCETYPES
+    : MULTI_VENDOR_SC4S_SOURCETYPES.filter(
+        (st) => st !== "cisco:aci" && st !== "cisco:dc:aci:syslog",
+      );
   const syslogClause = syslogSts.map((st) => `sourcetype="${st}"`).join(" OR ");
   const aciClause = `(sourcetype="cisco:dc:aci:fault" OR sourcetype="cisco:dc:aci:event" OR (sourcetype="cisco:dc:aci:class" (component="faultInst" OR component="eventRecord")))`;
 
@@ -411,7 +673,7 @@ export function buildStateEventsRawEventsUrl(options: {
 
 export interface NormalizedTimelineStateEvent {
   id: string;
-  sourceKind: "syslog" | "aci_fault";
+  sourceKind: TimelineStateEventSourceKind;
   timestamp: number;
   device: string;
   rawHost: string;
@@ -439,7 +701,7 @@ export interface StateEventTransitionEntry {
   codeOrMnemonic: string;
   interfaceOrDn?: string;
   summary: string;
-  sourceKind: "syslog" | "aci_fault";
+  sourceKind: TimelineStateEventSourceKind;
 }
 
 export interface StateEventDeviceRow {
@@ -457,6 +719,7 @@ export interface StateEventDeviceRow {
   latestTime: number;
   hasHsrpVrrp: boolean;
   sourceCoverage: "syslog_only" | "aci_faults_only" | "syslog_and_aci_faults";
+  sourceKinds?: TimelineStateEventSourceKind[];
   transitions: StateEventTransitionEntry[];
   status: ProtocolStatus;
   reasons: string[];
@@ -475,6 +738,9 @@ export interface StateEventsInvestigationResult {
   matrixCells: ProtocolMatrixCell[];
   timelineEvents: ProtocolTimelineEvent[];
   timelineRowByEventId: Record<string, string>;
+  changeMarkers?: NormalizedChangeMarker[];
+  includeChangeMarkers?: boolean;
+  changeOverlayCoverage?: ChangeOverlayCoverage;
   distribution: ProtocolDistributionMetric[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
@@ -607,6 +873,91 @@ export function normalizeStateSyslogRow(
   };
 }
 
+const MULTI_VENDOR_ONLY_SOURCETYPES = new Set<string>(
+  MULTI_VENDOR_SC4S_SOURCETYPES.filter(
+    (st) =>
+      !(ALLOWED_SYSLOG_SOURCETYPES as readonly string[]).includes(
+        st.toLowerCase(),
+      ),
+  ).map((st) => st.toLowerCase()),
+);
+
+function prepareMultiVendorRow(row: ProtocolRow): ProtocolRow {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  if (sourcetype === "fortigate_event" || sourcetype === "fgt_event") {
+    const code = asString(row.code) || asString(row.logid);
+    const syslogMsg = asString(row.syslog_msg) || asString(row.logdesc);
+    return {
+      ...row,
+      ...(code ? { code } : {}),
+      ...(syslogMsg ? { syslog_msg: syslogMsg } : {}),
+    };
+  }
+  if (
+    sourcetype === "juniper:junos:structured" &&
+    !asString(row.category) &&
+    asString(row.daemon)
+  ) {
+    return { ...row, category: row.daemon };
+  }
+  return row;
+}
+
+/**
+ * Normalizes a multi-vendor SC4S operational syslog row via `normalizeMultiVendorSyslogRow`
+ * (`multiVendorSyslog.ts`), preserving all per-vendor AAA/CLI-audit/config-change/VPN-user
+ * exclusions and tagging each row with its vendor `sourceKind`.
+ */
+export function normalizeStateMultiVendorRow(
+  row: ProtocolRow,
+  indexInBatch: number,
+): NormalizedTimelineStateEvent | undefined {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  if ((ALLOWED_SYSLOG_SOURCETYPES as readonly string[]).includes(sourcetype)) {
+    return normalizeStateSyslogRow(row, indexInBatch);
+  }
+  const base = normalizeMultiVendorSyslogRow(
+    prepareMultiVendorRow(row),
+    indexInBatch,
+  );
+  if (!base) return undefined;
+  if (CONFIG_CHANGE_SET.has(base.mnemonic.toUpperCase())) return undefined;
+  if (EXCLUDED_AUTH_SET.has(base.category.toUpperCase())) return undefined;
+  if (
+    base.sourceKind !== "sc4s_arista_eos" &&
+    base.sourceKind !== "sc4s_juniper_junos" &&
+    base.sourceKind !== "sc4s_pan_system" &&
+    base.sourceKind !== "sc4s_fortigate_event" &&
+    base.sourceKind !== "sc4s_f5_syslog" &&
+    base.sourceKind !== "sc4s_cisco_asa_ftd"
+  ) {
+    return undefined;
+  }
+
+  const domain = mapSyslogDomain(base.domain);
+  const dn = asString(row.dn);
+  const interfaceOrDn = base.interface || (dn ? dn : undefined);
+  const codeOrMnemonic = `${base.category}-${base.severity}-${base.mnemonic}`;
+
+  return {
+    id: `mv:${base.sourceKind}:${base.id}`,
+    sourceKind: base.sourceKind,
+    timestamp: base.timestamp,
+    device: shortenDeviceLabel(base.host),
+    rawHost: base.host,
+    domain,
+    domainLabel: DOMAIN_LABELS[domain],
+    subDomain: base.domain,
+    severity: base.severity,
+    severityLabel: formatSeverityLabel(base.severity),
+    codeOrMnemonic,
+    category: base.category,
+    ...(interfaceOrDn ? { interfaceOrDn } : {}),
+    summary: base.summary,
+    isHsrpVrrp: base.domain === "hsrp_vrrp",
+  };
+}
+
 /**
  * Normalizes an allowlist-projected ACI `faultInst` or `eventRecord` row
  * (`cisco:dc:aci:fault`, `cisco:dc:aci:event`, or `cisco:dc:aci:class`).
@@ -700,6 +1051,251 @@ export function normalizeAciFaultEventRow(
     ...(lifecycle ? { lifecycle } : {}),
     ...(cause ? { cause } : {}),
   };
+}
+
+function parseSafeChangeId(raw: unknown): string | undefined {
+  const s = asString(raw);
+  if (!s || !SAFE_CHANGE_ID_RE.test(s)) return undefined;
+  return s;
+}
+
+function parseSafeStateLabel(raw: unknown): string | undefined {
+  const s = asString(raw);
+  if (!s || !SAFE_STATE_LABEL_RE.test(s)) return undefined;
+  return s;
+}
+
+/**
+ * Normalizes a redacted config-commit or ServiceNow change-window overlay row
+ * into a safe timeline marker (`kind: "info" | "neutral"`). Never reads or
+ * exposes CLI commands, diffs, xpath values, descriptions, or usernames; skips
+ * any event lacking a timestamp, host/ticket, and opaque change identifier.
+ */
+export function normalizeChangeMarkerRow(
+  row: ProtocolRow,
+  indexInBatch: number,
+  windowBounds?: { earliest?: number; latest?: number },
+): NormalizedChangeMarker | undefined {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  const declaredSource = asString(row.change_source).toLowerCase();
+  const component = asString(row.component).toLowerCase();
+
+  // 1. ServiceNow snow:change_request overlapping change window
+  if (sourcetype === "snow:change_request" || declaredSource === "snow") {
+    const changeId = asString(row.change_id) || asString(row.number);
+    if (!changeId || !CHANGE_NUMBER_RE.test(changeId)) return undefined;
+
+    let windowStart: number | undefined;
+    let windowEnd: number | undefined;
+    const rawWindow = asString(row.change_window);
+    const windowMatch = /^(\d+(?:\.\d+)?)\.\.(\d+(?:\.\d+)?)$/.exec(rawWindow);
+    if (windowMatch) {
+      windowStart = Math.floor(Number(windowMatch[1]));
+      windowEnd = Math.floor(Number(windowMatch[2]));
+    } else {
+      const hasWorkStart =
+        row.work_start !== undefined &&
+        row.work_start !== null &&
+        asString(row.work_start) !== "";
+      if (hasWorkStart) {
+        windowStart = parseServiceNowUtc(row.work_start);
+        windowEnd = parseServiceNowUtc(row.work_end);
+      } else {
+        windowStart = parseServiceNowUtc(row.start_date);
+        windowEnd = parseServiceNowUtc(row.end_date);
+      }
+    }
+    if (
+      windowStart === undefined ||
+      windowEnd === undefined ||
+      !Number.isFinite(windowStart) ||
+      !Number.isFinite(windowEnd) ||
+      windowEnd <= windowStart
+    ) {
+      return undefined;
+    }
+
+    const e = windowBounds?.earliest;
+    const l = windowBounds?.latest;
+    if (e !== undefined && l !== undefined) {
+      if (windowStart > l || windowEnd < e) return undefined;
+    }
+    const timestamp =
+      e !== undefined && l !== undefined
+        ? Math.max(e, Math.min(l, windowStart))
+        : windowStart;
+
+    const stateLabel =
+      parseSafeStateLabel(row.lifecycle) ??
+      parseSafeStateLabel(row.dv_state) ??
+      parseSafeStateLabel(row.state);
+    const changeWindow = `${formatUtcTimestamp(windowStart)} – ${formatUtcTimestamp(windowEnd)}`;
+    const label = stateLabel
+      ? `Change window · ${changeId} (${stateLabel})`
+      : `Change window · ${changeId}`;
+    const detail = stateLabel
+      ? `${changeId} · ${stateLabel} · ${changeWindow}`
+      : `${changeId} · ${changeWindow}`;
+
+    return {
+      id: `snow:${changeId}:${windowStart}:${windowEnd}:${indexInBatch}`,
+      changeSource: "snow",
+      changeId,
+      timestamp,
+      windowStart,
+      windowEnd,
+      changeWindow,
+      ...(stateLabel ? { stateLabel } : {}),
+      label,
+      detail,
+      kind: "neutral",
+    };
+  }
+
+  // 2. Palo Alto Networks pan:config (Splunkbase 7523) config commit events
+  if (sourcetype === "pan:config" || declaredSource === "pan_config") {
+    const timestamp = asEpochSeconds(row._time);
+    const rawHost = asString(row.host);
+    const changeId =
+      parseSafeChangeId(row.change_id) ?? parseSafeChangeId(row.seqno);
+    if (!timestamp || !rawHost || !changeId) return undefined;
+    const device = shortenDeviceLabel(rawHost);
+    return {
+      id: `pan_config:${device}:${changeId}:${timestamp}:${indexInBatch}`,
+      changeSource: "pan_config",
+      changeId,
+      timestamp,
+      device,
+      rawHost,
+      label: "Config commit (redacted)",
+      detail: `pan_config · id ${changeId} (details redacted)`,
+      kind: "info",
+    };
+  }
+
+  // 3. Safe change-correlation audit sources (ACI aaaModLR, Catalyst Center, SD-WAN)
+  if (
+    (sourcetype === "cisco:dc:aci:class" && component === "aaamodlr") ||
+    declaredSource === "aci_audit"
+  ) {
+    const timestamp = asEpochSeconds(row._time) ?? asEpochSeconds(row.created);
+    const rawHost = asString(row.apic_host) || asString(row.host);
+    const changeId =
+      parseSafeChangeId(row.change_id) ??
+      parseSafeChangeId(row.txId) ??
+      parseSafeChangeId(row.id);
+    if (!timestamp || !rawHost || !changeId) return undefined;
+    const affected = asString(row.affected);
+    const device =
+      extractAciNodeFromPath(affected) ?? shortenDeviceLabel(rawHost);
+    const code = parseSafeChangeId(row.code);
+    return {
+      id: `aci_audit:${device}:${changeId}:${timestamp}:${indexInBatch}`,
+      changeSource: "aci_audit",
+      changeId,
+      timestamp,
+      device,
+      rawHost,
+      label: "Config audit (redacted)",
+      detail: code
+        ? `aci_audit · ${code} · id ${changeId} (details redacted)`
+        : `aci_audit · id ${changeId} (details redacted)`,
+      kind: "info",
+    };
+  }
+
+  if (
+    sourcetype === "cisco:dnac:audit:logs" ||
+    declaredSource === "catalyst_audit"
+  ) {
+    const timestamp = asEpochSeconds(row._time);
+    const rawHost = asString(row.host);
+    const changeId =
+      parseSafeChangeId(row.change_id) ?? parseSafeChangeId(row.instanceId);
+    if (!timestamp || !rawHost || !changeId) return undefined;
+    const device = shortenDeviceLabel(rawHost);
+    return {
+      id: `catalyst_audit:${device}:${changeId}:${timestamp}:${indexInBatch}`,
+      changeSource: "catalyst_audit",
+      changeId,
+      timestamp,
+      device,
+      rawHost,
+      label: "Config audit (redacted)",
+      detail: `catalyst_audit · id ${changeId} (details redacted)`,
+      kind: "info",
+    };
+  }
+
+  if (
+    sourcetype === "cisco:sdwan:audit:logs" ||
+    declaredSource === "sdwan_audit"
+  ) {
+    const timestamp = asEpochSeconds(row._time);
+    const rawHost = asString(row.host);
+    const changeId =
+      parseSafeChangeId(row.change_id) ?? parseSafeChangeId(row.logid);
+    if (!timestamp || !rawHost || !changeId) return undefined;
+    const device = shortenDeviceLabel(rawHost);
+    return {
+      id: `sdwan_audit:${device}:${changeId}:${timestamp}:${indexInBatch}`,
+      changeSource: "sdwan_audit",
+      changeId,
+      timestamp,
+      device,
+      rawHost,
+      label: "Config audit (redacted)",
+      detail: `sdwan_audit · id ${changeId} (details redacted)`,
+      kind: "info",
+    };
+  }
+
+  // Any command-only or unqualified source is skipped rather than poorly redacted.
+  return undefined;
+}
+
+function isCommandOnlyChangeRow(row: ProtocolRow): boolean {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  if (
+    sourcetype === "pan:config" ||
+    sourcetype === "cisco:dnac:audit:logs" ||
+    sourcetype === "cisco:sdwan:audit:logs" ||
+    sourcetype === "cisco:sfw:policy" ||
+    (sourcetype === "cisco:dc:aci:class" &&
+      asString(row.component).toLowerCase() === "aaamodlr")
+  ) {
+    return true;
+  }
+  return Boolean(
+    asString(row.cmd) ||
+    asString(row.command) ||
+    asString(row.diff) ||
+    asString(row.xpath),
+  );
+}
+
+function matchesMarkerFilter(
+  marker: NormalizedChangeMarker,
+  filter?: ProtocolFilter,
+): boolean {
+  if (!filter) return true;
+  if (!marker.device && !marker.rawHost) {
+    // Scope-wide ServiceNow change windows apply across the investigation scope.
+    return true;
+  }
+  if (filter.device) {
+    const target = filter.device.toLowerCase();
+    const shortTarget = shortenDeviceLabel(filter.device).toLowerCase();
+    const dev = (marker.device ?? "").toLowerCase();
+    const raw = (marker.rawHost ?? "").toLowerCase();
+    const matchesDevice =
+      dev === target ||
+      dev === shortTarget ||
+      raw === target ||
+      (raw ? shortenDeviceLabel(raw).toLowerCase() === shortTarget : false);
+    if (!matchesDevice) return false;
+  }
+  return true;
 }
 
 function matchesRequestFilter(
@@ -841,6 +1437,24 @@ function isIntentionallyExcludedAciRow(row: ProtocolRow): boolean {
   return false;
 }
 
+function isIntentionallyExcludedMultiVendorRow(row: ProtocolRow): boolean {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  if (!MULTI_VENDOR_ONLY_SOURCETYPES.has(sourcetype)) return false;
+  if (!asEpochSeconds(row._time) || !asString(row.host)) return false;
+  const hasEventIdentifier = Boolean(
+    asString(row.mnemonics) ||
+    asString(row.mnemonic) ||
+    asString(row.eventid) ||
+    asString(row.logid) ||
+    asString(row.logdesc) ||
+    asString(row.code) ||
+    asString(row.category) ||
+    asString(row.subtype) ||
+    asString(row.daemon),
+  );
+  return hasEventIdentifier;
+}
+
 /**
  * Pure aggregation of normalized operational syslog and ACI fault/event rows
  * into per-device rows, KPIs, operational domain DistributionBar,
@@ -856,6 +1470,9 @@ export function buildStateEventsAnalysis(options: {
   filter?: ProtocolFilter;
   unparsedRowCount?: number;
   includeAci?: boolean;
+  changeMarkers?: readonly NormalizedChangeMarker[];
+  includeChangeMarkers?: boolean;
+  changeOverlayNotCovered?: boolean;
 }): StateEventsInvestigationResult {
   const {
     events,
@@ -871,6 +1488,8 @@ export function buildStateEventsAnalysis(options: {
     options.includeAci ??
     (thresholds.includeAci ||
       events.some((e) => e.event.sourceKind === "aci_fault"));
+  const includeChangeMarkers =
+    options.includeChangeMarkers ?? thresholds.includeChangeMarkers;
   const nowSec = Math.floor(Date.now() / 1000);
 
   const anyBlocked = outcomes.some((o) => o.state === "blocked");
@@ -882,6 +1501,29 @@ export function buildStateEventsAnalysis(options: {
   const filteredEvents = events.filter(({ event }) =>
     matchesRequestFilter(event, filter),
   );
+
+  const dedupedMarkers = new Map<string, NormalizedChangeMarker>();
+  if (includeChangeMarkers) {
+    for (const marker of options.changeMarkers ?? []) {
+      if (!matchesMarkerFilter(marker, filter)) continue;
+      const key = `${marker.changeSource}|${marker.changeId}|${marker.timestamp}|${marker.device ?? ""}`;
+      if (!dedupedMarkers.has(key)) {
+        dedupedMarkers.set(key, marker);
+      }
+    }
+  }
+  const filteredMarkers = [...dedupedMarkers.values()].sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+    return a.changeId.localeCompare(b.changeId);
+  });
+
+  const changeOverlayCoverage: ChangeOverlayCoverage = !includeChangeMarkers
+    ? "disabled"
+    : filteredMarkers.length > 0
+      ? "covered"
+      : options.changeOverlayNotCovered
+        ? "not_covered"
+        : "none_observed";
 
   if (!filteredEvents.length) {
     if (anyBlocked) {
@@ -897,6 +1539,9 @@ export function buildStateEventsAnalysis(options: {
         matrixCells: [],
         timelineEvents: [],
         timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers,
+        changeOverlayCoverage,
         distribution: [],
         outcomes,
         capped,
@@ -922,6 +1567,9 @@ export function buildStateEventsAnalysis(options: {
         matrixCells: [],
         timelineEvents: [],
         timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers,
+        changeOverlayCoverage,
         distribution: [],
         outcomes,
         capped,
@@ -948,6 +1596,9 @@ export function buildStateEventsAnalysis(options: {
         matrixCells: [],
         timelineEvents: [],
         timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers,
+        changeOverlayCoverage,
         distribution: [],
         outcomes,
         capped,
@@ -973,6 +1624,9 @@ export function buildStateEventsAnalysis(options: {
         matrixCells: [],
         timelineEvents: [],
         timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers,
+        changeOverlayCoverage,
         distribution: [],
         outcomes,
         capped,
@@ -980,6 +1634,72 @@ export function buildStateEventsAnalysis(options: {
         includeAci,
         bannerState: "unavailable",
         bannerReason: reason,
+        checkedAt: nowSec,
+      };
+    }
+    if (filteredMarkers.length > 0) {
+      const markerTimelineEvents: ProtocolTimelineEvent[] = filteredMarkers
+        .slice(0, 64)
+        .map((m) => ({
+          id: `chg\u001f${m.id}`,
+          lane: m.device ?? "Change window",
+          timestamp: m.timestamp,
+          kind: m.kind,
+          label: m.label,
+          detail: m.detail,
+        }));
+      return {
+        verdict: `No operational network state changes observed in this UTC window; ${filteredMarkers.length} redacted change ${filteredMarkers.length === 1 ? "marker" : "markers"} recorded.`,
+        verdictStatus: "none_observed",
+        coverageStatus: "none_observed",
+        coverageLabel: "None observed",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        timelineEvents: markerTimelineEvents,
+        timelineRowByEventId: {},
+        changeMarkers: filteredMarkers,
+        includeChangeMarkers,
+        changeOverlayCoverage,
+        distribution: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        includeAci,
+        checkedAt: nowSec,
+      };
+    }
+    const unqualifiedReason = outcomes.find(
+      (o) =>
+        o.state === "complete" &&
+        typeof o.detail === "string" &&
+        /unqualified until live readback/i.test(o.detail),
+    )?.detail;
+    if (unqualifiedReason) {
+      return {
+        verdict: unqualifiedReason,
+        verdictStatus: "not_covered",
+        coverageStatus: "not_covered",
+        coverageLabel: "Not covered",
+        kpis: [],
+        rows: [],
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        timelineEvents: [],
+        timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers,
+        changeOverlayCoverage,
+        distribution: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        includeAci,
+        bannerState: "empty",
+        bannerReason: unqualifiedReason,
         checkedAt: nowSec,
       };
     }
@@ -996,6 +1716,9 @@ export function buildStateEventsAnalysis(options: {
       matrixCells: [],
       timelineEvents: [],
       timelineRowByEventId: {},
+      changeMarkers: [],
+      includeChangeMarkers,
+      changeOverlayCoverage,
       distribution: [],
       outcomes,
       capped,
@@ -1035,7 +1758,7 @@ export function buildStateEventsAnalysis(options: {
   }
 
   const hasSyslogAll = filteredEvents.some(
-    (e) => e.event.sourceKind === "syslog",
+    (e) => e.event.sourceKind !== "aci_fault",
   );
   const hasAciAll = filteredEvents.some(
     (e) => e.event.sourceKind === "aci_fault",
@@ -1055,7 +1778,7 @@ export function buildStateEventsAnalysis(options: {
     const chronological = [...group.events].sort(
       (a, b) => a.timestamp - b.timestamp,
     );
-    const hasSyslog = chronological.some((e) => e.sourceKind === "syslog");
+    const hasSyslog = chronological.some((e) => e.sourceKind !== "aci_fault");
     const hasAci = chronological.some((e) => e.sourceKind === "aci_fault");
     const sourceCoverage: StateEventDeviceRow["sourceCoverage"] =
       hasSyslog && hasAci
@@ -1063,6 +1786,7 @@ export function buildStateEventsAnalysis(options: {
         : hasAci
           ? "aci_faults_only"
           : "syslog_only";
+    const sourceKinds = [...new Set(chronological.map((e) => e.sourceKind))];
 
     const criticalErrorCount = chronological.filter(
       (e) => e.severity <= thresholds.maxSeverityAttention,
@@ -1122,6 +1846,7 @@ export function buildStateEventsAnalysis(options: {
       latestTime,
       hasHsrpVrrp,
       sourceCoverage,
+      sourceKinds,
       transitions,
       status,
       reasons,
@@ -1253,13 +1978,13 @@ export function buildStateEventsAnalysis(options: {
     });
   }
 
-  // SwimlaneTimeline (one swimlane per device, chronological state changes)
+  // SwimlaneTimeline (one swimlane per device, chronological state changes + redacted change markers)
   const sortedTimelineSource = [...allEventsFlat]
     .sort((a, b) => a.timestamp - b.timestamp)
     .slice(0, MAX_INPUT_ROWS);
   const timelineRowByEventId: Record<string, string> = {};
-  const timelineEvents: ProtocolTimelineEvent[] = sortedTimelineSource.map(
-    (ev) => {
+  const operationalTimelineEvents: ProtocolTimelineEvent[] =
+    sortedTimelineSource.map((ev) => {
       const row = rowByDevice.get(ev.device);
       const timelineId = `${row?.id ?? ev.device}\u001f${ev.id}`;
       if (row) {
@@ -1281,8 +2006,32 @@ export function buildStateEventsAnalysis(options: {
           ? `${ev.interfaceOrDn} — ${ev.summary}`
           : ev.summary,
       };
-    },
-  );
+    });
+
+  const markerTimelineEvents: ProtocolTimelineEvent[] = filteredMarkers
+    .slice(0, 64)
+    .map((m) => {
+      const row = m.device ? rowByDevice.get(m.device) : undefined;
+      const timelineId = row
+        ? `${row.id}\u001fchg:${m.id}`
+        : `chg\u001f${m.id}`;
+      if (row) {
+        timelineRowByEventId[timelineId] = row.id;
+      }
+      return {
+        id: timelineId,
+        lane: m.device ?? "Change window",
+        timestamp: m.timestamp,
+        kind: m.kind,
+        label: m.label,
+        detail: m.detail,
+      };
+    });
+
+  const timelineEvents: ProtocolTimelineEvent[] = [
+    ...operationalTimelineEvents,
+    ...markerTimelineEvents,
+  ].sort((a, b) => a.timestamp - b.timestamp);
 
   // DistributionBar by operational domain (true domain event totals in `count`)
   const distribution: ProtocolDistributionMetric[] = observedDomainKeys
@@ -1329,6 +2078,12 @@ export function buildStateEventsAnalysis(options: {
     verdict = `${totalEvents} operational state ${totalEvents === 1 ? "change" : "changes"} across ${rows.length} ${rows.length === 1 ? "device" : "devices"} with no critical faults or bursts.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial ? "attention" : "ok";
   const activeCount = outcomes.filter(
@@ -1358,6 +2113,9 @@ export function buildStateEventsAnalysis(options: {
     matrixCells,
     timelineEvents,
     timelineRowByEventId,
+    changeMarkers: filteredMarkers,
+    includeChangeMarkers,
+    changeOverlayCoverage,
     distribution,
     outcomes,
     capped,
@@ -1410,6 +2168,9 @@ export async function investigateStateEvents(
       matrixCells: [],
       timelineEvents: [],
       timelineRowByEventId: {},
+      changeMarkers: [],
+      includeChangeMarkers: true,
+      changeOverlayCoverage: "disabled",
       distribution: [],
       outcomes: [],
       capped: false,
@@ -1427,135 +2188,259 @@ export async function investigateStateEvents(
       event: NormalizedTimelineStateEvent;
       indexName: string;
     }[] = [];
+    const changeMarkers: NormalizedChangeMarker[] = [];
     let capped = false;
     let unparsedRowCount = 0;
     let anyIncludeAci = false;
+    let anyIncludeChangeMarkers = false;
+    let changeOverlayNotCovered = false;
     const primaryThresholds = resolveStateEventsThresholds(scoped[0]);
 
     for (const profile of scoped) {
       signal.throwIfAborted();
       const thresholds = resolveStateEventsThresholds(profile);
+      if (
+        thresholds.sourceKind === "k8s_events" &&
+        !K8S_EVENTS_SCHEMA_QUALIFIED
+      ) {
+        outcomes.push({
+          source: "protocol_state_events",
+          profile: profile.id,
+          state: "complete",
+          detail:
+            "OTel k8s_events NetworkNotReady/CNI IPAM schema is unqualified until live readback — Kubernetes network events are not covered.",
+        });
+        continue;
+      }
       if (thresholds.includeAci || thresholds.sourceKind === "aci_faults") {
         anyIncludeAci = true;
       }
-      const runSyslog =
-        thresholds.sourceKind === "syslog" || thresholds.sourceKind === "auto";
-      const runAciFaults =
-        thresholds.sourceKind === "aci_faults" ||
-        (thresholds.sourceKind === "auto" && thresholds.includeAci);
-
-      if (runSyslog) {
-        const spl = buildStateSyslogSearch({
-          index: profile.index,
-          filter: request.filter,
-          includeAci: thresholds.includeAci,
-          maxRows: MAX_INPUT_ROWS,
-        });
-        const res = await runBoundedProtocolSearch(client, {
-          lens: "state_events",
-          profile,
-          spl,
-          earliest: request.earliest,
-          latest: request.latest,
-          maxRows: MAX_INPUT_ROWS,
-          signal,
-          keySuffix: "syslog",
-        });
-        outcomes.push(res.outcome);
-        if (res.capped) capped = true;
-        res.rows.forEach((row, idx) => {
-          const norm = normalizeStateSyslogRow(row, idx);
-          if (norm) {
-            collected.push({ event: norm, indexName: profile.index });
-          } else if (!isIntentionallyExcludedSyslogRow(row)) {
-            unparsedRowCount += 1;
-          }
-        });
+      if (thresholds.includeChangeMarkers) {
+        anyIncludeChangeMarkers = true;
       }
 
-      if (runAciFaults) {
-        signal.throwIfAborted();
-        const dispatchBounds = buildDmeDispatchBounds(
-          profile,
-          request.earliest,
-          request.latest,
-        );
-        const spl = buildAciFaultEventSearch({
-          index: profile.index,
-          filter: request.filter,
-          maxRows: MAX_INPUT_ROWS,
-          earliest: request.earliest,
-          latest: request.latest,
-        });
-        const preDedupLimit = dmePreDedupLimit(MAX_INPUT_ROWS);
-        const res = await runBoundedProtocolSearch(client, {
-          lens: "state_events",
-          profile,
-          spl,
-          earliest: request.earliest,
-          latest: request.latest,
-          preDedupLimit,
-          ...dispatchBounds,
-          maxRows: MAX_INPUT_ROWS,
-          signal,
-          keySuffix: "aci_faults",
-        });
-        outcomes.push(res.outcome);
-        if (res.capped) capped = true;
-        const seenNxosDmeFaults = new Set<string>();
-        let sawFaultInst = false;
-        res.rows.forEach((row, idx) => {
-          const rowSt = String(row.sourcetype ?? "").toLowerCase();
-          if (
-            String(row.component ?? "").toLowerCase() === "faultinst" ||
-            rowSt === "cisco:dc:aci:fault"
-          ) {
-            sawFaultInst = true;
-          }
-          const norm = normalizeAciFaultEventRow(row, idx);
-          if (norm) {
-            if (norm.domainLabel === "NX-OS Faults") {
-              const dedupeKey = `${norm.device}|${norm.interfaceOrDn ?? ""}|${norm.codeOrMnemonic}|${norm.lifecycle ?? ""}`;
-              if (seenNxosDmeFaults.has(dedupeKey)) return;
-              seenNxosDmeFaults.add(dedupeKey);
-            }
-            collected.push({ event: norm, indexName: profile.index });
-          } else if (!isIntentionallyExcludedAciRow(row)) {
-            unparsedRowCount += 1;
-          }
-        });
-        // If high-volume eventRecord polls filled the scan cap before any
-        // faultInst record was reached, fetch active faultInst rows separately.
-        if (res.capped && !sawFaultInst) {
+      type StateEventsJobSpec =
+        | { kind: "syslog" }
+        | { kind: "aci_faults" }
+        | { kind: MultiVendorStateSourceKind }
+        | { kind: "overlay_pan_config" }
+        | { kind: "overlay_snow_change" }
+        | { kind: "overlay_change_correlation" };
+
+      const jobs: StateEventsJobSpec[] = [];
+      if (
+        thresholds.sourceKind === "auto" ||
+        thresholds.sourceKind === "syslog"
+      ) {
+        jobs.push({ kind: "syslog" });
+      }
+      if (
+        thresholds.sourceKind === "aci_faults" ||
+        (thresholds.sourceKind === "auto" && thresholds.includeAci)
+      ) {
+        jobs.push({ kind: "aci_faults" });
+      }
+      if (thresholds.sourceKind === "auto") {
+        for (const vendorKind of MULTI_VENDOR_SOURCE_KINDS) {
+          jobs.push({ kind: vendorKind });
+        }
+      } else if (
+        thresholds.sourceKind !== "syslog" &&
+        thresholds.sourceKind !== "aci_faults" &&
+        thresholds.sourceKind !== "k8s_events"
+      ) {
+        jobs.push({ kind: thresholds.sourceKind });
+      }
+      if (thresholds.includeChangeMarkers) {
+        jobs.push({ kind: "overlay_pan_config" });
+        jobs.push({ kind: "overlay_snow_change" });
+        jobs.push({ kind: "overlay_change_correlation" });
+      }
+
+      const jobResults = await Promise.all(
+        jobs.map(async (job) => {
           signal.throwIfAborted();
-          const faultSpl = buildAciFaultEventSearch({
+          if (job.kind === "syslog") {
+            const spl = buildStateSyslogSearch({
+              index: profile.index,
+              filter: request.filter,
+              includeAci: thresholds.includeAci,
+              maxRows: MAX_INPUT_ROWS,
+            });
+            const res = await runBoundedProtocolSearch(client, {
+              lens: "state_events",
+              profile,
+              spl,
+              earliest: request.earliest,
+              latest: request.latest,
+              maxRows: MAX_INPUT_ROWS,
+              signal,
+              keySuffix: "syslog",
+            });
+            return { kind: "syslog" as const, res };
+          }
+          if (job.kind === "aci_faults") {
+            const dispatchBounds = buildDmeDispatchBounds(
+              profile,
+              request.earliest,
+              request.latest,
+            );
+            const spl = buildAciFaultEventSearch({
+              index: profile.index,
+              filter: request.filter,
+              maxRows: MAX_INPUT_ROWS,
+              earliest: request.earliest,
+              latest: request.latest,
+            });
+            const preDedupLimit = dmePreDedupLimit(MAX_INPUT_ROWS);
+            const res = await runBoundedProtocolSearch(client, {
+              lens: "state_events",
+              profile,
+              spl,
+              earliest: request.earliest,
+              latest: request.latest,
+              preDedupLimit,
+              ...dispatchBounds,
+              maxRows: MAX_INPUT_ROWS,
+              signal,
+              keySuffix: "aci_faults",
+            });
+            let sawFaultInst = false;
+            for (const row of res.rows) {
+              const rowSt = String(row.sourcetype ?? "").toLowerCase();
+              if (
+                String(row.component ?? "").toLowerCase() === "faultinst" ||
+                rowSt === "cisco:dc:aci:fault"
+              ) {
+                sawFaultInst = true;
+                break;
+              }
+            }
+            let faultRes:
+              Awaited<ReturnType<typeof runBoundedProtocolSearch>> | undefined;
+            if (res.capped && !sawFaultInst) {
+              signal.throwIfAborted();
+              const faultSpl = buildAciFaultEventSearch({
+                index: profile.index,
+                filter: request.filter,
+                maxRows: MAX_INPUT_ROWS,
+                earliest: request.earliest,
+                latest: request.latest,
+                faultOnly: true,
+              });
+              faultRes = await runBoundedProtocolSearch(client, {
+                lens: "state_events",
+                profile,
+                spl: faultSpl,
+                earliest: request.earliest,
+                latest: request.latest,
+                preDedupLimit,
+                ...dispatchBounds,
+                maxRows: MAX_INPUT_ROWS,
+                signal,
+                keySuffix: "aci_faults_only",
+              });
+            }
+            return { kind: "aci_faults" as const, res, faultRes };
+          }
+          if (job.kind === "overlay_pan_config") {
+            const spl = buildPanConfigChangeSearch({
+              index: profile.index,
+              filter: request.filter,
+              maxRows: MAX_INPUT_ROWS,
+            });
+            const res = await runBoundedProtocolSearch(client, {
+              lens: "state_events",
+              profile,
+              spl,
+              earliest: request.earliest,
+              latest: request.latest,
+              maxRows: MAX_INPUT_ROWS,
+              signal,
+              keySuffix: "overlay_pan_config",
+            });
+            return { kind: "overlay" as const, res };
+          }
+          if (job.kind === "overlay_snow_change") {
+            const spl = buildSnowChangeWindowSearch({
+              index: profile.index,
+              earliest: request.earliest,
+              latest: request.latest,
+              maxRows: MAX_INPUT_ROWS,
+            });
+            const snowLookbackSec = 90 * 86400;
+            const res = await runBoundedProtocolSearch(client, {
+              lens: "state_events",
+              profile,
+              spl,
+              earliest: request.earliest,
+              latest: request.latest,
+              dispatchEarliest: String(
+                Math.max(0, Math.trunc(request.earliest) - snowLookbackSec),
+              ),
+              dispatchLatest: "now",
+              maxRows: MAX_INPUT_ROWS,
+              signal,
+              keySuffix: "overlay_snow_change",
+            });
+            return { kind: "overlay" as const, res };
+          }
+          if (job.kind === "overlay_change_correlation") {
+            const spl = buildChangeCorrelationOverlaySearch({
+              index: profile.index,
+              filter: request.filter,
+              includeAci: thresholds.includeAci,
+              maxRows: MAX_INPUT_ROWS,
+            });
+            const res = await runBoundedProtocolSearch(client, {
+              lens: "state_events",
+              profile,
+              spl,
+              earliest: request.earliest,
+              latest: request.latest,
+              maxRows: MAX_INPUT_ROWS,
+              signal,
+              keySuffix: "overlay_change_correlation",
+            });
+            return { kind: "overlay" as const, res };
+          }
+          const spl = buildMultiVendorStateSearch({
+            kind: job.kind,
             index: profile.index,
             filter: request.filter,
             maxRows: MAX_INPUT_ROWS,
-            earliest: request.earliest,
-            latest: request.latest,
-            faultOnly: true,
           });
-          const faultRes = await runBoundedProtocolSearch(client, {
+          const res = await runBoundedProtocolSearch(client, {
             lens: "state_events",
             profile,
-            spl: faultSpl,
+            spl,
             earliest: request.earliest,
             latest: request.latest,
-            preDedupLimit,
-            ...dispatchBounds,
             maxRows: MAX_INPUT_ROWS,
             signal,
-            keySuffix: "aci_faults_only",
+            keySuffix: job.kind,
           });
-          if (
-            faultRes.outcome.state === "blocked" ||
-            faultRes.outcome.state === "unavailable"
-          ) {
-            outcomes.push(faultRes.outcome);
-          }
-          if (faultRes.capped) capped = true;
-          faultRes.rows.forEach((row, idx) => {
+          return { kind: job.kind, res };
+        }),
+      );
+
+      for (const jobResult of jobResults) {
+        if (jobResult.kind === "syslog") {
+          outcomes.push(jobResult.res.outcome);
+          if (jobResult.res.capped) capped = true;
+          jobResult.res.rows.forEach((row, idx) => {
+            const norm = normalizeStateSyslogRow(row, idx);
+            if (norm) {
+              collected.push({ event: norm, indexName: profile.index });
+            } else if (!isIntentionallyExcludedSyslogRow(row)) {
+              unparsedRowCount += 1;
+            }
+          });
+        } else if (jobResult.kind === "aci_faults") {
+          outcomes.push(jobResult.res.outcome);
+          if (jobResult.res.capped) capped = true;
+          const seenNxosDmeFaults = new Set<string>();
+          jobResult.res.rows.forEach((row, idx) => {
             const norm = normalizeAciFaultEventRow(row, idx);
             if (norm) {
               if (norm.domainLabel === "NX-OS Faults") {
@@ -1564,6 +2449,57 @@ export async function investigateStateEvents(
                 seenNxosDmeFaults.add(dedupeKey);
               }
               collected.push({ event: norm, indexName: profile.index });
+            } else if (!isIntentionallyExcludedAciRow(row)) {
+              unparsedRowCount += 1;
+            }
+          });
+          if (jobResult.faultRes) {
+            if (
+              jobResult.faultRes.outcome.state === "blocked" ||
+              jobResult.faultRes.outcome.state === "unavailable"
+            ) {
+              outcomes.push(jobResult.faultRes.outcome);
+            }
+            if (jobResult.faultRes.capped) capped = true;
+            jobResult.faultRes.rows.forEach((row, idx) => {
+              const norm = normalizeAciFaultEventRow(row, idx);
+              if (norm) {
+                if (norm.domainLabel === "NX-OS Faults") {
+                  const dedupeKey = `${norm.device}|${norm.interfaceOrDn ?? ""}|${norm.codeOrMnemonic}|${norm.lifecycle ?? ""}`;
+                  if (seenNxosDmeFaults.has(dedupeKey)) return;
+                  seenNxosDmeFaults.add(dedupeKey);
+                }
+                collected.push({ event: norm, indexName: profile.index });
+              }
+            });
+          }
+        } else if (jobResult.kind === "overlay") {
+          if (
+            jobResult.res.outcome.state === "blocked" ||
+            jobResult.res.outcome.state === "unavailable"
+          ) {
+            changeOverlayNotCovered = true;
+          }
+          jobResult.res.rows.forEach((row, idx) => {
+            const marker = normalizeChangeMarkerRow(row, idx, {
+              earliest: request.earliest,
+              latest: request.latest,
+            });
+            if (marker) {
+              changeMarkers.push(marker);
+            } else if (isCommandOnlyChangeRow(row)) {
+              changeOverlayNotCovered = true;
+            }
+          });
+        } else {
+          outcomes.push(jobResult.res.outcome);
+          if (jobResult.res.capped) capped = true;
+          jobResult.res.rows.forEach((row, idx) => {
+            const norm = normalizeStateMultiVendorRow(row, idx);
+            if (norm) {
+              collected.push({ event: norm, indexName: profile.index });
+            } else if (!isIntentionallyExcludedMultiVendorRow(row)) {
+              unparsedRowCount += 1;
             }
           });
         }
@@ -1580,6 +2516,9 @@ export async function investigateStateEvents(
       filter: request.filter,
       unparsedRowCount,
       includeAci: anyIncludeAci,
+      changeMarkers,
+      includeChangeMarkers: anyIncludeChangeMarkers,
+      changeOverlayNotCovered,
     });
   };
 
@@ -1613,6 +2552,9 @@ export async function investigateStateEvents(
         matrixCells: [],
         timelineEvents: [],
         timelineRowByEventId: {},
+        changeMarkers: [],
+        includeChangeMarkers: true,
+        changeOverlayCoverage: "disabled",
         distribution: [],
         outcomes: [],
         capped: false,

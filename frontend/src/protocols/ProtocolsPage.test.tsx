@@ -1,12 +1,18 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchClient } from "../data/searchClient";
-import { applyProtocolParamPatch, ProtocolsPage } from "./ProtocolsPage";
+import {
+  applyProtocolParamPatch,
+  namedAttentionVerdict,
+  ProtocolsPage,
+  sortHubLenses,
+} from "./ProtocolsPage";
 import { protocolLink } from "./inputs";
 import { PROTOCOL_LENSES } from "./registry";
+import type { ProtocolLensId, ProtocolLensSummary } from "./shared/contract";
 
 describe("ProtocolsPage hub landing", () => {
-  it("renders Multicast standalone card and all 13 protocol lens cards without auto-searching", () => {
+  it("renders Multicast standalone card and all 20 protocol lens cards without auto-searching", () => {
     const search = vi.fn();
     const client: SearchClient = { search };
     const html = renderToStaticMarkup(
@@ -17,6 +23,51 @@ describe("ProtocolsPage hub landing", () => {
       expect(html).toContain(`protocol-card-${lens.id}`);
     }
     expect(search).not.toHaveBeenCalled();
+  });
+
+  it("sorts hub cards attention-first and names the lenses that need attention", () => {
+    const lenses = PROTOCOL_LENSES.map((lens) => ({ id: lens.id }));
+    const configured = new Map<ProtocolLensId, number>([
+      ["drops", 1],
+      ["routing", 1],
+      ["evpn_overlay", 1],
+      ["tcp_tls", 1],
+    ]);
+    const summary = (
+      id: ProtocolLensId,
+      status: ProtocolLensSummary["status"],
+    ): ProtocolLensSummary => ({
+      lens: id,
+      status,
+      verdict: status,
+      checkedAt: 1,
+      capped: false,
+      outcomes: [],
+    });
+    const summaries: Partial<Record<ProtocolLensId, ProtocolLensSummary>> = {
+      drops: summary("drops", "attention"),
+      evpn_overlay: summary("evpn_overlay", "attention"),
+      routing: summary("routing", "ok"),
+      tcp_tls: summary("tcp_tls", "none_observed"),
+    };
+    expect(
+      sortHubLenses(lenses, configured, summaries).map((l) => l.id),
+    ).toEqual([
+      "drops",
+      "evpn_overlay",
+      "routing",
+      "tcp_tls",
+      ...PROTOCOL_LENSES.map((l) => l.id).filter(
+        (id) =>
+          id !== "drops" &&
+          id !== "evpn_overlay" &&
+          id !== "routing" &&
+          id !== "tcp_tls",
+      ),
+    ]);
+    expect(namedAttentionVerdict(["Drops", "EVPN Overlay"], 4)).toBe(
+      "2 of 4 checked lenses need attention: Drops, EVPN Overlay.",
+    );
   });
 
   it("renders live hub without issuing any SPL search during initial mount", () => {
@@ -75,5 +126,58 @@ describe("ProtocolsPage hub landing", () => {
       },
     );
     expect(sanitized.filter).toEqual({ device: "leaf1.dc1" });
+  });
+
+  it("keeps the last valid scope, window, view and item when a lens patch is invalid", () => {
+    const now = 1800000000;
+    const win = { earliest: now - 900, latest: now };
+    const current = {
+      lens: "tcp_tls" as const,
+      scope: "dc1",
+      view: "overview" as const,
+    };
+    const next = applyProtocolParamPatch(
+      current,
+      "tcp_tls",
+      "dc1",
+      win,
+      {
+        scope: "unmapped:x",
+        earliest: now - 30 * 86400,
+        latest: now,
+        view: "bogus" as unknown as "overview",
+        item: "bad item|x",
+      },
+      now,
+    );
+    expect(next.scope).toBe("dc1");
+    expect(next.earliest).toBe(win.earliest);
+    expect(next.latest).toBe(win.latest);
+    expect(next.view).toBe("overview");
+    expect(next.item).toBeUndefined();
+
+    const shifted = applyProtocolParamPatch(
+      current,
+      "tcp_tls",
+      "dc1",
+      win,
+      { earliest: now - 1800, latest: now - 600, item: "leaf1:[::1]" },
+      now,
+    );
+    expect(shifted.earliest).toBe(now - 1800);
+    expect(shifted.latest).toBe(now - 600);
+    expect(shifted.item).toBe("leaf1:[::1]");
+  });
+
+  it("drops endpoint filters that the SPL literal quoter would reject", () => {
+    const win = { earliest: 1800000000 - 900, latest: 1800000000 };
+    const next = applyProtocolParamPatch(
+      { lens: "tcp_tls", scope: "dc1", view: "overview" },
+      "tcp_tls",
+      "dc1",
+      win,
+      { filter: { src: "[2001:db8::1]", dst: "2001:db8::2" } },
+    );
+    expect(next.filter).toEqual({ dst: "2001:db8::2" });
   });
 });

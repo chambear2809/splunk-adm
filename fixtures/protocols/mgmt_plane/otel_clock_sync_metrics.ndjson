@@ -1,0 +1,7 @@
+{"_time":1764246600,"_span":"60s","host":"leaf-sw-01","sourcetype":"otel:ptp","grandmaster":"00:1b:21:ff:fe:12:34:56","ptp_state":"SLAVE","clock_class":6,"offset_ns":420,"path_delay_ns":1850}
+{"_time":1764246600,"_span":"60s","host":"spine-sw-01","sourcetype":"otel:ptp","grandmaster":"00:1b:21:ff:fe:12:34:56","ptp_state":"UNLOCKED","clock_class":248,"offset_ns":1250000,"path_delay_ns":42000}
+{"_time":1764246540,"_span":"60s","host":"leaf-sw-02","sourcetype":"otel:ptp","grandmaster":"00:1b:21:ff:fe:12:34:56","ptp_state":"SLAVE","clock_class":6,"offset_ns":3100,"path_delay_ns":1900}
+{"_time":1764246600,"_span":"60s","host":"leaf-sw-02","sourcetype":"otel:ptp","grandmaster":"00:1b:21:ff:fe:aa:bb:cc","ptp_state":"SLAVE","clock_class":6,"offset_ns":8500,"path_delay_ns":2100}
+{"_time":1764246600,"_span":"60s","host":"app-node-01","sourcetype":"otel:chrony","ntp_source":"ntp-core-01.corp.internal","stratum":3,"drift_ms":680,"chrony_reach":377}
+{"_time":1764246600,"_span":"60s","host":"app-node-02","sourcetype":"otel:chrony","ntp_source":"ntp-core-02.corp.internal","stratum":16,"drift_ms":1450,"chrony_reach":0}
+{"_time":1764246600,"_span":"60s","host":"mgmt-bastion-01","sourcetype":"otel:ntp","ntp_source":"192.0.2.5","stratum":2,"drift_ms":4.2}

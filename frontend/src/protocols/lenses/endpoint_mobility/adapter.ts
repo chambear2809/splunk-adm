@@ -1,10 +1,15 @@
-import { literal, normalizeIp } from "../../../data/evidence";
+import {
+  LEADING_COLON_IPV6,
+  literal,
+  normalizeIp,
+} from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import {
   buildSyslogStateSearch,
   normalizeSyslogRow,
   type AllowedSyslogSourcetype,
 } from "../../shared/adapters/nxosSyslog";
+import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
 import type {
   BaseProtocolProfile,
   LensProfileValidator,
@@ -22,11 +27,19 @@ import type {
 import { buildAllowedFieldsClause } from "../../shared/fields";
 import { formatCount } from "../../shared/format";
 import {
+  buildBoundedMstatsSummarySpl,
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+  type MetricSeriesSpec,
+} from "../../shared/metricsRunner";
+import {
   ProtocolConfigurationChangedError,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -34,6 +47,7 @@ import {
 } from "../../shared/streamReadiness";
 import {
   DEFAULT_ENDPOINT_MOBILITY_THRESHOLDS,
+  ENDPOINT_MOBILITY_SOURCE_KINDS,
   validateEndpointMobilityExtra,
   type EndpointMobilityExtraConfig,
   type EndpointMobilitySourceKind,
@@ -42,6 +56,7 @@ import {
 
 export {
   DEFAULT_ENDPOINT_MOBILITY_THRESHOLDS,
+  ENDPOINT_MOBILITY_SOURCE_KINDS,
   validateEndpointMobilityExtra,
   type EndpointMobilityExtraConfig,
   type EndpointMobilitySourceKind,
@@ -91,6 +106,33 @@ export const STREAM_ARP_PROJECTED_FIELDS = [
   "vlan",
   "vlan_id",
   "vni",
+] as const;
+
+export const STREAM_IPV6_NDP_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_mac",
+  "dest_mac",
+  "vlan",
+  "vlan_id",
+  "vni",
+  "ndp_type",
+  "icmpv6_type",
+  "ra_guard",
+  "neighbor",
+  "interface",
+  "interface_name",
+] as const;
+
+export const SC4SNMP_NDP_METRICS: readonly MetricSeriesSpec[] = [
+  {
+    metric: "sc4snmp.IP-MIB.ipNetToPhysicalType",
+    agg: "latest",
+    alias: "ipNetToPhysicalType",
+  },
 ] as const;
 
 export const ND_ENDPOINTS_PROJECTED_FIELDS = [
@@ -191,19 +233,16 @@ export function buildMobilityStreamArpSearch(options: {
   maxRows: number;
 }): string {
   const index = literal(options.index, 80);
-  const predicates: string[] = [`index=${index}`, 'sourcetype="stream:arp"'];
-  if (options.filter?.src) {
-    const src = literal(options.filter.src, 128);
-    predicates.push(
-      `(src_ip="${src}" OR sender_ip="${src}" OR src_mac="${src}" OR sender_mac="${src}")`,
-    );
-  }
-  if (options.filter?.dst) {
-    const dst = literal(options.filter.dst, 128);
-    predicates.push(
-      `(dest_ip="${dst}" OR target_ip="${dst}" OR dest_mac="${dst}" OR target_mac="${dst}")`,
-    );
-  }
+  const predicates: string[] = [
+    `index=${index}`,
+    'sourcetype="stream:arp"',
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "sender_ip", "src_mac", "sender_mac"],
+      dstFields: ["dest_ip", "target_ip", "dest_mac", "target_mac"],
+      endpointVariants: expandEndpointMacVariants,
+    }),
+  ];
   if (options.filter?.device) {
     const dev = literal(options.filter.device, 128);
     predicates.push(`(host="${dev}" OR switch="${dev}" OR leaf="${dev}")`);
@@ -230,6 +269,131 @@ export function buildMobilityStreamArpSearch(options: {
 }
 
 /**
+ * Bounded allowlisted SPL query for IPv6 Neighbor Discovery (`stream:icmp`
+ * with `icmpv6_type` / `ndp_type` / `ra_guard` mapping for ICMPv6 types 133-137).
+ * Splunk App for Stream 8.1.6 ships `streams/icmp` without a dedicated `ndp`
+ * stream, so ICMPv6 ND messages (RS=133, RA=134, NS=135, NA=136, Redirect=137)
+ * are filtered before `| head` and mapped onto allowlisted NDP fields.
+ */
+export function buildMobilityIpv6NdpSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const predicates: string[] = [
+    `index=${index}`,
+    'sourcetype="stream:icmp"',
+    "(ndp_type=* OR icmpv6_type=* OR ra_guard=* OR type IN (133, 134, 135, 136, 137))",
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["src_ip", "src_mac", "neighbor"],
+      dstFields: ["dest_ip", "dest_mac", "neighbor"],
+      endpointVariants: expandEndpointMacVariants,
+    }),
+  ];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR switch="${dev}" OR leaf="${dev}")`);
+  }
+  if (options.filter?.vni) {
+    const vni = literal(options.filter.vni, 16);
+    predicates.push(`(vni="${vni}" OR vxlan_id="${vni}")`);
+  }
+  if (options.filter?.iface) {
+    const iface = literal(options.filter.iface, 64);
+    predicates.push(
+      `(interface="${iface}" OR interface_name="${iface}" OR port="${iface}")`,
+    );
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const evalClause =
+    `| eval icmpv6_type=coalesce(icmpv6_type, ndp_type, case(type==133 OR type=="133", "RS", type==134 OR type=="134", "RA", type==135 OR type=="135", "NS", type==136 OR type=="136", "NA", type==137 OR type=="137", "Redirect", true(), type_string)), ` +
+    `ndp_type=coalesce(ndp_type, icmpv6_type), ` +
+    `vlan=coalesce(vlan, vlan_id), ` +
+    `vni=coalesce(vni, vxlan_id) `;
+  const tableClause = buildAllowedFieldsClause(
+    "endpoint_mobility",
+    STREAM_IPV6_NDP_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
+}
+
+/**
+ * Structured `| mstats` options for SC4SNMP `IP-MIB.ipNetToPhysicalTable`
+ * neighbor table context (`host`, `neighbor`, `interface` dimensions only).
+ */
+export function buildMobilitySc4snmpNdpSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (options.filter?.iface) {
+    filters.push({
+      field: "interface",
+      op: "=",
+      values: [options.filter.iface],
+    });
+  }
+  return {
+    lens: "endpoint_mobility",
+    profile: options.profile,
+    metrics: SC4SNMP_NDP_METRICS,
+    dimensions: [
+      "host",
+      "neighbor",
+      "interface",
+      "ipNetToPhysicalPhysAddress",
+      "ipNetToPhysicalNetAddress",
+    ],
+    ...(filters.length ? { filters } : {}),
+    rankBy: "ipNetToPhysicalType",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildMobilitySc4snmpNdpSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "sc4snmp-ndp",
+    source: "protocol_endpoint_mobility",
+    lens: "endpoint_mobility",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "sc4snmp",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildMobilitySc4snmpNdpSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
  * Bounded allowlisted SPL query for Cisco Nexus Dashboard Endpoints (`cisco:dc:nd:endpoints`).
  */
 export function buildMobilityNdEndpointsSearch(options: {
@@ -241,15 +405,13 @@ export function buildMobilityNdEndpointsSearch(options: {
   const predicates: string[] = [
     `index=${index}`,
     'sourcetype="cisco:dc:nd:endpoints"',
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["ip", "mac", "endpointId"],
+      dstFields: ["ip", "mac"],
+      endpointVariants: expandEndpointMacVariants,
+    }),
   ];
-  if (options.filter?.src) {
-    const src = literal(options.filter.src, 128);
-    predicates.push(`(ip="${src}" OR mac="${src}" OR endpointId="${src}")`);
-  }
-  if (options.filter?.dst) {
-    const dst = literal(options.filter.dst, 128);
-    predicates.push(`(ip="${dst}" OR mac="${dst}")`);
-  }
   if (options.filter?.device) {
     const dev = literal(options.filter.device, 128);
     predicates.push(`(nodeName="${dev}" OR nd_host="${dev}" OR host="${dev}")`);
@@ -280,15 +442,13 @@ export function buildMobilityAciSearch(options: {
     `index=${index}`,
     '(sourcetype="cisco:dc:aci:stats" OR sourcetype="cisco:dc:aci:class")',
     'component="fvCEp"',
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["ip", "addr", "mac"],
+      dstFields: ["ip", "addr", "mac"],
+      endpointVariants: expandEndpointMacVariants,
+    }),
   ];
-  if (options.filter?.src) {
-    const src = literal(options.filter.src, 128);
-    predicates.push(`(ip="${src}" OR addr="${src}" OR mac="${src}")`);
-  }
-  if (options.filter?.dst) {
-    const dst = literal(options.filter.dst, 128);
-    predicates.push(`(ip="${dst}" OR addr="${dst}" OR mac="${dst}")`);
-  }
   if (options.filter?.device) {
     const dev = literal(options.filter.device, 128);
     const leafDigits = /^(?:leaf|node|paths)-(\d+)$/i.exec(dev)?.[1];
@@ -325,15 +485,13 @@ export function buildMobilityDmeSearch(options: {
     `index=${index}`,
     'sourcetype="cisco:dc:nexus9k:dme"',
     '(component="epmMacEp" OR component="l2MacAddressEntry" OR dn="sys/eps/*" OR dn="sys/bd/*")',
+    ...buildFlowEndpointPredicates({
+      filter: options.filter,
+      srcFields: ["mac", "ip", "addr"],
+      dstFields: ["mac", "ip", "addr"],
+      endpointVariants: expandEndpointMacVariants,
+    }),
   ];
-  if (options.filter?.src) {
-    const src = literal(options.filter.src, 128);
-    predicates.push(`(mac="${src}" OR ip="${src}" OR addr="${src}")`);
-  }
-  if (options.filter?.dst) {
-    const dst = literal(options.filter.dst, 128);
-    predicates.push(`(mac="${dst}" OR ip="${dst}" OR addr="${dst}")`);
-  }
   if (options.filter?.device) {
     const dev = literal(options.filter.device, 128);
     predicates.push(
@@ -362,16 +520,100 @@ export function buildMobilityDmeSearch(options: {
   return `search ${predicates.join(" ")} | head ${headLimit} ${evalClause}${tableClause}`;
 }
 
+const MAC_COLON_RE = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+const MAC_HYPHEN_RE = /^(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$/;
+const MAC_DOTTED_RE = /^(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}$/;
+const MAC_BARE_RE = /^[0-9A-Fa-f]{12}$/;
+
+function parseMacHex(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (
+    !MAC_COLON_RE.test(trimmed) &&
+    !MAC_HYPHEN_RE.test(trimmed) &&
+    !MAC_DOTTED_RE.test(trimmed) &&
+    !MAC_BARE_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed.replace(/[:.-]/g, "").toLowerCase();
+}
+
+/**
+ * Expands a MAC address into colon, hyphen, and Cisco dotted (`aabb.ccdd.eeff`)
+ * notations in both lowercase and uppercase so field-level SPL predicates match
+ * every source's native MAC representation (Stream, ND, ACI `fvCEp`, NX-OS DME).
+ * Returns `[]` for non-MAC values (IPv4, IPv6 including `::`-prefixed forms, hostnames).
+ */
+export function expandEndpointMacVariants(value: string): string[] {
+  const hex = parseMacHex(value);
+  if (!hex) return [];
+  const upperHex = hex.toUpperCase();
+  const lowerPairs = hex.match(/.{2}/g)!;
+  const upperPairs = upperHex.match(/.{2}/g)!;
+  const lowerQuads = hex.match(/.{4}/g)!;
+  const upperQuads = upperHex.match(/.{4}/g)!;
+  return [
+    ...new Set([
+      lowerPairs.join(":"),
+      upperPairs.join(":"),
+      lowerPairs.join("-"),
+      upperPairs.join("-"),
+      lowerQuads.join("."),
+      upperQuads.join("."),
+    ]),
+  ];
+}
+
+function expandEndpointRawTerms(value: string): string[] {
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  const safe = literal(trimmed, 128);
+  const terms = new Set<string>([safe]);
+  const hex = parseMacHex(trimmed);
+  if (hex) {
+    const pairs = hex.match(/.{2}/g)!;
+    const quads = hex.match(/.{4}/g)!;
+    terms.add(pairs.join(":"));
+    terms.add(pairs.join("-"));
+    terms.add(quads.join("."));
+  }
+  return [...terms];
+}
+
+/**
+ * Builds literal-validated raw search terms for syslog queries when `filter.src`
+ * or `filter.dst` is set, expanding MAC addresses to colon, hyphen, and Cisco
+ * dotted (`xxxx.xxxx.xxxx`) lowercase notations so SC4S/NX-OS/ACI syslog rows
+ * for the endpoint are matched before `| head`.
+ */
+export function buildMobilitySyslogRawTerms(filter?: ProtocolFilter): string[] {
+  if (!filter) return [];
+  const terms = new Set<string>();
+  if (filter.src) {
+    for (const term of expandEndpointRawTerms(filter.src)) {
+      terms.add(term);
+    }
+  }
+  if (filter.dst) {
+    for (const term of expandEndpointRawTerms(filter.dst)) {
+      terms.add(term);
+    }
+  }
+  return [...terms];
+}
+
 export function buildMobilitySyslogSearch(options: {
   index: string;
   device?: string;
   sourcetypes?: readonly AllowedSyslogSourcetype[];
+  rawTerms?: readonly string[];
   maxRows: number;
 }): string {
   return buildSyslogStateSearch({
     index: options.index,
     device: options.device,
     sourcetypes: options.sourcetypes,
+    ...(options.rawTerms?.length ? { rawTerms: options.rawTerms } : {}),
     categories: MOBILITY_SYSLOG_CATEGORIES,
     includeAci: true,
     maxRows: options.maxRows,
@@ -389,8 +631,29 @@ export function buildEndpointMobilityRawEventsUrl(options: {
   switches: readonly string[];
   earliest: number;
   latest: number;
+  bidirectional?: boolean;
 }): string {
   const index = literal(options.index, 80);
+  if (
+    options.sourcetypes.length === 1 &&
+    options.sourcetypes[0] === "sc4snmp:metric"
+  ) {
+    const swClause = options.switches.length
+      ? ` AND host IN (${options.switches
+          .slice(0, 4)
+          .map((sw) => `"${literal(sw, 128)}"`)
+          .join(", ")})`
+      : "";
+    const q =
+      `| mstats fillnull_value="-" latest("sc4snmp.IP-MIB.ipNetToPhysicalType") AS ipNetToPhysicalType ` +
+      `WHERE index=${index}${swClause} BY host neighbor interface ipNetToPhysicalPhysAddress ipNetToPhysicalNetAddress | head 257`;
+    const params = new URLSearchParams({
+      q,
+      earliest: String(Math.trunc(options.earliest)),
+      latest: String(Math.trunc(options.latest)),
+    });
+    return `/app/splunk_adm/search?${params.toString()}`;
+  }
   const safeSourcetypes = options.sourcetypes.length
     ? options.sourcetypes.map((st) => `sourcetype="${literal(st, 64)}"`)
     : [];
@@ -401,16 +664,26 @@ export function buildEndpointMobilityRawEventsUrl(options: {
         ? `(${safeSourcetypes.join(" OR ")})`
         : "";
 
+  const macFields = options.bidirectional
+    ? ["mac", "src_mac", "sender_mac", "dest_mac", "target_mac"]
+    : ["mac", "src_mac", "sender_mac"];
+  const ipFields = options.bidirectional
+    ? ["ip", "addr", "src_ip", "sender_ip", "dest_ip", "target_ip", "neighbor"]
+    : ["ip", "addr", "src_ip", "sender_ip", "neighbor"];
+
   const terms: string[] = [];
   for (const mac of options.macs.slice(0, 4)) {
     const m = literal(mac, 64);
-    terms.push(`mac="${m}" OR src_mac="${m}" OR sender_mac="${m}" OR "${m}"`);
+    const macForms = [...new Set([m, ...expandEndpointMacVariants(m)])].map(
+      (v) => literal(v, 64),
+    );
+    for (const v of macForms) {
+      terms.push(...macFields.map((f) => `${f}="${v}"`), `"${v}"`);
+    }
   }
   for (const ip of options.ips.slice(0, 4)) {
     const safeIp = literal(ip, 64);
-    terms.push(
-      `ip="${safeIp}" OR addr="${safeIp}" OR src_ip="${safeIp}" OR sender_ip="${safeIp}"`,
-    );
+    terms.push(...ipFields.map((f) => `${f}="${safeIp}"`));
   }
   if (!terms.length) {
     for (const sw of options.switches.slice(0, 4)) {
@@ -429,10 +702,26 @@ export function buildEndpointMobilityRawEventsUrl(options: {
 }
 
 export type MobilitySourceFamily =
-  "stream_arp" | "nd_endpoints" | "aci_fvcep" | "dme" | "syslog";
+  | "stream_arp"
+  | "nd_endpoints"
+  | "aci_fvcep"
+  | "dme"
+  | "syslog"
+  | "ipv6_ndp"
+  | "sc4snmp_ndp";
+
+export type EndpointMobilityRowSourceKind = MobilitySourceFamily | "mixed";
 
 export type MobilityEventKind =
-  "arp_packet" | "endpoint_state" | "mac_move" | "arp_conflict" | "port_flap";
+  | "arp_packet"
+  | "endpoint_state"
+  | "mac_move"
+  | "arp_conflict"
+  | "port_flap"
+  | "ndp_packet"
+  | "ndp_conflict"
+  | "ra_guard_violation"
+  | "neighbor_table";
 
 export interface NormalizedMobilityEvent {
   id: string;
@@ -443,6 +732,7 @@ export interface NormalizedMobilityEvent {
   mac?: string;
   secondaryMac?: string;
   ips: string[];
+  neighborIp?: string;
   switchName?: string;
   port?: string;
   canonPort?: string;
@@ -453,6 +743,10 @@ export interface NormalizedMobilityEvent {
   anomalyScore?: number;
   moveCountHint?: number;
   arpOpcode?: string;
+  hasNdpFields?: boolean;
+  ndpType?: string;
+  raGuardStatus?: string;
+  raGuardViolation?: boolean;
   tenant?: string;
   displayBd?: string;
   displayEpg?: string;
@@ -476,6 +770,7 @@ export interface EndpointMobilityRow {
   /** URL-safe ID matching `^[A-Za-z0-9._:/-]{1,128}$` (uses `__`, never `->`). */
   id: string;
   attention: boolean;
+  sourceKind: EndpointMobilityRowSourceKind;
   endpointLabel: string;
   primaryMac?: string;
   macs: string[];
@@ -487,6 +782,10 @@ export interface EndpointMobilityRow {
   sourcetypes: string[];
   moveCount: number;
   arpCount: number;
+  ndpCount: number;
+  ndpNsNaCount: number;
+  ndpTypes: string[];
+  raGuardViolationCount: number;
   portFlapCount: number;
   flappingPorts: string[];
   maxAnomalyScore?: number;
@@ -498,6 +797,7 @@ export interface EndpointMobilityRow {
   hasAttachmentCoverage: boolean;
   hasMoveCoverage: boolean;
   hasArpCoverage: boolean;
+  hasNdpCoverage: boolean;
   hasFlapCoverage: boolean;
   status: ProtocolStatus;
   reasons: string[];
@@ -505,6 +805,84 @@ export interface EndpointMobilityRow {
   firstSeen: number;
   indexName: string;
   lastSummary: string;
+}
+
+function isSafeFocusLiteral(value: string): boolean {
+  return (
+    /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(value) ||
+    (value.length <= 128 && LEADING_COLON_IPV6.test(value))
+  );
+}
+const STRICT_IPV4_LABEL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isIpLabel(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (STRICT_IPV4_LABEL_RE.test(trimmed)) return true;
+  return (
+    trimmed.includes(":") && !/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i.test(trimmed)
+  );
+}
+
+/**
+ * Returns true for synthesized ACI vPC pair switch labels (such as
+ * `leaf-101-102` produced from `protpaths-101-102`) that do not match a
+ * physical switch `host` / `nodeName` or single-leaf ACI regex.
+ */
+export function isSynthesizedVpcSwitchName(switchName: string): boolean {
+  return /^(?:leaf|node|paths|protpaths)-\d+(?:-\d+)+$/i.test(
+    switchName.trim(),
+  );
+}
+
+/**
+ * Builds the "Focus endpoint" filter pivot for a selected row without
+ * dropping the evidence that triggered the finding:
+ * - For duplicate-IP conflict groups, pivots on the conflict IP (never a
+ *   single MAC) and omits `device`.
+ * - For MAC moves or multi-switch rows, omits `device` so prior leaves are not
+ *   excluded.
+ * - Omits `device` when the sole switch is a synthesized ACI vPC pair label
+ *   (e.g. `leaf-101-102`).
+ */
+export function buildEndpointMobilityFocusFilter(
+  row: EndpointMobilityRow,
+): ProtocolFilter | undefined {
+  const isConflict =
+    row.macs.length >= 2 ||
+    row.reasons.some((r) => r.startsWith("Duplicate IP"));
+  const isMove =
+    row.moveCount > 0 || row.reasons.some((r) => r.startsWith("MAC move"));
+
+  const conflictIp = isConflict
+    ? ((isIpLabel(row.endpointLabel) ? row.endpointLabel : undefined) ??
+      row.ips[0])
+    : undefined;
+
+  const rawSrc = isConflict
+    ? (conflictIp ?? row.primaryMac ?? row.macs[0])
+    : (row.primaryMac ??
+      row.macs[0] ??
+      row.ips[0] ??
+      (isSafeFocusLiteral(row.endpointLabel) ? row.endpointLabel : undefined));
+
+  const src = rawSrc && isSafeFocusLiteral(rawSrc) ? rawSrc : undefined;
+
+  const singleSwitch = row.switches.length === 1 ? row.switches[0] : undefined;
+  const device =
+    singleSwitch &&
+    !isMove &&
+    !isConflict &&
+    !isSynthesizedVpcSwitchName(singleSwitch) &&
+    isSafeFocusLiteral(singleSwitch)
+      ? singleSwitch
+      : undefined;
+
+  if (!src && !device) return undefined;
+  return {
+    ...(src ? { src } : {}),
+    ...(device ? { device } : {}),
+  };
 }
 
 export interface EndpointMobilityInvestigationResult {
@@ -715,9 +1093,112 @@ function parseAciCepDn(dn: string): {
 const MAC_ANY_RE =
   /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b|\b(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}\b/g;
 const IPV4_ANY_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+const IPV6_ANY_RE =
+  /(?:^|[\s([,])((?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4})(?=$|[\s),\]])/g;
 const SYSLOG_PORT_RE =
   /\b(?:Ethernet|Eth|Port-channel|Po|Vlan|mgmt)\d+(?:\/\d+)*\b/gi;
 const SYSLOG_VLAN_RE = /\bvlan[-_\s]?(\d+)\b/i;
+
+function isMulticastOrUnspecifiedIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  return (
+    lower === "0.0.0.0" ||
+    lower === "::" ||
+    /^ff[0-9a-f]{2}:/.test(lower) ||
+    /^2(?:2[4-9]|3\d)\./.test(lower)
+  );
+}
+
+function parseNdpType(
+  ndpTypeRaw: unknown,
+  icmpv6TypeRaw: unknown,
+): string | undefined {
+  const candidates = [asString(ndpTypeRaw), asString(icmpv6TypeRaw)].filter(
+    Boolean,
+  );
+  for (let i = 0; i < candidates.length; i += 1) {
+    const val = candidates[i].trim().toLowerCase();
+    if (
+      val === "133" ||
+      val === "rs" ||
+      val === "router_solicitation" ||
+      val === "router solicitation" ||
+      val === "router-solicitation"
+    ) {
+      return "RS";
+    }
+    if (
+      val === "134" ||
+      val === "ra" ||
+      val === "router_advertisement" ||
+      val === "router advertisement" ||
+      val === "router-advertisement"
+    ) {
+      return "RA";
+    }
+    if (
+      val === "135" ||
+      val === "ns" ||
+      val === "neighbor_solicitation" ||
+      val === "neighbor solicitation" ||
+      val === "neighbor-solicitation"
+    ) {
+      return "NS";
+    }
+    if (
+      val === "136" ||
+      val === "na" ||
+      val === "neighbor_advertisement" ||
+      val === "neighbor advertisement" ||
+      val === "neighbor-advertisement"
+    ) {
+      return "NA";
+    }
+    if (val === "137" || val === "redirect") {
+      return "Redirect";
+    }
+  }
+  const explicitNdp = asString(ndpTypeRaw);
+  if (explicitNdp) return explicitNdp.toUpperCase();
+  return undefined;
+}
+
+const BENIGN_RA_GUARD_VALUES = new Set<string>([
+  "false",
+  "0",
+  "no",
+  "none",
+  "allow",
+  "allowed",
+  "pass",
+  "passed",
+  "permit",
+  "permitted",
+  "ok",
+]);
+
+function parseRaGuard(raw: unknown): {
+  present: boolean;
+  violation: boolean;
+  label?: string;
+} {
+  const s = asString(raw);
+  if (!s) return { present: false, violation: false };
+  const lower = s.toLowerCase();
+  return {
+    present: true,
+    violation: !BENIGN_RA_GUARD_VALUES.has(lower),
+    label: lower,
+  };
+}
+
+function isSc4snmpNdpRow(row: ProtocolRow, sourcetype: string): boolean {
+  return (
+    sourcetype === "sc4snmp:metric" ||
+    row.ipNetToPhysicalPhysAddress !== undefined ||
+    row.ipNetToPhysicalNetAddress !== undefined
+  );
+}
 
 export function classifyMobilitySyslogEvent(
   category: string,
@@ -725,7 +1206,15 @@ export function classifyMobilitySyslogEvent(
   summary: string,
   severity: number,
 ):
-  | { kind: "mac_move" | "arp_conflict" | "port_flap"; anomaly: boolean }
+  | {
+      kind:
+        | "mac_move"
+        | "arp_conflict"
+        | "port_flap"
+        | "ra_guard_violation"
+        | "ndp_conflict";
+      anomaly: boolean;
+    }
   | undefined {
   const cat = category.toUpperCase();
   if (!MOBILITY_SYSLOG_CATEGORY_SET.has(cat)) {
@@ -733,6 +1222,20 @@ export function classifyMobilitySyslogEvent(
   }
   const mnem = mnemonic.toUpperCase();
   const upperMsg = summary.toUpperCase();
+
+  if (
+    /(RA[_-]?GUARD|RAGUARD|ROGUE[_-]?RA)/.test(mnem) ||
+    /\bRA[-_\s]?GUARD\b|ROGUE\s+RA\b/.test(upperMsg)
+  ) {
+    return { kind: "ra_guard_violation", anomaly: true };
+  }
+
+  if (
+    /(DUP_V6|NDP_DUP|NDP_CONFLICT|DAD_CONFLICT|IPV6_DUP|ND_DUP)/.test(mnem) ||
+    /DUPLICATE\s+IPV6|DAD\s+CONFLICT|NDP\s+CONFLICT/.test(upperMsg)
+  ) {
+    return { kind: "ndp_conflict", anomaly: true };
+  }
 
   if (
     cat === "L2FM" ||
@@ -771,19 +1274,143 @@ export function classifyMobilitySyslogEvent(
 }
 
 /**
- * Normalizes one row from `stream:arp`, `cisco:dc:nd:endpoints`, `cisco:dc:aci:stats`/
+ * Normalizes one row from `stream:arp`, `stream:icmp` (IPv6 NDP), `sc4snmp:metric`
+ * (`IP-MIB.ipNetToPhysicalTable`), `cisco:dc:nd:endpoints`, `cisco:dc:aci:stats`/
  * `cisco:dc:aci:class` (`fvCEp`), `cisco:dc:nexus9k:dme`, or NX-OS/ACI syslog.
  */
 export function normalizeEndpointMobilityRow(
   row: ProtocolRow,
   indexInBatch: number,
+  fallbackTimestamp?: number,
 ): NormalizedMobilityEvent | undefined {
   const sourcetype = asString(row.sourcetype).toLowerCase();
+
+  if (isSc4snmpNdpRow(row, sourcetype)) {
+    // RFC 4293 ipNetToPhysicalType: 2 = invalid (drop stale/invalid neighbor entries).
+    const ndpType = Number(row.ipNetToPhysicalType);
+    if (Number.isInteger(ndpType) && ndpType === 2) return undefined;
+    const timestamp =
+      asEpochSeconds(row._time) ??
+      fallbackTimestamp ??
+      Math.floor(Date.now() / 1000);
+    const mac = normalizeMac(
+      row.ipNetToPhysicalPhysAddress ?? row.mac ?? row.src_mac,
+    );
+    const ips = extractNormalizedIps([
+      row.ipNetToPhysicalNetAddress,
+      row.neighbor,
+      row.ip,
+      row.addr,
+    ]).filter((ip) => !isMulticastOrUnspecifiedIp(ip));
+    if (!mac && !ips.length) return undefined;
+    const switchName =
+      asString(row.host) ||
+      asString(row.switch) ||
+      asString(row.device) ||
+      undefined;
+    const port =
+      asString(row.interface) ||
+      asString(row.interface_name) ||
+      asString(row.port) ||
+      undefined;
+    const vlanVni = normalizeVlanVniLabel({
+      vlan: asString(row.vlan ?? row.vlan_id),
+      vni: asString(row.vni),
+    });
+    return {
+      id: `sc4snmp_ndp:${switchName ?? "host"}:${ips[0] ?? mac}:${timestamp}:${indexInBatch}`,
+      timestamp,
+      sourcetype: sourcetype || "sc4snmp:metric",
+      sourceFamily: "sc4snmp_ndp",
+      kind: "neighbor_table",
+      ...(mac ? { mac } : {}),
+      ips,
+      ...(ips[0] ? { neighborIp: ips[0] } : {}),
+      ...(switchName ? { switchName } : {}),
+      ...(port ? { port, canonPort: canonicalPortKey(port) } : {}),
+      vlanVni,
+      anomaly: false,
+      summary: `SC4SNMP IP-MIB ${ips[0] ?? "?"} (${mac ?? "?"})${switchName ? ` on ${switchName}` : ""}${port ? ` ${port}` : ""}`,
+    };
+  }
+
   const timestamp =
     asEpochSeconds(row._time) ??
     asEpochSeconds(row.createTime) ??
     asEpochSeconds(row.modTs);
   if (!timestamp) return undefined;
+
+  if (sourcetype === "stream:icmp") {
+    const parsedNdpType = parseNdpType(row.ndp_type, row.icmpv6_type);
+    const raGuard = parseRaGuard(row.ra_guard);
+    const hasNdpFields = Boolean(parsedNdpType || raGuard.present);
+    const ndpType = parsedNdpType ?? (raGuard.present ? "RA" : undefined);
+    const mac =
+      normalizeMac(row.src_mac) ??
+      normalizeMac(row.sender_mac) ??
+      normalizeMac(row.mac);
+    const srcIps = extractNormalizedIps([
+      row.src_ip,
+      row.sender_ip,
+      row.ip,
+    ]).filter((ip) => !isMulticastOrUnspecifiedIp(ip));
+    const neighborIps = extractNormalizedIps([
+      row.neighbor,
+      row.target_ip,
+    ]).filter((ip) => !isMulticastOrUnspecifiedIp(ip));
+    const neighborIp = neighborIps[0];
+    const ips =
+      ndpType === "NA"
+        ? [...new Set([...srcIps, ...neighborIps])]
+        : srcIps.length
+          ? srcIps
+          : neighborIps;
+    if (!hasNdpFields && !mac && !ips.length) return undefined;
+    const switchName =
+      asString(row.switch) ||
+      asString(row.leaf) ||
+      asString(row.host) ||
+      undefined;
+    const port =
+      asString(row.interface) ||
+      asString(row.interface_name) ||
+      asString(row.port) ||
+      undefined;
+    const vlanVni = normalizeVlanVniLabel({
+      vlan: asString(row.vlan ?? row.vlan_id),
+      vni: asString(row.vni),
+    });
+    const ipSummary = ips[0] ?? neighborIp ?? "?";
+    const kind: MobilityEventKind = raGuard.violation
+      ? "ra_guard_violation"
+      : hasNdpFields
+        ? "ndp_packet"
+        : "endpoint_state";
+    const summary = raGuard.violation
+      ? `RA Guard ${raGuard.label ?? "violation"} ${ipSummary} (${mac ?? "?"})${port ? ` on ${port}` : ""}`
+      : hasNdpFields
+        ? `NDP ${ndpType ?? "ICMPv6"} ${ipSummary} (${mac ?? "?"})${neighborIp && neighborIp !== ipSummary ? ` → ${neighborIp}` : ""}`
+        : `ICMP ${ipSummary} (${mac ?? "?"}) — NDP fields missing`;
+    return {
+      id: `ndp:${mac ?? ipSummary}:${timestamp}:${indexInBatch}`,
+      timestamp,
+      sourcetype: "stream:icmp",
+      sourceFamily: "ipv6_ndp",
+      kind,
+      ...(mac ? { mac } : {}),
+      ips,
+      ...(neighborIp ? { neighborIp } : {}),
+      ...(switchName ? { switchName } : {}),
+      ...(port ? { port, canonPort: canonicalPortKey(port) } : {}),
+      vlanVni,
+      hasNdpFields,
+      ...(ndpType ? { ndpType } : {}),
+      ...(raGuard.label ? { raGuardStatus: raGuard.label } : {}),
+      ...(raGuard.violation ? { raGuardViolation: true } : {}),
+      anomaly: raGuard.violation,
+      summary,
+    };
+  }
 
   if (sourcetype === "stream:arp") {
     const mac =
@@ -975,17 +1602,28 @@ export function normalizeEndpointMobilityRow(
   const msgIps = (syslogEv.summary.match(IPV4_ANY_RE) ?? [])
     .map((ip) => tryNormalizeIp(ip))
     .filter((ip): ip is string => Boolean(ip));
+  const msgIpv6s: string[] = [];
+  for (const m of syslogEv.summary.matchAll(IPV6_ANY_RE)) {
+    const ip = tryNormalizeIp(m[1]);
+    if (ip && !isMulticastOrUnspecifiedIp(ip)) msgIpv6s.push(ip);
+  }
   const rowIps = extractNormalizedIps([
     row.src_ip,
     row.sender_ip,
     row.ip,
     row.addr,
+    row.neighbor,
     syslogEv.neighborIp,
-  ]);
-  const ips = [...new Set([...rowIps, ...msgIps])];
+  ]).filter((ip) => !isMulticastOrUnspecifiedIp(ip));
+  const ips = [...new Set([...rowIps, ...msgIps, ...msgIpv6s])];
   const mac =
     normalizeMac(row.mac ?? row.src_mac ?? row.sender_mac) ?? msgMacs[0];
   const secondaryMac = msgMacs.find((m) => m !== mac);
+  const raGuard = parseRaGuard(row.ra_guard);
+  const effectiveKind = raGuard.violation
+    ? "ra_guard_violation"
+    : classified.kind;
+  const effectiveAnomaly = raGuard.violation ? true : classified.anomaly;
 
   const msgPorts = syslogEv.summary.match(SYSLOG_PORT_RE) ?? [];
   const rowPort =
@@ -1009,7 +1647,7 @@ export function normalizeEndpointMobilityRow(
     timestamp: syslogEv.timestamp,
     sourcetype: sourcetype || syslogEv.sourceKind,
     sourceFamily: "syslog",
-    kind: classified.kind,
+    kind: effectiveKind,
     ...(mac ? { mac } : {}),
     ...(secondaryMac ? { secondaryMac } : {}),
     ips,
@@ -1018,8 +1656,18 @@ export function normalizeEndpointMobilityRow(
     ...(fromPort ? { fromPort } : {}),
     ...(toPort ? { toPort } : {}),
     vlanVni,
+    ...(effectiveKind === "ra_guard_violation"
+      ? {
+          hasNdpFields: true,
+          ndpType: "RA",
+          raGuardStatus: raGuard.label ?? "violation",
+          raGuardViolation: true,
+        }
+      : effectiveKind === "ndp_conflict"
+        ? { hasNdpFields: true }
+        : {}),
     mnemonic: syslogEv.mnemonic,
-    anomaly: classified.anomaly,
+    anomaly: effectiveAnomaly,
     summary: syslogEv.summary,
   };
 }
@@ -1047,9 +1695,9 @@ function buildSparklineBuckets(
 }
 
 /**
- * Pure aggregation of normalized endpoint mobility & ARP events into
- * flagged-first endpoint rows, 4 single-metric KPIs, SwimlaneTimeline,
- * Switch/Leaf × VLAN/VNI HeatMatrix, and a plain-language verdict.
+ * Pure aggregation of normalized endpoint mobility, ARP, IPv6 NDP, and SC4SNMP
+ * IP-MIB neighbor table events into flagged-first endpoint rows, <=4 single-metric
+ * KPIs, SwimlaneTimeline, Switch/Leaf × VLAN/VNI HeatMatrix, and a plain-language verdict.
  */
 export function buildEndpointMobilityAnalysis(options: {
   events: readonly { event: NormalizedMobilityEvent; indexName: string }[];
@@ -1060,6 +1708,7 @@ export function buildEndpointMobilityAnalysis(options: {
   capped: boolean;
   activeSourceKinds?: readonly EndpointMobilitySourceKind[];
   streamReadiness?: StreamReadinessEntry;
+  missingNdpFieldsObserved?: boolean;
 }): EndpointMobilityInvestigationResult {
   const {
     events: rawEvents,
@@ -1070,6 +1719,7 @@ export function buildEndpointMobilityAnalysis(options: {
     capped,
     activeSourceKinds,
     streamReadiness,
+    missingNdpFieldsObserved,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -1078,6 +1728,9 @@ export function buildEndpointMobilityAnalysis(options: {
   const anyDegraded = anyBlocked || anyUnavailable;
   const anyPartial =
     outcomes.some((o) => o.state === "partial") || capped || anyDegraded;
+
+  const isMissingNdpOnlyEmpty =
+    !rawEvents.length && Boolean(missingNdpFieldsObserved) && !anyDegraded;
 
   if (!rawEvents.length) {
     if (streamReadiness?.state === "estimate_only") {
@@ -1175,6 +1828,27 @@ export function buildEndpointMobilityAnalysis(options: {
         checkedAt: nowSec,
       };
     }
+    if (isMissingNdpOnlyEmpty) {
+      return {
+        verdict:
+          "IPv6 NDP fields (ndp_type, icmpv6_type, ra_guard) are missing from stream:icmp; IPv6 NDP coverage is not available.",
+        verdictStatus: "not_covered",
+        coverageStatus: "not_covered",
+        coverageLabel: "Not covered",
+        kpis: [],
+        rows: [],
+        timeline: [],
+        timelineItemMap: {},
+        matrixRows: [],
+        matrixCols: [],
+        matrixCells: [],
+        outcomes,
+        capped,
+        sourceMode: "none",
+        streamReadiness,
+        checkedAt: nowSec,
+      };
+    }
     return {
       verdict:
         "No endpoint mobility, duplicate IP, or ARP events observed in this UTC window.",
@@ -1231,27 +1905,17 @@ export function buildEndpointMobilityAnalysis(options: {
     inferredKinds.includes("syslog") ||
     familiesPresent.has("syslog");
 
-  const dupIpCovered =
-    hasStreamArpSource ||
-    hasNdSource ||
-    hasAciSource ||
-    hasDmeSource ||
-    hasSyslogSource ||
-    rawEvents.length > 0;
-  const macMoveCovered =
-    hasNdSource || hasAciSource || hasDmeSource || hasSyslogSource;
-  const arpSpikeCovered =
-    hasStreamArpSource || familiesPresent.has("stream_arp");
-  const portFlapCovered = hasSyslogSource;
-  const attachmentCovered =
-    hasNdSource || hasAciSource || hasDmeSource || hasSyslogSource;
-
-  // Step 1: Identify duplicate IPs (>= 2 distinct MACs or explicit syslog ARP conflict)
-  const ipToMacs = new Map<string, Set<string>>();
-  const explicitConflictIps = new Set<string>();
   const portFlapPool: { event: NormalizedMobilityEvent; indexName: string }[] =
     [];
-  const endpointEntries: {
+  const arpMobilityEntries: {
+    event: NormalizedMobilityEvent;
+    indexName: string;
+  }[] = [];
+  const ipv6NdpEntries: {
+    event: NormalizedMobilityEvent;
+    indexName: string;
+  }[] = [];
+  const sc4snmpEntries: {
     event: NormalizedMobilityEvent;
     indexName: string;
   }[] = [];
@@ -1262,7 +1926,123 @@ export function buildEndpointMobilityAnalysis(options: {
       portFlapPool.push(entry);
       continue;
     }
-    endpointEntries.push(entry);
+    if (ev.sourceFamily === "sc4snmp_ndp") {
+      sc4snmpEntries.push(entry);
+      continue;
+    }
+    if (
+      ev.sourceFamily === "ipv6_ndp" ||
+      ev.kind === "ra_guard_violation" ||
+      ev.kind === "ndp_conflict"
+    ) {
+      ipv6NdpEntries.push(entry);
+      continue;
+    }
+    arpMobilityEntries.push(entry);
+  }
+
+  const validNdpEntries = ipv6NdpEntries.filter((e) => e.event.hasNdpFields);
+  const missingNdpRowsOnly =
+    Boolean(missingNdpFieldsObserved) ||
+    (ipv6NdpEntries.length > 0 && validNdpEntries.length === 0);
+
+  const ipv6NdpCovered = validNdpEntries.length > 0;
+  const hasSc4snmpNdpSource =
+    inferredKinds.includes("sc4snmp_ndp") || familiesPresent.has("sc4snmp_ndp");
+  const hasAnyArpMobilitySource =
+    hasStreamArpSource ||
+    hasNdSource ||
+    hasAciSource ||
+    hasDmeSource ||
+    hasSyslogSource ||
+    arpMobilityEntries.length > 0 ||
+    portFlapPool.length > 0;
+
+  // If only stream:icmp rows lacking NDP fields were supplied (and no ARP/ND/ACI/DME/syslog/SC4SNMP rows),
+  // return Not covered rather than falsely claiming "no IPv6 endpoints".
+  if (
+    !validNdpEntries.length &&
+    !arpMobilityEntries.length &&
+    !sc4snmpEntries.length &&
+    !portFlapPool.length &&
+    missingNdpRowsOnly
+  ) {
+    return {
+      verdict:
+        "IPv6 NDP fields (ndp_type, icmpv6_type, ra_guard) are missing from stream:icmp; IPv6 NDP coverage is not available.",
+      verdictStatus: anyPartial ? "attention" : "not_covered",
+      coverageStatus: anyPartial ? "attention" : "not_covered",
+      coverageLabel: "Not covered",
+      kpis: [
+        {
+          id: "duplicate-ips",
+          label: "Duplicate IPs",
+          value: "Not covered",
+          status: "not_covered",
+        },
+        {
+          id: "mac-moves",
+          label: "MAC Moves",
+          value: "Not covered",
+          status: "not_covered",
+        },
+        {
+          id: "ndp-spikes",
+          label: "NDP NS/NA Spikes",
+          value: "Not covered",
+          status: "not_covered",
+        },
+        {
+          id: "ra-guard",
+          label: "RA Guard",
+          value: "Not covered",
+          status: "not_covered",
+        },
+      ],
+      rows: [],
+      timeline: [],
+      timelineItemMap: {},
+      matrixRows: [],
+      matrixCols: [],
+      matrixCells: [],
+      outcomes,
+      capped,
+      sourceMode,
+      streamReadiness,
+      checkedAt: nowSec,
+    };
+  }
+
+  const sc4snmpOnlyMode =
+    hasSc4snmpNdpSource &&
+    !hasAnyArpMobilitySource &&
+    !ipv6NdpCovered &&
+    !inferredKinds.includes("ipv6_ndp");
+
+  const dupIpCovered = sc4snmpOnlyMode
+    ? false
+    : hasAnyArpMobilitySource || ipv6NdpCovered;
+  const macMoveCovered = sc4snmpOnlyMode
+    ? false
+    : hasNdSource || hasAciSource || hasDmeSource || hasSyslogSource;
+  const arpSpikeCovered = sc4snmpOnlyMode
+    ? false
+    : hasStreamArpSource || familiesPresent.has("stream_arp");
+  const portFlapCovered = sc4snmpOnlyMode ? false : hasSyslogSource;
+  const attachmentCovered =
+    hasNdSource ||
+    hasAciSource ||
+    hasDmeSource ||
+    hasSyslogSource ||
+    ipv6NdpCovered ||
+    hasSc4snmpNdpSource;
+
+  // Step 1A: Identify duplicate IPs in ARP/ND/ACI/DME/syslog pool (>= 2 distinct MACs or explicit ARP conflict)
+  const ipToMacs = new Map<string, Set<string>>();
+  const explicitConflictIps = new Set<string>();
+
+  for (const entry of arpMobilityEntries) {
+    const ev = entry.event;
     for (const ip of ev.ips) {
       const set = ipToMacs.get(ip) ?? new Set<string>();
       if (ev.mac) set.add(ev.mac);
@@ -1279,7 +2059,6 @@ export function buildEndpointMobilityAnalysis(options: {
     if (macs.size >= 2) duplicateIpSet.add(ip);
   }
 
-  // If a MAC participates in exactly one duplicate IP, route MAC-only events for that MAC to that IP conflict group.
   const macToDupIps = new Map<string, Set<string>>();
   for (const dupIp of duplicateIpSet) {
     for (const mac of ipToMacs.get(dupIp) ?? []) {
@@ -1289,21 +2068,53 @@ export function buildEndpointMobilityAnalysis(options: {
     }
   }
 
-  // Step 2: Cluster endpoint events into endpoint rows
-  const groups = new Map<
-    string,
-    {
-      id: string;
-      endpointLabel: string;
-      events: NormalizedMobilityEvent[];
-      flaps: NormalizedMobilityEvent[];
-      indexName: string;
-      isConflictIpGroup: boolean;
-      conflictIp?: string;
-    }
-  >();
+  // Step 1B: Identify duplicate IPv6s in isolated IPv6 NDP pool (valid NDP events only)
+  const ndpIpToMacs = new Map<string, Set<string>>();
+  const ndpExplicitConflictIps = new Set<string>();
 
-  for (const entry of endpointEntries) {
+  for (const entry of validNdpEntries) {
+    const ev = entry.event;
+    for (const ip of ev.ips) {
+      const set = ndpIpToMacs.get(ip) ?? new Set<string>();
+      if (ev.mac) set.add(ev.mac);
+      if (ev.secondaryMac) set.add(ev.secondaryMac);
+      ndpIpToMacs.set(ip, set);
+      if (ev.kind === "ndp_conflict" && ev.anomaly) {
+        ndpExplicitConflictIps.add(ip);
+      }
+    }
+  }
+
+  const ndpDuplicateIpSet = new Set<string>(ndpExplicitConflictIps);
+  for (const [ip, macs] of ndpIpToMacs.entries()) {
+    if (macs.size >= 2) ndpDuplicateIpSet.add(ip);
+  }
+
+  const ndpMacToDupIps = new Map<string, Set<string>>();
+  for (const dupIp of ndpDuplicateIpSet) {
+    for (const mac of ndpIpToMacs.get(dupIp) ?? []) {
+      const s = ndpMacToDupIps.get(mac) ?? new Set<string>();
+      s.add(dupIp);
+      ndpMacToDupIps.set(mac, s);
+    }
+  }
+
+  type ClusterBucket = "arp_mobility" | "ipv6_ndp" | "sc4snmp_ndp";
+  interface MobilityGroup {
+    id: string;
+    bucket: ClusterBucket;
+    endpointLabel: string;
+    events: NormalizedMobilityEvent[];
+    flaps: NormalizedMobilityEvent[];
+    indexName: string;
+    isConflictIpGroup: boolean;
+    conflictIp?: string;
+  }
+
+  // Step 2: Cluster endpoint events into isolated buckets (ARP row IDs never collide with NDP/SC4SNMP)
+  const groups = new Map<string, MobilityGroup>();
+
+  for (const entry of arpMobilityEntries) {
     const ev = entry.event;
     const dupIp = ev.ips.find((ip) => duplicateIpSet.has(ip));
     let key: string;
@@ -1347,12 +2158,98 @@ export function buildEndpointMobilityAnalysis(options: {
     } else {
       groups.set(key, {
         id,
+        bucket: "arp_mobility",
         endpointLabel,
         events: [ev],
         flaps: [],
         indexName: entry.indexName,
         isConflictIpGroup,
         conflictIp,
+      });
+    }
+  }
+
+  for (const entry of validNdpEntries) {
+    const ev = entry.event;
+    const dupIp = ev.ips.find((ip) => ndpDuplicateIpSet.has(ip));
+    let key: string;
+    let id: string;
+    let endpointLabel: string;
+    let isConflictIpGroup = false;
+    let conflictIp: string | undefined;
+
+    if (dupIp) {
+      key = `ndp_ip:${dupIp}`;
+      id = buildEndpointRowId("ndp_ip", dupIp);
+      endpointLabel = dupIp;
+      isConflictIpGroup = true;
+      conflictIp = dupIp;
+    } else if (
+      ev.mac &&
+      !ev.ips.length &&
+      ndpMacToDupIps.get(ev.mac)?.size === 1
+    ) {
+      const linkedIp = [...ndpMacToDupIps.get(ev.mac)!][0];
+      key = `ndp_ip:${linkedIp}`;
+      id = buildEndpointRowId("ndp_ip", linkedIp);
+      endpointLabel = linkedIp;
+      isConflictIpGroup = true;
+      conflictIp = linkedIp;
+    } else if (ev.mac) {
+      key = `ndp_mac:${ev.mac}`;
+      id = buildEndpointRowId("ndp_mac", ev.mac);
+      endpointLabel = ev.mac;
+    } else if (ev.ips[0]) {
+      key = `ndp_ip:${ev.ips[0]}`;
+      id = buildEndpointRowId("ndp_ip", ev.ips[0]);
+      endpointLabel = ev.ips[0];
+    } else if (ev.switchName || ev.port) {
+      const sw = ev.switchName ?? "switch";
+      const port = ev.port ?? "port";
+      const prefix = ev.kind === "ra_guard_violation" ? "ra_guard" : "ndp_sw";
+      key = `${prefix}:${sw}:${canonicalPortKey(port)}`;
+      id = buildEndpointRowId(prefix, `${sw}__${port}`);
+      endpointLabel = `${shortenDeviceLabel(sw)} ${port}`;
+    } else {
+      continue;
+    }
+
+    const existing = groups.get(key);
+    if (existing) {
+      existing.events.push(ev);
+    } else {
+      groups.set(key, {
+        id,
+        bucket: "ipv6_ndp",
+        endpointLabel,
+        events: [ev],
+        flaps: [],
+        indexName: entry.indexName,
+        isConflictIpGroup,
+        conflictIp,
+      });
+    }
+  }
+
+  for (const entry of sc4snmpEntries) {
+    const ev = entry.event;
+    const hostKey = ev.switchName ?? "host";
+    const entityKey = ev.ips[0] ?? ev.mac;
+    if (!entityKey) continue;
+    const key = `sc4snmp_ndp:${hostKey}:${entityKey}`;
+    const id = buildEndpointRowId("sc4snmp_ndp", `${hostKey}__${entityKey}`);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.events.push(ev);
+    } else {
+      groups.set(key, {
+        id,
+        bucket: "sc4snmp_ndp",
+        endpointLabel: entityKey,
+        events: [ev],
+        flaps: [],
+        indexName: entry.indexName,
+        isConflictIpGroup: false,
       });
     }
   }
@@ -1372,6 +2269,7 @@ export function buildEndpointMobilityAnalysis(options: {
     let matchedAny = false;
     if (flapSwitch && flapPortKey) {
       for (const group of groups.values()) {
+        if (group.bucket === "sc4snmp_ndp") continue;
         const matchesEndpoint = group.events.some(
           (ev) =>
             ev.switchName &&
@@ -1402,6 +2300,7 @@ export function buildEndpointMobilityAnalysis(options: {
     } else {
       groups.set(key, {
         id: buildEndpointRowId("port", `${sw}__${port}`),
+        bucket: "arp_mobility",
         endpointLabel: `${shortenDeviceLabel(sw)} ${port}`,
         events: [],
         flaps: [ev],
@@ -1416,6 +2315,8 @@ export function buildEndpointMobilityAnalysis(options: {
   let totalDuplicateIps = 0;
   let totalMacMoves = 0;
   let totalArpSpikes = 0;
+  let totalNdpSpikes = 0;
+  let totalRaGuardViolations = 0;
   const totalPortFlapEvents = portFlapPool.filter(
     (e) => e.event.anomaly,
   ).length;
@@ -1431,6 +2332,19 @@ export function buildEndpointMobilityAnalysis(options: {
     for (const ev of allGroupEvents) {
       rowIdByEventId.set(ev.id, group.id);
     }
+
+    const families = new Set<MobilitySourceFamily>(
+      allGroupEvents.map((e) => e.sourceFamily),
+    );
+    const rowSourceKind: EndpointMobilityRowSourceKind =
+      families.size > 1
+        ? "mixed"
+        : ([...families][0] ??
+          (group.bucket === "ipv6_ndp"
+            ? "ipv6_ndp"
+            : group.bucket === "sc4snmp_ndp"
+              ? "sc4snmp_ndp"
+              : "syslog"));
 
     const macs = [
       ...new Set(
@@ -1485,7 +2399,11 @@ export function buildEndpointMobilityAnalysis(options: {
         const label = `${shortenDeviceLabel(ev.switchName)} ${ev.port}`;
         if (!attachments.includes(label)) attachments.push(label);
         const attachKey = `${shortenDeviceLabel(ev.switchName).toLowerCase()}|${ev.canonPort ?? canonicalPortKey(ev.port)}`;
-        if (prevAttachKey !== undefined && prevAttachKey !== attachKey) {
+        if (
+          group.bucket !== "sc4snmp_ndp" &&
+          prevAttachKey !== undefined &&
+          prevAttachKey !== attachKey
+        ) {
           attachmentTransitions += 1;
         }
         if (
@@ -1503,7 +2421,11 @@ export function buildEndpointMobilityAnalysis(options: {
           });
         }
         prevAttachKey = attachKey;
-      } else if (ev.switchName && ev.sourceFamily !== "stream_arp") {
+      } else if (
+        ev.switchName &&
+        ev.sourceFamily !== "stream_arp" &&
+        ev.sourceFamily !== "ipv6_ndp"
+      ) {
         const label = shortenDeviceLabel(ev.switchName);
         if (!attachments.includes(label)) attachments.push(label);
       }
@@ -1517,15 +2439,35 @@ export function buildEndpointMobilityAnalysis(options: {
     const hasExplicitMoveEvent = chronological.some(
       (ev) => ev.kind === "mac_move" && ev.anomaly,
     );
-    const moveCount = Math.max(
-      attachmentTransitions,
-      explicitMoves,
-      hasExplicitMoveEvent ? 1 : 0,
-    );
+    const moveCount =
+      group.bucket === "sc4snmp_ndp"
+        ? 0
+        : Math.max(
+            attachmentTransitions,
+            explicitMoves,
+            hasExplicitMoveEvent ? 1 : 0,
+          );
 
     const arpCount = chronological.filter(
       (e) => e.sourceFamily === "stream_arp",
     ).length;
+    const ndpEvents = chronological.filter((e) => e.hasNdpFields);
+    const ndpCount = ndpEvents.length;
+    const ndpNsNaCount = ndpEvents.filter(
+      (e) => e.ndpType === "NS" || e.ndpType === "NA",
+    ).length;
+    const ndpTypes = [
+      ...new Set(
+        ndpEvents.map((e) => e.ndpType).filter((t): t is string => Boolean(t)),
+      ),
+    ];
+    const raGuardViolations = chronological.filter(
+      (e) => e.raGuardViolation || e.kind === "ra_guard_violation",
+    );
+    const raGuardViolationCount = raGuardViolations.length;
+    if (raGuardViolationCount > 0) {
+      totalRaGuardViolations += raGuardViolationCount;
+    }
 
     const anomalyFlaps = group.flaps.filter((f) => f.anomaly);
     const portFlapCount = anomalyFlaps.length;
@@ -1549,66 +2491,102 @@ export function buildEndpointMobilityAnalysis(options: {
       : undefined;
 
     const reasons: string[] = [];
-    const hasDuplicateIp =
-      group.isConflictIpGroup ||
-      macs.length >= 2 ||
-      chronological.some((e) => e.kind === "arp_conflict" && e.anomaly);
 
-    if (hasDuplicateIp) {
-      totalDuplicateIps += 1;
-      const targetIp = group.conflictIp ?? ips[0] ?? group.endpointLabel;
-      const deletedMacs = new Set(
-        chronological
-          .filter((e) => e.modType === "deletion" && e.mac)
-          .map((e) => e.mac!),
-      );
-      if (macs.length >= 2) {
-        const macDetails = macs.map((m) =>
-          deletedMacs.has(m) ? `${m} (deleted)` : m,
+    if (group.bucket !== "sc4snmp_ndp") {
+      const hasDuplicateIp =
+        group.isConflictIpGroup ||
+        macs.length >= 2 ||
+        chronological.some(
+          (e) =>
+            (e.kind === "arp_conflict" || e.kind === "ndp_conflict") &&
+            e.anomaly,
         );
-        reasons.push(
-          `Duplicate IP ${targetIp} across ${macs.length} MACs (${macDetails.join(", ")})`,
+
+      if (hasDuplicateIp) {
+        totalDuplicateIps += 1;
+        const targetIp = group.conflictIp ?? ips[0] ?? group.endpointLabel;
+        const deletedMacs = new Set(
+          chronological
+            .filter((e) => e.modType === "deletion" && e.mac)
+            .map((e) => e.mac!),
         );
-      } else {
-        reasons.push(`Duplicate IP / ARP conflict reported for ${targetIp}`);
+        const dupPrefix =
+          group.bucket === "ipv6_ndp" ? "Duplicate IPv6" : "Duplicate IP";
+        if (macs.length >= 2) {
+          const macDetails = macs.map((m) =>
+            deletedMacs.has(m) ? `${m} (deleted)` : m,
+          );
+          reasons.push(
+            `${dupPrefix} ${targetIp} across ${macs.length} MACs (${macDetails.join(", ")})`,
+          );
+        } else {
+          reasons.push(
+            `${dupPrefix} / ${group.bucket === "ipv6_ndp" ? "NDP" : "ARP"} conflict reported for ${targetIp}`,
+          );
+        }
       }
-    }
 
-    if (moveCount >= thresholds.macMoveWarnCount && moveCount > 0) {
-      totalMacMoves += moveCount;
-      reasons.push(
-        attachments.length >= 2
-          ? `MAC moved across ${attachments.length} attachments (${attachments.join(" → ")})`
-          : `MAC move observed (${moveCount} ${moveCount === 1 ? "move" : "moves"})`,
-      );
-    }
+      if (raGuardViolationCount > 0) {
+        const raPorts = [
+          ...new Set(
+            raGuardViolations
+              .map((e) =>
+                e.switchName && e.port
+                  ? `${shortenDeviceLabel(e.switchName)} ${e.port}`
+                  : (e.port ?? e.switchName),
+              )
+              .filter((p): p is string => Boolean(p)),
+          ),
+        ];
+        reasons.push(
+          `RA Guard violation (${raGuardViolationCount} ${raGuardViolationCount === 1 ? "event" : "events"}${raPorts.length ? ` on ${raPorts.join(", ")}` : ""})`,
+        );
+      }
 
-    if (
-      maxAnomalyScore !== undefined &&
-      maxAnomalyScore >= thresholds.anomalyScoreWarn
-    ) {
-      reasons.push(
-        `ND anomaly score ${Math.round(maxAnomalyScore)} (≥ ${thresholds.anomalyScoreWarn})`,
-      );
-    }
+      if (moveCount >= thresholds.macMoveWarnCount && moveCount > 0) {
+        totalMacMoves += moveCount;
+        reasons.push(
+          attachments.length >= 2
+            ? `MAC moved across ${attachments.length} attachments (${attachments.join(" → ")})`
+            : `MAC move observed (${moveCount} ${moveCount === 1 ? "move" : "moves"})`,
+        );
+      }
 
-    if (arpSpikeCovered && arpCount >= thresholds.arpSpikeWarnCount) {
-      totalArpSpikes += 1;
-      reasons.push(
-        `ARP rate spike: ${arpCount} packets in window (≥ ${thresholds.arpSpikeWarnCount})`,
-      );
-    }
+      if (
+        maxAnomalyScore !== undefined &&
+        maxAnomalyScore >= thresholds.anomalyScoreWarn
+      ) {
+        reasons.push(
+          `ND anomaly score ${Math.round(maxAnomalyScore)} (≥ ${thresholds.anomalyScoreWarn})`,
+        );
+      }
 
-    if (
-      portFlapCount > 0 &&
-      (portFlapCount >= thresholds.portFlapWarnCount ||
-        moveCount > 0 ||
-        hasDuplicateIp ||
-        chronological.length === 0)
-    ) {
-      reasons.push(
-        `Port flap correlation: ${portFlapCount} link ${portFlapCount === 1 ? "flap" : "flaps"}${flappingPorts.length ? ` on ${flappingPorts.join(", ")}` : ""}`,
-      );
+      if (arpSpikeCovered && arpCount >= thresholds.arpSpikeWarnCount) {
+        totalArpSpikes += 1;
+        reasons.push(
+          `ARP rate spike: ${arpCount} packets in window (≥ ${thresholds.arpSpikeWarnCount})`,
+        );
+      }
+
+      if (ipv6NdpCovered && ndpNsNaCount >= thresholds.arpSpikeWarnCount) {
+        totalNdpSpikes += 1;
+        reasons.push(
+          `ICMPv6 NS/NA rate spike: ${ndpNsNaCount} packets in window (≥ ${thresholds.arpSpikeWarnCount})`,
+        );
+      }
+
+      if (
+        portFlapCount > 0 &&
+        (portFlapCount >= thresholds.portFlapWarnCount ||
+          moveCount > 0 ||
+          hasDuplicateIp ||
+          raGuardViolationCount > 0 ||
+          chronological.length === 0)
+      ) {
+        reasons.push(
+          `Port flap correlation: ${portFlapCount} link ${portFlapCount === 1 ? "flap" : "flaps"}${flappingPorts.length ? ` on ${flappingPorts.join(", ")}` : ""}`,
+        );
+      }
     }
 
     const attention = reasons.length > 0;
@@ -1616,18 +2594,28 @@ export function buildEndpointMobilityAnalysis(options: {
     const timestamps = allGroupEvents.map((e) => e.timestamp);
     const rep = allGroupEvents.find((e) => e.anomaly) ?? allGroupEvents[0];
 
-    const rowHasIpCoverage =
-      chronological.length > 0 && (dupIpCovered || ips.length > 0);
-    const rowHasAttachmentCoverage =
-      attachmentCovered || attachments.length > 0;
-    const rowHasMoveCoverage = macMoveCovered && chronological.length > 0;
+    const isSc4snmpBucket = group.bucket === "sc4snmp_ndp";
+    const rowHasIpCoverage = isSc4snmpBucket
+      ? ips.length > 0
+      : chronological.length > 0 && (dupIpCovered || ips.length > 0);
+    const rowHasAttachmentCoverage = isSc4snmpBucket
+      ? attachments.length > 0
+      : attachmentCovered || attachments.length > 0;
+    const rowHasMoveCoverage =
+      !isSc4snmpBucket && macMoveCovered && chronological.length > 0;
     const rowHasArpCoverage =
-      (arpSpikeCovered || arpCount > 0) && chronological.length > 0;
-    const rowHasFlapCoverage = portFlapCovered || portFlapCount > 0;
+      !isSc4snmpBucket &&
+      (arpSpikeCovered || arpCount > 0) &&
+      chronological.length > 0;
+    const rowHasNdpCoverage =
+      !isSc4snmpBucket && ndpCount > 0 && chronological.length > 0;
+    const rowHasFlapCoverage =
+      !isSc4snmpBucket && (portFlapCovered || portFlapCount > 0);
 
     rows.push({
       id: group.id,
       attention,
+      sourceKind: rowSourceKind,
       endpointLabel: group.endpointLabel,
       ...(macs[0] ? { primaryMac: macs[0] } : {}),
       macs,
@@ -1639,6 +2627,10 @@ export function buildEndpointMobilityAnalysis(options: {
       sourcetypes,
       moveCount,
       arpCount,
+      ndpCount,
+      ndpNsNaCount,
+      ndpTypes,
+      raGuardViolationCount,
       portFlapCount,
       flappingPorts,
       ...(maxAnomalyScore !== undefined ? { maxAnomalyScore } : {}),
@@ -1658,6 +2650,7 @@ export function buildEndpointMobilityAnalysis(options: {
       hasAttachmentCoverage: rowHasAttachmentCoverage,
       hasMoveCoverage: rowHasMoveCoverage,
       hasArpCoverage: rowHasArpCoverage,
+      hasNdpCoverage: rowHasNdpCoverage,
       hasFlapCoverage: rowHasFlapCoverage,
       status,
       reasons,
@@ -1673,8 +2666,13 @@ export function buildEndpointMobilityAnalysis(options: {
     if (a.reasons.length !== b.reasons.length) {
       return b.reasons.length - a.reasons.length;
     }
+    if (a.raGuardViolationCount !== b.raGuardViolationCount) {
+      return b.raGuardViolationCount - a.raGuardViolationCount;
+    }
     if (a.moveCount !== b.moveCount) return b.moveCount - a.moveCount;
-    if (a.arpCount !== b.arpCount) return b.arpCount - a.arpCount;
+    if (a.arpCount + a.ndpCount !== b.arpCount + b.ndpCount) {
+      return b.arpCount + b.ndpCount - (a.arpCount + a.ndpCount);
+    }
     return b.lastSeen - a.lastSeen;
   });
 
@@ -1685,8 +2683,13 @@ export function buildEndpointMobilityAnalysis(options: {
     earliest,
     latest,
     (ev) =>
-      ev.ips.some((ip) => duplicateIpSet.has(ip)) ||
-      (ev.kind === "arp_conflict" && ev.anomaly),
+      (ev.sourceFamily !== "sc4snmp_ndp" &&
+        (ev.ips.some(
+          (ip) => duplicateIpSet.has(ip) || ndpDuplicateIpSet.has(ip),
+        ) ||
+          ((ev.kind === "arp_conflict" || ev.kind === "ndp_conflict") &&
+            ev.anomaly))) ||
+      false,
   );
   const moveSpark = buildSparklineBuckets(
     allFlat,
@@ -1700,6 +2703,12 @@ export function buildEndpointMobilityAnalysis(options: {
     latest,
     (ev) => ev.sourceFamily === "stream_arp",
   );
+  const ndpSpark = buildSparklineBuckets(allFlat, earliest, latest, (ev) =>
+    Boolean(ev.hasNdpFields && (ev.ndpType === "NS" || ev.ndpType === "NA")),
+  );
+  const raGuardSpark = buildSparklineBuckets(allFlat, earliest, latest, (ev) =>
+    Boolean(ev.raGuardViolation || ev.kind === "ra_guard_violation"),
+  );
   const flapSpark = buildSparklineBuckets(
     allFlat,
     earliest,
@@ -1707,8 +2716,103 @@ export function buildEndpointMobilityAnalysis(options: {
     (ev) => ev.kind === "port_flap" && ev.anomaly,
   );
 
-  const observedIpCount = rows.reduce((sum, r) => sum + r.ips.length, 0);
-  const dupIpHasObservedIps = dupIpCovered && observedIpCount > 0;
+  const observedConflictIpCount = rows
+    .filter((r) => r.sourceKind !== "sc4snmp_ndp")
+    .reduce((sum, r) => sum + r.ips.length, 0);
+  const dupIpHasObservedIps = dupIpCovered && observedConflictIpCount > 0;
+
+  const hasIpv6NdpContext =
+    ipv6NdpCovered || inferredKinds.includes("ipv6_ndp");
+  const showCombinedSpikes = hasIpv6NdpContext && arpSpikeCovered;
+  const showNdpOnlySpikes = hasIpv6NdpContext && !arpSpikeCovered;
+  const showRaGuardKpi =
+    hasIpv6NdpContext && (!portFlapCovered || totalRaGuardViolations > 0);
+
+  const spikeKpi: ProtocolKpi = showNdpOnlySpikes
+    ? {
+        id: "ndp-spikes",
+        label: "NDP NS/NA Spikes",
+        value: ipv6NdpCovered ? formatCount(totalNdpSpikes) : "Not covered",
+        ...(ipv6NdpCovered
+          ? { unit: totalNdpSpikes === 1 ? "spike" : "spikes" }
+          : {}),
+        status: !ipv6NdpCovered
+          ? "not_covered"
+          : totalNdpSpikes > 0
+            ? "attention"
+            : "ok",
+        ...(ipv6NdpCovered && ndpSpark.length ? { sparkline: ndpSpark } : {}),
+      }
+    : showCombinedSpikes
+      ? {
+          id: "arp-ndp-spikes",
+          label: "ARP / NDP Spikes",
+          value: formatCount(totalArpSpikes + totalNdpSpikes),
+          unit: totalArpSpikes + totalNdpSpikes === 1 ? "spike" : "spikes",
+          status: totalArpSpikes + totalNdpSpikes > 0 ? "attention" : "ok",
+          ...(arpSpark.length ? { sparkline: arpSpark } : {}),
+        }
+      : {
+          id: "arp-spikes",
+          label: "ARP Rate Spikes",
+          value: arpSpikeCovered ? formatCount(totalArpSpikes) : "Not covered",
+          ...(arpSpikeCovered
+            ? { unit: totalArpSpikes === 1 ? "spike" : "spikes" }
+            : {}),
+          status: !arpSpikeCovered
+            ? "not_covered"
+            : totalArpSpikes > 0
+              ? "attention"
+              : "ok",
+          ...(arpSpikeCovered && arpSpark.length
+            ? { sparkline: arpSpark }
+            : {}),
+          ...(streamReadiness?.state === "estimate_only"
+            ? { hint: streamReadiness.detail }
+            : {}),
+        };
+
+  const fourthKpi: ProtocolKpi = showRaGuardKpi
+    ? {
+        id: "ra-guard",
+        label: "RA Guard",
+        value: ipv6NdpCovered
+          ? formatCount(totalRaGuardViolations)
+          : "Not covered",
+        ...(ipv6NdpCovered
+          ? {
+              unit: totalRaGuardViolations === 1 ? "violation" : "violations",
+            }
+          : {}),
+        status: !ipv6NdpCovered
+          ? "not_covered"
+          : totalRaGuardViolations > 0
+            ? "attention"
+            : "ok",
+        ...(ipv6NdpCovered && raGuardSpark.length
+          ? { sparkline: raGuardSpark }
+          : {}),
+      }
+    : {
+        id: "port-flaps",
+        label: "Port Flaps",
+        value: portFlapCovered
+          ? formatCount(totalPortFlapEvents)
+          : "Not covered",
+        ...(portFlapCovered
+          ? { unit: totalPortFlapEvents === 1 ? "flap" : "flaps" }
+          : {}),
+        status: !portFlapCovered
+          ? "not_covered"
+          : totalPortFlapEvents >= thresholds.portFlapWarnCount ||
+              (totalPortFlapEvents > 0 &&
+                rows.some((r) => r.attention && r.portFlapCount > 0))
+            ? "attention"
+            : "ok",
+        ...(portFlapCovered && flapSpark.length
+          ? { sparkline: flapSpark }
+          : {}),
+      };
 
   const kpis: ProtocolKpi[] = [
     {
@@ -1716,7 +2820,7 @@ export function buildEndpointMobilityAnalysis(options: {
       label: "Duplicate IPs",
       value: !dupIpCovered
         ? "Not covered"
-        : observedIpCount === 0
+        : observedConflictIpCount === 0
           ? "None observed"
           : formatCount(totalDuplicateIps),
       ...(dupIpHasObservedIps
@@ -1724,7 +2828,7 @@ export function buildEndpointMobilityAnalysis(options: {
         : {}),
       status: !dupIpCovered
         ? "not_covered"
-        : observedIpCount === 0
+        : observedConflictIpCount === 0
           ? "none_observed"
           : totalDuplicateIps > 0
             ? "attention"
@@ -1747,39 +2851,8 @@ export function buildEndpointMobilityAnalysis(options: {
           : "ok",
       ...(macMoveCovered && moveSpark.length ? { sparkline: moveSpark } : {}),
     },
-    {
-      id: "arp-spikes",
-      label: "ARP Rate Spikes",
-      value: arpSpikeCovered ? formatCount(totalArpSpikes) : "Not covered",
-      ...(arpSpikeCovered
-        ? { unit: totalArpSpikes === 1 ? "spike" : "spikes" }
-        : {}),
-      status: !arpSpikeCovered
-        ? "not_covered"
-        : totalArpSpikes > 0
-          ? "attention"
-          : "ok",
-      ...(arpSpikeCovered && arpSpark.length ? { sparkline: arpSpark } : {}),
-      ...(streamReadiness?.state === "estimate_only"
-        ? { hint: streamReadiness.detail }
-        : {}),
-    },
-    {
-      id: "port-flaps",
-      label: "Port Flaps",
-      value: portFlapCovered ? formatCount(totalPortFlapEvents) : "Not covered",
-      ...(portFlapCovered
-        ? { unit: totalPortFlapEvents === 1 ? "flap" : "flaps" }
-        : {}),
-      status: !portFlapCovered
-        ? "not_covered"
-        : totalPortFlapEvents >= thresholds.portFlapWarnCount ||
-            (totalPortFlapEvents > 0 &&
-              rows.some((r) => r.attention && r.portFlapCount > 0))
-          ? "attention"
-          : "ok",
-      ...(portFlapCovered && flapSpark.length ? { sparkline: flapSpark } : {}),
-    },
+    spikeKpi,
+    fourthKpi,
   ];
 
   // Step 6: SwimlaneTimeline (preserve IPv4 & IPv6 intact via shortenDeviceLabel)
@@ -1799,24 +2872,35 @@ export function buildEndpointMobilityAnalysis(options: {
     const rowId = rowIdByEventId.get(ev.id)!;
     const ownerRow = rowById.get(rowId)!;
     timelineItemMap[ev.id] = rowId;
-    const isDupIpEvent = ev.ips.some((ip) => duplicateIpSet.has(ip));
+    const isDupIpEvent =
+      ev.sourceFamily !== "sc4snmp_ndp" &&
+      ev.ips.some((ip) => duplicateIpSet.has(ip) || ndpDuplicateIpSet.has(ip));
     const isAttentionEvent =
       ev.anomaly ||
       isDupIpEvent ||
       (ownerRow.attention &&
         ev.sourceFamily === "stream_arp" &&
-        ownerRow.arpCount >= thresholds.arpSpikeWarnCount);
+        ownerRow.arpCount >= thresholds.arpSpikeWarnCount) ||
+      (ownerRow.attention &&
+        Boolean(ev.hasNdpFields) &&
+        ownerRow.ndpNsNaCount >= thresholds.arpSpikeWarnCount);
     const lane = shortenDeviceLabel(ownerRow.endpointLabel);
     const label =
       ev.kind === "port_flap"
         ? `${ev.mnemonic ?? "PORT_FLAP"} (${ev.port ?? "port"})`
-        : ev.kind === "mac_move"
-          ? `MAC move (${ev.port ?? ev.switchName ?? ownerRow.endpointLabel})`
-          : isDupIpEvent
-            ? `Dup IP ${ev.mac ?? ev.ips[0] ?? ""}`.trim()
-            : ev.sourceFamily === "stream_arp"
-              ? `ARP ${ev.arpOpcode ?? "PKT"}`
-              : `${ev.modType ?? "seen"} (${ev.port ?? ev.switchName ?? "fabric"})`;
+        : ev.kind === "ra_guard_violation"
+          ? `RA Guard (${ev.port ?? ev.switchName ?? "port"})`
+          : ev.kind === "mac_move"
+            ? `MAC move (${ev.port ?? ev.switchName ?? ownerRow.endpointLabel})`
+            : isDupIpEvent
+              ? `${ev.sourceFamily === "ipv6_ndp" || ev.kind === "ndp_conflict" ? "Dup IPv6" : "Dup IP"} ${ev.mac ?? ev.ips[0] ?? ""}`.trim()
+              : ev.sourceFamily === "stream_arp"
+                ? `ARP ${ev.arpOpcode ?? "PKT"}`
+                : ev.sourceFamily === "ipv6_ndp"
+                  ? `NDP ${ev.ndpType ?? "ICMPv6"}`
+                  : ev.sourceFamily === "sc4snmp_ndp"
+                    ? `IP-MIB ${ev.ips[0] ?? ev.mac ?? "entry"}`
+                    : `${ev.modType ?? "seen"} (${ev.port ?? ev.switchName ?? "fabric"})`;
     return {
       id: ev.id,
       lane,
@@ -1888,15 +2972,21 @@ export function buildEndpointMobilityAnalysis(options: {
       if (!stat) continue;
       const isAttn = stat.attentionReasons.length > 0;
       const leadReason = stat.attentionReasons[0] ?? "";
-      const cellTag = leadReason.startsWith("Duplicate IP")
-        ? "dup IP"
-        : leadReason.startsWith("MAC move")
-          ? "MAC move"
-          : leadReason.startsWith("ARP rate")
-            ? "ARP spike"
-            : leadReason.startsWith("Port flap")
-              ? "port flap"
-              : "alert";
+      const cellTag = leadReason.startsWith("Duplicate IPv6")
+        ? "dup IPv6"
+        : leadReason.startsWith("Duplicate IP")
+          ? "dup IP"
+          : leadReason.startsWith("RA Guard")
+            ? "RA Guard"
+            : leadReason.startsWith("MAC move")
+              ? "MAC move"
+              : leadReason.startsWith("ARP rate")
+                ? "ARP spike"
+                : leadReason.startsWith("ICMPv6 NS/NA")
+                  ? "NDP spike"
+                  : leadReason.startsWith("Port flap")
+                    ? "port flap"
+                    : "alert";
       matrixCells.push({
         row: sw,
         col: vlan,
@@ -1921,15 +3011,20 @@ export function buildEndpointMobilityAnalysis(options: {
     // Strip threshold parenthetical `(≥ N)` from verdict text per UX contract
     const rawLeadReason = lead.reasons[0] ?? lead.lastSummary;
     const cleanLeadReason = rawLeadReason.replace(/\s*\(≥\s*\d+\)/g, "");
-    const lowerLead = cleanLeadReason.startsWith("Duplicate IP")
-      ? `duplicate IP${cleanLeadReason.slice("Duplicate IP".length)}`
-      : cleanLeadReason.startsWith("ARP rate spike")
-        ? `ARP rate spike${cleanLeadReason.slice("ARP rate spike".length)}`
-        : cleanLeadReason.startsWith("Port flap")
-          ? `port flap${cleanLeadReason.slice("Port flap".length)}`
-          : cleanLeadReason;
+    const lowerLead = cleanLeadReason.startsWith("Duplicate IPv6")
+      ? `duplicate IPv6${cleanLeadReason.slice("Duplicate IPv6".length)}`
+      : cleanLeadReason.startsWith("Duplicate IP")
+        ? `duplicate IP${cleanLeadReason.slice("Duplicate IP".length)}`
+        : cleanLeadReason.startsWith("ARP rate spike")
+          ? `ARP rate spike${cleanLeadReason.slice("ARP rate spike".length)}`
+          : cleanLeadReason.startsWith("Port flap")
+            ? `port flap${cleanLeadReason.slice("Port flap".length)}`
+            : cleanLeadReason;
     verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "endpoint needs" : "endpoints need"} attention: ${lowerLead}.`;
     verdictStatus = "attention";
+  } else if (sc4snmpOnlyMode) {
+    verdict = `${rows.length} IP-MIB neighbor table ${rows.length === 1 ? "entry" : "entries"} observed (context only) — duplicate IPs, MAC moves, ARP/NDP spikes, port flaps not covered.`;
+    verdictStatus = "ok";
   } else {
     const checked: string[] = [];
     const missing: string[] = [];
@@ -1938,15 +3033,19 @@ export function buildEndpointMobilityAnalysis(options: {
     if (macMoveCovered) checked.push("MAC moves");
     else missing.push("MAC moves");
     if (arpSpikeCovered) checked.push("ARP spikes");
-    else missing.push("ARP spikes");
+    else if (!hasIpv6NdpContext) missing.push("ARP spikes");
+    if (ipv6NdpCovered) checked.push("NDP spikes", "RA Guard violations");
+    else if (inferredKinds.includes("ipv6_ndp") || missingNdpRowsOnly) {
+      missing.push("IPv6 NDP");
+    }
     if (portFlapCovered) checked.push("port flaps");
-    else missing.push("port flaps");
+    else if (!showRaGuardKpi) missing.push("port flaps");
     const scopePrefix = capped
       ? `First ${rows.length} ${rows.length === 1 ? "endpoint" : "endpoints"} (capped)`
       : `${rows.length} of ${rows.length} ${rows.length === 1 ? "endpoint" : "endpoints"}`;
     const checkedNote = checked.length ? ` with no ${checked.join(", ")}` : "";
     const noIpNote =
-      dupIpCovered && observedIpCount === 0
+      dupIpCovered && observedConflictIpCount === 0
         ? " (no endpoint IPs reported)"
         : "";
     const missingNote = missing.length
@@ -1955,6 +3054,12 @@ export function buildEndpointMobilityAnalysis(options: {
     verdict = `${scopePrefix} steady${checkedNote}${noIpNote}${missingNote}.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial ? "attention" : "ok";
   const activeCount = outcomes.filter(
@@ -2016,22 +3121,24 @@ function matchesEntityFilter(
   filter?: ProtocolFilter,
 ): boolean {
   if (!filter) return true;
-  if (filter.src) {
-    const s = filter.src.toLowerCase();
-    const match =
-      ev.mac?.toLowerCase() === s ||
-      ev.ips.some((ip) => ip.toLowerCase() === s) ||
-      ev.summary.toLowerCase().includes(s);
-    if (!match) return false;
-  }
-  if (filter.dst) {
-    const d = filter.dst.toLowerCase();
-    const match =
-      ev.mac?.toLowerCase() === d ||
-      ev.ips.some((ip) => ip.toLowerCase() === d) ||
-      ev.summary.toLowerCase().includes(d);
-    if (!match) return false;
-  }
+  const matchesEndpoint = (raw: string): boolean => {
+    const lower = raw.toLowerCase();
+    const normMac = normalizeMac(raw);
+    const macForms = expandEndpointMacVariants(raw);
+    const normIp = tryNormalizeIp(raw);
+    const summaryLower = ev.summary.toLowerCase();
+    return (
+      ev.mac?.toLowerCase() === lower ||
+      (normMac !== undefined &&
+        (ev.mac === normMac || ev.secondaryMac === normMac)) ||
+      ev.ips.some((ip) => ip.toLowerCase() === lower) ||
+      (normIp !== undefined && ev.ips.includes(normIp)) ||
+      summaryLower.includes(lower) ||
+      macForms.some((variant) => summaryLower.includes(variant.toLowerCase()))
+    );
+  };
+  if (filter.src && !matchesEndpoint(filter.src)) return false;
+  if (filter.dst && !matchesEndpoint(filter.dst)) return false;
   if (filter.device) {
     const dev = filter.device.toLowerCase();
     const match =
@@ -2102,6 +3209,7 @@ export async function investigateEndpointMobility(
     const activeKinds: EndpointMobilitySourceKind[] = [];
     const streamProfiles: BaseProtocolProfile[] = [];
     let sawStreamArpComplete = false;
+    let missingNdpFieldsObserved = false;
     let capped = false;
     const chosenThresholds = resolveEndpointMobilityThresholds(scoped[0]);
 
@@ -2113,6 +3221,11 @@ export async function investigateEndpointMobility(
       const runStreamArp =
         thresholds.sourceKind === "stream_arp" ||
         thresholds.sourceKind === "auto";
+      const runIpv6Ndp =
+        thresholds.sourceKind === "ipv6_ndp" ||
+        thresholds.sourceKind === "auto";
+      const runSc4snmpNdp =
+        thresholds.sourceKind === "sc4snmp_ndp" && !request.filter?.vni;
       const runNd =
         thresholds.sourceKind === "nd_endpoints" ||
         thresholds.sourceKind === "auto";
@@ -2150,6 +3263,61 @@ export async function investigateEndpointMobility(
         res.rows.forEach((row, idx) => {
           const norm = normalizeEndpointMobilityRow(row, idx);
           if (norm) collected.push({ event: norm, indexName: profile.index });
+        });
+      }
+
+      if (runIpv6Ndp) {
+        signal.throwIfAborted();
+        const spl = buildMobilityIpv6NdpSearch({
+          index: profile.index,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "endpoint_mobility",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          signal,
+          keySuffix: "ipv6_ndp",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        let validNdpCount = 0;
+        res.rows.forEach((row, idx) => {
+          const norm = normalizeEndpointMobilityRow(row, idx);
+          if (norm) {
+            if (norm.hasNdpFields) validNdpCount += 1;
+            collected.push({ event: norm, indexName: profile.index });
+          }
+        });
+        if (res.rows.length > 0 && validNdpCount === 0) {
+          missingNdpFieldsObserved = true;
+        }
+      }
+
+      if (runSc4snmpNdp) {
+        signal.throwIfAborted();
+        const summaryOpts = buildMobilitySc4snmpNdpSummaryOptions({
+          profile,
+          earliest: request.earliest,
+          latest: request.latest,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedMetricsSummary(client, {
+          ...summaryOpts,
+          signal,
+          keySuffix: "sc4snmp_ndp",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        res.rows.forEach((row, idx) => {
+          const norm = normalizeEndpointMobilityRow(row, idx, request.latest);
+          if (!norm) return;
+          if (!matchesEntityFilter(norm, request.filter)) return;
+          collected.push({ event: norm, indexName: profile.index });
         });
       }
 
@@ -2227,9 +3395,11 @@ export async function investigateEndpointMobility(
 
       if (runSyslog) {
         signal.throwIfAborted();
+        const rawTerms = buildMobilitySyslogRawTerms(request.filter);
         const spl = buildMobilitySyslogSearch({
           index: profile.index,
           device: request.filter?.device,
+          ...(rawTerms.length ? { rawTerms } : {}),
           maxRows: 256,
         });
         const res = await runBoundedProtocolSearch(client, {
@@ -2261,7 +3431,10 @@ export async function investigateEndpointMobility(
       collected.every((c) => c.event.sourceFamily !== "stream_arp");
 
     if (arpCompletedEmpty && !options.skipEstimateCheck) {
-      const entries = await checkStreamEstimateMode(client, ["arp"], signal);
+      const entries = await checkStreamEstimateMode(client, ["arp"], signal, {
+        earliest: request.earliest,
+        latest: request.latest,
+      });
       streamReadiness =
         entries.find((e) => e.state === "estimate_only") ?? entries[0];
       if (streamReadiness?.state === "estimate_only") {
@@ -2282,6 +3455,7 @@ export async function investigateEndpointMobility(
       capped,
       activeSourceKinds: activeKinds,
       streamReadiness,
+      missingNdpFieldsObserved,
     });
   };
 

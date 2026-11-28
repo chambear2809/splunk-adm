@@ -132,6 +132,25 @@ Review and populate every observer mapping, then rebuild affected identity/catal
 
 Local overrides of shipped macros and lookup definitions take precedence over these corrections. Compare effective definitions with the candidate and explicitly reconcile overrides before resuming readers or writers. Include `adm_ip_identity`, `adm_ip_identity_service`, and `adm_ip_identity_all` in that comparison: the public aliases must retain the provenance filter, the maintenance alias must retain its administrator-only ACL, and all three must refer to the intended identity collection. Existing Service frontend rows need parent-UID history reconstruction to establish removals and reopening intervals; package replacement cannot invent snapshots no longer retained. ACI filter actions also require provenance from the original raw record: legacy policy rows may contain permits synthesized after the add-on rewrote a deny. Leave those rows unevaluated until the policy builder reconstructs them from retained raw records or a fresh controller poll; do not manually mark their actions as verified.
 
+## Protocol lenses and OTel opt-in collectors
+
+This release expands the Protocols hub from 13 to 20 independent optional IIFE
+lenses (`<= 64 KiB` gzip each). New `sourceKind` values (`cisco_os`, `gnmi`,
+`gnmi_dom`, `gnmi_bgp`, `prometheus_frr`, `k8s_events`, `coredns`, `clock_sync`)
+are opt-in and fail closed as **Not covered** until schema flags are flipped
+after live readback. Existing `auto` profiles do not dispatch those kinds.
+
+OBI eBPF stays disabled (`evaluateObiClusterOptIn` default false) and is not
+wired into `atlas.js`. Do not enable it on Hubble/Cilium clusters.
+
+Admin → Data health adds a static clock-sync hygiene callout that links to
+`mgmt_plane`; it does not import that lens into `admin.js`. Clock offset is
+hygiene against `adm_handoff_window`, not a host outage.
+
+`adm_index_otel_metrics` ships as `index=unconfigured_optional`. Point it at a
+verified metrics index only after HEC metric ingestion (`datatype = metric`)
+is confirmed.
+
 ## Decommission and uninstall
 
 Disable Atlas scheduled searches and alert actions, prevent manual dispatch, and drain active jobs before removal. Export complete KV data, local configuration/metadata, the exact archive, and recovery/migration journals with their result artifacts to trusted durable storage. Reconcile every outstanding paused writer or uncertain claim before uninstalling.

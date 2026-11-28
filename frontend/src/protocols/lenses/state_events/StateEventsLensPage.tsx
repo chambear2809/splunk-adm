@@ -20,8 +20,10 @@ import {
   type ProtocolTableColumn,
 } from "../../shared/ui";
 import {
+  SOURCE_KIND_LABELS,
   buildStateEventsRawEventsUrl,
   investigateStateEvents,
+  type NormalizedChangeMarker,
   type StateEventDeviceRow,
   type StateEventsInvestigationResult,
 } from "./adapter";
@@ -76,6 +78,22 @@ function safeRawEventsUrl(options: {
   }
 }
 
+function formatRowSourceLabel(row: StateEventDeviceRow): string {
+  const hasMultiVendor = row.sourceKinds?.some(
+    (k) => k !== "syslog" && k !== "aci_fault",
+  );
+  if (hasMultiVendor && row.sourceKinds?.length) {
+    return [...new Set(row.sourceKinds.map((k) => SOURCE_KIND_LABELS[k]))].join(
+      " + ",
+    );
+  }
+  return row.sourceCoverage === "syslog_and_aci_faults"
+    ? "SC4S / NX-OS / ACI Syslog + ACI Faults/Events"
+    : row.sourceCoverage === "aci_faults_only"
+      ? "ACI faultInst / eventRecord"
+      : "SC4S / NX-OS / ACI Syslog";
+}
+
 const STATE_EVENTS_FILTER_FIELDS: readonly ProtocolFilterFieldSpec[] = [
   { key: "device", label: "Device", placeholder: "Device", primary: true },
   {
@@ -120,6 +138,9 @@ export function StateEventsLensPage({
   const [missingCell, setMissingCell] = useState<
     { row: string; col: string; status: ProtocolStatus } | undefined
   >();
+  const [selectedMarker, setSelectedMarker] = useState<
+    NormalizedChangeMarker | undefined
+  >();
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -146,6 +167,7 @@ export function StateEventsLensPage({
       abortRef.current = null;
       setBusy(false);
       setMissingCell(undefined);
+      setSelectedMarker(undefined);
       if (!initialResult) {
         setStampedResult(undefined);
       }
@@ -204,6 +226,7 @@ export function StateEventsLensPage({
     const stampKey = `${requestStamp.scope}|${requestStamp.earliest}|${requestStamp.latest}|${requestStamp.filterKey}`;
     setBusy(true);
     setMissingCell(undefined);
+    setSelectedMarker(undefined);
     try {
       const next = await investigateStateEvents(
         client,
@@ -242,6 +265,9 @@ export function StateEventsLensPage({
             matrixCells: [],
             timelineEvents: [],
             timelineRowByEventId: {},
+            changeMarkers: [],
+            includeChangeMarkers: true,
+            changeOverlayCoverage: "disabled",
             distribution: [],
             outcomes: [],
             capped: false,
@@ -373,7 +399,19 @@ export function StateEventsLensPage({
       ? "unknown"
       : "not_covered";
 
-  const drawerOpen = Boolean(selectedRow || missingCell);
+  const drawerOpen = Boolean(selectedRow || missingCell || selectedMarker);
+
+  const selectedRowChangeMarkers = useMemo(() => {
+    if (!selectedRow || !result?.changeMarkers?.length) return [];
+    const targetDevice = selectedRow.device.toLowerCase();
+    const rawSet = new Set(selectedRow.rawHosts.map((h) => h.toLowerCase()));
+    return result.changeMarkers.filter(
+      (m) =>
+        !m.device ||
+        m.device.toLowerCase() === targetDevice ||
+        (m.rawHost ? rawSet.has(m.rawHost.toLowerCase()) : false),
+    );
+  }, [selectedRow, result]);
 
   const rawEventsLink = selectedRow
     ? safeRawEventsUrl({
@@ -397,7 +435,25 @@ export function StateEventsLensPage({
       result.timelineRowByEventId[ev.id] ?? ev.id.split("\u001f")[0];
     if (mappedId && result.rows.some((r) => r.id === mappedId)) {
       setMissingCell(undefined);
+      setSelectedMarker(undefined);
       onChangeParams({ item: mappedId });
+      return;
+    }
+    const chgPart = ev.id
+      .split("\u001f")
+      .find((part) => part.startsWith("chg:"));
+    const markerId = chgPart
+      ? chgPart.slice(4)
+      : ev.id.startsWith("chg\u001f")
+        ? ev.id.slice(4)
+        : undefined;
+    const marker = markerId
+      ? result.changeMarkers?.find((m) => m.id === markerId)
+      : undefined;
+    if (marker) {
+      setMissingCell(undefined);
+      setSelectedMarker(marker);
+      onChangeParams({ item: undefined });
     }
   };
 
@@ -429,6 +485,7 @@ export function StateEventsLensPage({
             missingStatus={matrixMissingStatus}
             selectedCell={selectedCell}
             onSelectCell={(cell: ProtocolMatrixCell) => {
+              setSelectedMarker(undefined);
               if (cell.itemId) {
                 setMissingCell(undefined);
                 onChangeParams({ item: cell.itemId });
@@ -470,13 +527,17 @@ export function StateEventsLensPage({
       drawerTitle={
         selectedRow
           ? selectedRow.device
-          : missingCell
-            ? `${missingCell.row} · ${missingCell.col}`
-            : undefined
+          : selectedMarker
+            ? selectedMarker.changeId
+            : missingCell
+              ? `${missingCell.row} · ${missingCell.col}`
+              : undefined
       }
       drawerTitleNode={
         selectedRow ? (
           renderDeviceLabel(selectedRow.device)
+        ) : selectedMarker ? (
+          <span className="pl-mono">{selectedMarker.changeId}</span>
         ) : missingCell ? (
           <span>
             {renderDeviceLabel(missingCell.row)} ·{" "}
@@ -501,20 +562,18 @@ export function StateEventsLensPage({
             <dt>Domains</dt>
             <dd className="pl-mono">{selectedRow.domains.join(", ")}</dd>
             <dt>Source</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceCoverage === "syslog_and_aci_faults"
-                ? "SC4S / NX-OS / ACI Syslog + ACI Faults/Events"
-                : selectedRow.sourceCoverage === "aci_faults_only"
-                  ? "ACI faultInst / eventRecord"
-                  : "SC4S / NX-OS / ACI Syslog"}
-            </dd>
+            <dd className="pl-mono">{formatRowSourceLabel(selectedRow)}</dd>
             <dt>Qualification</dt>
             <dd>
-              {selectedRow.hasHsrpVrrp
-                ? "HSRP/VRRP transitions are qualified via syslog only (DME classes are not qualified in TA schema). Config-change and AAA/auth events are excluded."
-                : selectedRow.sourceCoverage === "aci_faults_only"
-                  ? "ACI faultInst/eventRecord records reflect APIC fault lifecycle and events. Config-change and AAA/auth categories are excluded."
-                  : "HSRP/VRRP stays on the syslog path (DME classes not qualified in TA schema). Config-change and AAA/auth categories are excluded."}
+              {selectedRow.sourceKinds?.some(
+                (k) => k !== "syslog" && k !== "aci_fault",
+              )
+                ? "Multi-vendor SC4S operational syslog is grounded in SC4S parser schemas and synthetic fixtures; live deployment emission remains unverified per vendor. Config-change, AAA/auth, CLI audit, and VPN-user events are excluded."
+                : selectedRow.hasHsrpVrrp
+                  ? "HSRP/VRRP transitions are qualified via syslog only (DME classes are not qualified in TA schema). Config-change and AAA/auth events are excluded."
+                  : selectedRow.sourceCoverage === "aci_faults_only"
+                    ? "ACI faultInst/eventRecord records reflect APIC fault lifecycle and events. Config-change and AAA/auth categories are excluded."
+                    : "HSRP/VRRP stays on the syslog path (DME classes not qualified in TA schema). Config-change and AAA/auth categories are excluded."}
             </dd>
             {selectedRow.reasons.length ? (
               <>
@@ -543,6 +602,70 @@ export function StateEventsLensPage({
                   </li>
                 ))}
               </ul>
+            </dd>
+            {selectedRowChangeMarkers.length ? (
+              <>
+                <dt>Change context</dt>
+                <dd>
+                  <ul className="pl-kv-list">
+                    {selectedRowChangeMarkers.map((marker) => (
+                      <li key={marker.id}>
+                        <span className="pl-mono">
+                          {formatUtcTimestamp(marker.timestamp)} ·{" "}
+                          {marker.changeSource} · {marker.changeId}
+                        </span>
+                        {" — "}
+                        {marker.detail}
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        ) : selectedMarker ? (
+          <dl className="pl-kv">
+            <dt>Observation</dt>
+            <dd>
+              <StatusChip
+                status="none_observed"
+                label={
+                  selectedMarker.kind === "neutral"
+                    ? "Change window"
+                    : "Config commit"
+                }
+              />
+            </dd>
+            <dt>Source</dt>
+            <dd className="pl-mono">{selectedMarker.changeSource}</dd>
+            <dt>Change ID</dt>
+            <dd className="pl-mono">{selectedMarker.changeId}</dd>
+            {selectedMarker.device ? (
+              <>
+                <dt>Device</dt>
+                <dd>{renderDeviceLabel(selectedMarker.device)}</dd>
+              </>
+            ) : null}
+            {selectedMarker.changeWindow ? (
+              <>
+                <dt>Window</dt>
+                <dd className="pl-mono">{selectedMarker.changeWindow}</dd>
+              </>
+            ) : null}
+            {selectedMarker.stateLabel ? (
+              <>
+                <dt>State</dt>
+                <dd className="pl-mono">{selectedMarker.stateLabel}</dd>
+              </>
+            ) : null}
+            <dt>Observed</dt>
+            <dd className="pl-mono">
+              {formatUtcTimestamp(selectedMarker.timestamp)}
+            </dd>
+            <dt>Privacy</dt>
+            <dd>
+              Redacted overlay marker — CLI commands, diffs, xpaths,
+              descriptions, and user identities are omitted.
             </dd>
           </dl>
         ) : missingCell ? (
@@ -609,6 +732,7 @@ export function StateEventsLensPage({
         abortRef.current = null;
         setBusy(false);
         setMissingCell(undefined);
+        setSelectedMarker(undefined);
         setStampedResult(undefined);
         onChangeParams({ scope: nextScope, item: undefined });
       }}
@@ -618,10 +742,12 @@ export function StateEventsLensPage({
       onBackToHub={onBackToHub}
       onSelectRow={(row) => {
         setMissingCell(undefined);
+        setSelectedMarker(undefined);
         onChangeParams({ item: row.id });
       }}
       onCloseDrawer={() => {
         setMissingCell(undefined);
+        setSelectedMarker(undefined);
         onChangeParams({ item: undefined });
       }}
     />

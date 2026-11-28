@@ -1,0 +1,4 @@
+{"_time":1800000080,"host":"arista-leaf1.dc1","sourcetype":"arista:eos","category":"MLAG","severity_id":"3","mnemonics":"PEER_DOWN","interface":"Port-Channel10","syslog_msg":"MLAG peer link Port-Channel10 is down"}
+{"_time":1800000150,"host":"arista-leaf2.dc1","sourcetype":"arista:eos","category":"STP","severity_id":"4","mnemonics":"TOPOLOGY_CHANGE","interface":"Ethernet49/1","syslog_msg":"Spanning tree topology change detected on Ethernet49/1"}
+{"_time":1800000220,"host":"junos-qfx-01.dc1","sourcetype":"juniper:junos:structured","category":"l2ald","severity_id":"4","mnemonics":"L2ALD_MAC_MOVE","interface":"xe-0/0/12","syslog_msg":"MAC move detected on xe-0/0/12 in vlan-110"}
+{"_time":1800000290,"host":"junos-qfx-02.dc1","sourcetype":"juniper:junos:structured","category":"l2ald","severity_id":"5","mnemonics":"L2ALD_LLDP_NEIGHBOR_UP","interface":"et-0/0/48","syslog_msg":"LLDP neighbor spine-01 added on et-0/0/48"}

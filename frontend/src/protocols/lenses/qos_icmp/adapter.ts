@@ -15,14 +15,25 @@ import type {
   ProtocolTimelineEvent,
 } from "../../shared/contract";
 import { buildAllowedFieldsClause } from "../../shared/fields";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  ipv4MappedVariants,
+} from "../../shared/filterSpl";
 import { formatCount } from "../../shared/format";
+import {
+  buildBoundedMstatsSummarySpl,
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+  type MetricSeriesSpec,
+} from "../../shared/metricsRunner";
 import {
   ProtocolConfigurationChangedError,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -30,6 +41,7 @@ import {
 } from "../../shared/streamReadiness";
 import {
   DEFAULT_QOS_ICMP_THRESHOLDS,
+  QOS_ICMP_SOURCE_KINDS,
   validateQosIcmpExtra,
   type QosIcmpExtraConfig,
   type QosIcmpSourceKind,
@@ -38,6 +50,7 @@ import {
 
 export {
   DEFAULT_QOS_ICMP_THRESHOLDS,
+  QOS_ICMP_SOURCE_KINDS,
   validateQosIcmpExtra,
   type QosIcmpExtraConfig,
   type QosIcmpSourceKind,
@@ -47,17 +60,20 @@ export {
 export type QosIcmpSourcetype =
   "stream:netflow" | "stream:icmp" | "cisco:dc:nd:flows";
 
+export type QosIcmpEventSourceType =
+  QosIcmpSourcetype | "otel:icmp_check" | "openconfig:qos";
+
+const QOS_ICMP_SOURCE_KIND_SET = new Set<string>(QOS_ICMP_SOURCE_KINDS);
+
 export function resolveQosIcmpThresholds(
   profile?: BaseProtocolProfile,
 ): ResolvedQosIcmpThresholds {
   const extra = profile?.extra as QosIcmpExtraConfig | undefined;
   return {
     sourceKind:
-      extra?.sourceKind === "stream_netflow" ||
-      extra?.sourceKind === "stream_icmp" ||
-      extra?.sourceKind === "nd_flows" ||
-      extra?.sourceKind === "auto"
-        ? extra.sourceKind
+      typeof extra?.sourceKind === "string" &&
+      QOS_ICMP_SOURCE_KIND_SET.has(extra.sourceKind)
+        ? (extra.sourceKind as QosIcmpSourceKind)
         : DEFAULT_QOS_ICMP_THRESHOLDS.sourceKind,
     icmpUnreachableWarnCount:
       typeof extra?.icmpUnreachableWarnCount === "number"
@@ -133,6 +149,29 @@ export const ND_FLOWS_PROJECTED_FIELDS = [
 ] as const;
 
 /**
+ * Explicit OpenTelemetry contrib `icmpcheck` / `pingcheck` metric specs.
+ * Wildcards (`*`) are forbidden by `METRIC_NAME_RE`.
+ */
+export const OTEL_ICMP_CHECK_METRICS: readonly MetricSeriesSpec[] = [
+  { metric: "icmp.check.rtt", agg: "avg", alias: "probe_rtt_ms" },
+  { metric: "icmp.check.loss", agg: "latest", alias: "probe_loss_pct" },
+  { metric: "icmp.check.result", agg: "latest", alias: "check_status" },
+] as const;
+
+/**
+ * Explicit OpenConfig QoS queue tail-drop metric spec.
+ * Wildcards (`*`) are forbidden by `METRIC_NAME_RE`; hyphens are quoted by
+ * `metricsRunner.ts`.
+ */
+export const OC_QOS_METRICS: readonly MetricSeriesSpec[] = [
+  {
+    metric: "openconfig.qos.queue.dropped-pkts",
+    agg: "latest",
+    alias: "oc_qos_queue_drops",
+  },
+] as const;
+
+/**
  * Builds a bounded, allowlisted SPL query for `stream:netflow`, `stream:icmp`,
  * or `cisco:dc:nd:flows`.
  * Always emits `| head <maxRows + 1>` BEFORE `buildAllowedFieldsClause` (`| table ...`)
@@ -161,6 +200,7 @@ export function buildQosIcmpSearch(options: {
         srcFields: ["srcIp", "src_ip"],
         dstFields: ["dstIp", "dest_ip"],
         portFields: ["dstPort", "srcPort", "dest_port", "src_port"],
+        endpointVariants: ipv4MappedVariants,
       }),
     );
     if (options.filter?.device) {
@@ -229,27 +269,195 @@ export function buildQosIcmpSearch(options: {
 }
 
 /**
- * Builds a `literal()`-quoted Splunk Search URL for raw events of a selected flow.
+ * Builds bounded `| mstats` options for opt-in OTel `icmp_check` synthetic probes.
+ */
+export function buildQosIcmpCheckSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  } else if (options.filter?.src && !options.filter.bidirectional) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.src],
+    });
+  }
+  if (
+    options.filter?.bidirectional &&
+    options.filter.src &&
+    options.filter.dst
+  ) {
+    filters.push({
+      field: "dest_ip",
+      op: "IN",
+      values: [options.filter.src, options.filter.dst],
+    });
+  } else if (options.filter?.dst) {
+    filters.push({
+      field: "dest_ip",
+      op: "=",
+      values: [options.filter.dst],
+    });
+  }
+  return {
+    lens: "qos_icmp",
+    profile: options.profile,
+    metrics: OTEL_ICMP_CHECK_METRICS,
+    dimensions: ["host", "dest_ip"],
+    ...(filters.length ? { filters } : {}),
+    rankBy: "probe_rtt_ms",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildQosIcmpCheckSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "otel-icmp-check",
+    source: "protocol_qos_icmp",
+    lens: "qos_icmp",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "otel-collector",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildQosIcmpCheckSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
+ * Builds bounded `| mstats` options for OpenConfig QoS queue drops (no wildcards).
+ */
+export function buildQosOcQueueSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (options.filter?.iface) {
+    filters.push({
+      field: "interface",
+      op: "=",
+      values: [options.filter.iface],
+    });
+  }
+  return {
+    lens: "qos_icmp",
+    profile: options.profile,
+    metrics: OC_QOS_METRICS,
+    dimensions: ["host", "interface", "queue_name", "qos_queue"],
+    ...(filters.length ? { filters } : {}),
+    rankBy: "oc_qos_queue_drops",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildQosOcQueueSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "oc-qos-queues",
+    source: "protocol_qos_icmp",
+    lens: "qos_icmp",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "otel-gnmi",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildQosOcQueueSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
+ * Builds a `literal()`-quoted Splunk Search URL for raw events or metrics of a selected item.
  */
 export function buildQosIcmpRawEventsUrl(options: {
   index: string;
   srcIp: string;
   dstIp: string;
   sourcetypes: readonly QosIcmpSourcetype[];
+  sourceKind?: "icmp_check" | "oc_qos";
+  interfaceName?: string;
   earliest: number;
   latest: number;
 }): string {
   const index = literal(options.index, 80);
   const src = literal(options.srcIp, 128);
   const dst = literal(options.dstIp, 128);
-  const sts = options.sourcetypes.length
-    ? options.sourcetypes
-    : (["stream:netflow", "stream:icmp", "cisco:dc:nd:flows"] as const);
-  const stClause =
-    sts.length === 1
-      ? `sourcetype="${sts[0]}"`
-      : `(${sts.map((s) => `sourcetype="${s}"`).join(" OR ")})`;
-  const q = `search index=${index} ${stClause} ((src_ip="${src}" dest_ip="${dst}") OR (srcIp="${src}" dstIp="${dst}"))`;
+  let q: string;
+  if (options.sourceKind === "icmp_check") {
+    q = `| mstats avg(icmp.check.rtt) AS probe_rtt_ms latest(icmp.check.loss) AS probe_loss_pct latest(icmp.check.result) AS check_status WHERE index=${index} AND host="${src}" AND dest_ip="${dst}" BY host dest_ip`;
+  } else if (options.sourceKind === "oc_qos") {
+    const ifaceFilter = options.interfaceName
+      ? ` AND interface="${literal(options.interfaceName, 128)}"`
+      : "";
+    q = `| mstats latest("openconfig.qos.queue.dropped-pkts") AS oc_qos_queue_drops WHERE index=${index} AND host="${src}"${ifaceFilter} BY host interface queue_name qos_queue`;
+  } else {
+    const sts = options.sourcetypes.length
+      ? options.sourcetypes
+      : (["stream:netflow", "stream:icmp", "cisco:dc:nd:flows"] as const);
+    const stClause =
+      sts.length === 1
+        ? `sourcetype="${sts[0]}"`
+        : `(${sts.map((s) => `sourcetype="${s}"`).join(" OR ")})`;
+    const ndPair = buildFlowEndpointPredicates({
+      filter: { src, dst },
+      srcFields: ["srcIp"],
+      dstFields: ["dstIp"],
+      endpointVariants: ipv4MappedVariants,
+    }).join(" ");
+    q = `search index=${index} ${stClause} ((src_ip="${src}" dest_ip="${dst}") OR (${ndPair}))`;
+  }
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -307,6 +515,18 @@ export function formatDscpLabel(dscp: number): string {
 
 export function formatEcnLabel(ecn: number): string {
   return ECN_LABELS[ecn] ?? `ECN ${ecn}`;
+}
+
+/**
+ * Formats probe RTT in milliseconds, preserving sub-millisecond fractional
+ * precision (3 decimal places when `< 1 ms`) rather than rounding to `0`.
+ */
+export function formatSubMsRtt(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1) return `${ms.toFixed(3)} ms`;
+  if (ms < 10) return `${ms.toFixed(2)} ms`;
+  if (ms < 100) return `${ms.toFixed(1)} ms`;
+  return `${Math.round(ms)} ms`;
 }
 
 /**
@@ -392,6 +612,13 @@ function shortFnvHash(input: string): string {
   return (hash >>> 0).toString(36).padStart(7, "0").slice(0, 7);
 }
 
+function boundSafeItemId(full: string): string {
+  if (full.length <= 128) return full;
+  const suffix = `__${shortFnvHash(full)}`;
+  const budget = 128 - suffix.length;
+  return `${full.slice(0, budget)}${suffix}`;
+}
+
 /**
  * Generates a deterministic row/item ID matching `^[A-Za-z0-9._:/-]{1,128}$`
  * using `__` separators (never `->`).
@@ -407,11 +634,28 @@ export function makeQosFlowRowId(
     srcPort !== undefined || dstPort !== undefined
       ? `__${srcPort ?? 0}_${dstPort ?? 0}`
       : "";
-  const full = `${sanitizeIdPart(srcIp)}__${sanitizeIdPart(dstIp)}__${sanitizeIdPart(proto)}${portPart}`;
-  if (full.length <= 128) return full;
-  const suffix = `__${shortFnvHash(full)}`;
-  const budget = 128 - suffix.length;
-  return `${full.slice(0, budget)}${suffix}`;
+  return boundSafeItemId(
+    `${sanitizeIdPart(srcIp)}__${sanitizeIdPart(dstIp)}__${sanitizeIdPart(proto)}${portPart}`,
+  );
+}
+
+export function makeQosIcmpCheckRowId(
+  probeHost: string,
+  dstIp: string,
+): string {
+  return boundSafeItemId(
+    `synth__${sanitizeIdPart(probeHost)}__${sanitizeIdPart(dstIp)}`,
+  );
+}
+
+export function makeQosOcQueueRowId(
+  host: string,
+  iface: string,
+  queueName: string,
+): string {
+  return boundSafeItemId(
+    `oc_qos__${sanitizeIdPart(host)}__${sanitizeIdPart(iface)}__${sanitizeIdPart(queueName)}`,
+  );
 }
 
 export type IcmpEventCategory =
@@ -467,8 +711,32 @@ export interface NormalizedNdDropEvent {
   hasDrop: boolean;
 }
 
+export interface NormalizedIcmpCheckEvent {
+  sourceType: "otel:icmp_check";
+  timestamp: number | undefined;
+  host: string;
+  dstIp: string;
+  probeRttMs?: number;
+  probeLossPct?: number;
+  checkStatus?: string;
+  checkFailed: boolean;
+}
+
+export interface NormalizedOcQosEvent {
+  sourceType: "openconfig:qos";
+  timestamp: number | undefined;
+  host: string;
+  interfaceName: string;
+  queueName: string;
+  ocQosQueueDrops: number;
+}
+
 export type NormalizedQosIcmpEvent =
-  NormalizedNetflowQosEvent | NormalizedIcmpEvent | NormalizedNdDropEvent;
+  | NormalizedNetflowQosEvent
+  | NormalizedIcmpEvent
+  | NormalizedNdDropEvent
+  | NormalizedIcmpCheckEvent
+  | NormalizedOcQosEvent;
 
 function asString(value: unknown): string {
   if (typeof value === "string") return value.trim();
@@ -543,6 +811,77 @@ export function classifyIcmpEvent(
   if (icmpType === 11) return "ttl_exceeded";
   if (icmpType === 8 || icmpType === 0) return "echo";
   return "other";
+}
+
+/**
+ * Normalizes a single allowlist-projected OTel `icmp_check` `| mstats` row.
+ * Preserves sub-millisecond fractional RTT without rounding to `0`.
+ */
+export function normalizeIcmpCheckMetricRow(
+  row: ProtocolRow,
+): NormalizedIcmpCheckEvent | undefined {
+  const host = asString(row.host) || "unknown";
+  const rawDst = asString(row.dest_ip);
+  if (!rawDst) return undefined;
+  const dstIp = normalizeIpLiteral(rawDst);
+
+  const rawRtt = asFiniteNumber(row.probe_rtt_ms);
+  const probeRttMs = rawRtt !== undefined && rawRtt >= 0 ? rawRtt : undefined;
+  const rawLoss = asFiniteNumber(row.probe_loss_pct);
+  const probeLossPct =
+    rawLoss !== undefined && rawLoss >= 0 ? Math.min(100, rawLoss) : undefined;
+  const checkStatusRaw = asString(row.check_status);
+  const checkStatus = checkStatusRaw || undefined;
+  const checkFailed =
+    checkStatusRaw !== "" &&
+    /^(?:0|false|fail|failed|error|down|timeout|unreachable)$/i.test(
+      checkStatusRaw,
+    );
+
+  if (probeRttMs === undefined && probeLossPct === undefined && !checkStatus) {
+    return undefined;
+  }
+
+  return {
+    sourceType: "otel:icmp_check",
+    timestamp: asEpochSeconds(row._time),
+    host,
+    dstIp,
+    ...(probeRttMs !== undefined ? { probeRttMs } : {}),
+    ...(probeLossPct !== undefined ? { probeLossPct } : {}),
+    ...(checkStatus !== undefined ? { checkStatus } : {}),
+    checkFailed,
+  };
+}
+
+/**
+ * Normalizes a single allowlist-projected OpenConfig QoS queue drop `| mstats` row.
+ * Missing `oc_qos_queue_drops` returns `undefined` (Not covered, never synthetic `0`).
+ */
+export function normalizeOcQosMetricRow(
+  row: ProtocolRow,
+): NormalizedOcQosEvent | undefined {
+  const host = asString(row.host);
+  const interfaceName = asString(row.interface);
+  if (!host || !interfaceName) return undefined;
+
+  const rawDrops = asFiniteNumber(row.oc_qos_queue_drops ?? row.queue_drops);
+  if (rawDrops === undefined || rawDrops < 0) return undefined;
+
+  const queueName =
+    asString(row.queue_name) ||
+    asString(row.qos_queue) ||
+    asString(row.queue) ||
+    "default";
+
+  return {
+    sourceType: "openconfig:qos",
+    timestamp: asEpochSeconds(row._time),
+    host,
+    interfaceName,
+    queueName,
+    ocQosQueueDrops: rawDrops,
+  };
 }
 
 /**
@@ -755,6 +1094,16 @@ export interface QosIcmpFlowRow {
   hasNetflowData: boolean;
   hasIcmpData: boolean;
   hasNdData: boolean;
+  /** True for opt-in OTel `icmp_check` synthetic probe rows (isolated from passive ICMP/DSCP). */
+  isSyntheticProbe?: boolean;
+  probeRttMs?: number;
+  probeLossPct?: number;
+  checkStatus?: string;
+  /** True for OpenConfig QoS queue drop metric rows. */
+  hasOcQosData?: boolean;
+  interfaceName?: string;
+  queueName?: string;
+  ocQosQueueDrops?: number;
   dscpValues: number[];
   ecnValues: number[];
   dscpSummary: string;
@@ -795,6 +1144,8 @@ export interface QosIcmpInvestigationResult {
   netflowDegradedReason?: string;
   hasActiveIcmp: boolean;
   hasActiveNd: boolean;
+  hasActiveIcmpCheck?: boolean;
+  hasActiveOcQos?: boolean;
   kpis: ProtocolKpi[];
   rows: QosIcmpFlowRow[];
   matrixRows: string[];
@@ -804,7 +1155,14 @@ export interface QosIcmpInvestigationResult {
   timelineRowByEventId: Record<string, string>;
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
-  sourceMode: "mixed" | "netflow_only" | "icmp_only" | "nd_only" | "none";
+  sourceMode:
+    | "mixed"
+    | "netflow_only"
+    | "icmp_only"
+    | "nd_only"
+    | "icmp_check_only"
+    | "oc_qos_only"
+    | "none";
   streamReadiness?: StreamReadinessEntry;
   bannerState?:
     | "empty"
@@ -841,9 +1199,10 @@ function buildSparklineBuckets(
 }
 
 /**
- * Pure aggregation of normalized `stream:netflow`, `stream:icmp`, and
- * `cisco:dc:nd:flows` events into Overview rows, KPI tiles, Exporter × DSCP
- * `HeatMatrix`, `SwimlaneTimeline`, and a single-sentence verdict.
+ * Pure aggregation of normalized `stream:netflow`, `stream:icmp`,
+ * `cisco:dc:nd:flows`, opt-in OTel `icmp_check`, and OpenConfig QoS queue
+ * drop metrics into Overview rows, KPI tiles, Matrix cells, `SwimlaneTimeline`,
+ * and a single-sentence verdict.
  */
 export function buildQosIcmpAnalysis(options: {
   events: readonly { event: NormalizedQosIcmpEvent; indexName: string }[];
@@ -855,7 +1214,11 @@ export function buildQosIcmpAnalysis(options: {
   capped: boolean;
   netflowConfigured?: boolean;
   icmpConfigured?: boolean;
+  /** ICMP profiles were not searched because the filter set only a port. */
+  icmpSkippedForPort?: boolean;
   ndConfigured?: boolean;
+  icmpCheckConfigured?: boolean;
+  ocQosConfigured?: boolean;
   streamReadiness?: StreamReadinessEntry;
 }): QosIcmpInvestigationResult {
   const {
@@ -868,7 +1231,10 @@ export function buildQosIcmpAnalysis(options: {
     capped,
     netflowConfigured = false,
     icmpConfigured = false,
+    icmpSkippedForPort = false,
     ndConfigured = false,
+    icmpCheckConfigured = false,
+    ocQosConfigured = false,
     streamReadiness,
   } = options;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -890,6 +1256,14 @@ export function buildQosIcmpAnalysis(options: {
   const ndEvents = events.filter(
     (e): e is { event: NormalizedNdDropEvent; indexName: string } =>
       e.event.sourceType === "cisco:dc:nd:flows",
+  );
+  const icmpCheckEvents = events.filter(
+    (e): e is { event: NormalizedIcmpCheckEvent; indexName: string } =>
+      e.event.sourceType === "otel:icmp_check",
+  );
+  const ocQosEvents = events.filter(
+    (e): e is { event: NormalizedOcQosEvent; indexName: string } =>
+      e.event.sourceType === "openconfig:qos",
   );
 
   const relevantNetflowOutcomes =
@@ -934,6 +1308,16 @@ export function buildQosIcmpAnalysis(options: {
     (ndConfigured &&
       !anyDegraded &&
       outcomes.some((o) => o.state === "complete"));
+  const hasActiveIcmpCheck =
+    icmpCheckEvents.length > 0 ||
+    (icmpCheckConfigured &&
+      !anyDegraded &&
+      outcomes.some((o) => o.state === "complete"));
+  const hasActiveOcQos =
+    ocQosEvents.length > 0 ||
+    (ocQosConfigured &&
+      !anyDegraded &&
+      outcomes.some((o) => o.state === "complete"));
 
   if (!events.length) {
     if (
@@ -952,6 +1336,8 @@ export function buildQosIcmpAnalysis(options: {
         ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
         hasActiveIcmp: false,
         hasActiveNd,
+        hasActiveIcmpCheck,
+        hasActiveOcQos,
         kpis: [],
         rows: [],
         matrixRows: [],
@@ -979,6 +1365,8 @@ export function buildQosIcmpAnalysis(options: {
         ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
         hasActiveIcmp,
         hasActiveNd,
+        hasActiveIcmpCheck,
+        hasActiveOcQos,
         kpis: [],
         rows: [],
         matrixRows: [],
@@ -1008,6 +1396,8 @@ export function buildQosIcmpAnalysis(options: {
         ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
         hasActiveIcmp,
         hasActiveNd,
+        hasActiveIcmpCheck,
+        hasActiveOcQos,
         kpis: [],
         rows: [],
         matrixRows: [],
@@ -1038,6 +1428,8 @@ export function buildQosIcmpAnalysis(options: {
         ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
         hasActiveIcmp,
         hasActiveNd,
+        hasActiveIcmpCheck,
+        hasActiveOcQos,
         kpis: [],
         rows: [],
         matrixRows: [],
@@ -1055,17 +1447,24 @@ export function buildQosIcmpAnalysis(options: {
         checkedAt: nowSec,
       };
     }
+    const searchedNothing = outcomes.length === 0;
+    const icmpNote = icmpSkippedForPort
+      ? " ICMP has no L4 ports, so it was not searched under a port-only filter; add a source or destination to include it."
+      : "";
     return {
-      verdict:
-        "No matching QoS, ICMP, or fabric drop events observed in this UTC window.",
-      verdictStatus: "none_observed",
-      coverageStatus: "none_observed",
-      coverageLabel: "None observed",
+      verdict: searchedNothing
+        ? `No configured source was searched for this filter.${icmpNote}`
+        : `No matching QoS, ICMP, or fabric drop events observed in this UTC window.${icmpNote}`,
+      verdictStatus: searchedNothing ? "unknown" : "none_observed",
+      coverageStatus: searchedNothing ? "unknown" : "none_observed",
+      coverageLabel: searchedNothing ? "Not searched" : "None observed",
       hasActiveNetflow,
       netflowDegraded,
       ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
       hasActiveIcmp,
       hasActiveNd,
+      hasActiveIcmpCheck,
+      hasActiveOcQos,
       kpis: [],
       rows: [],
       matrixRows: [],
@@ -1171,6 +1570,8 @@ export function buildQosIcmpAnalysis(options: {
     netflowEvents.length > 0 ? "netflow" : null,
     icmpEvents.length > 0 ? "icmp" : null,
     ndEvents.length > 0 ? "nd" : null,
+    icmpCheckEvents.length > 0 ? "icmp_check" : null,
+    ocQosEvents.length > 0 ? "oc_qos" : null,
   ].filter(Boolean);
   const sourceMode: QosIcmpInvestigationResult["sourceMode"] =
     activeSources.length > 1
@@ -1181,7 +1582,11 @@ export function buildQosIcmpAnalysis(options: {
           ? "icmp_only"
           : activeSources[0] === "nd"
             ? "nd_only"
-            : "none";
+            : activeSources[0] === "icmp_check"
+              ? "icmp_check_only"
+              : activeSources[0] === "oc_qos"
+                ? "oc_qos_only"
+                : "none";
 
   const rows: QosIcmpFlowRow[] = [];
 
@@ -1305,7 +1710,7 @@ export function buildQosIcmpAnalysis(options: {
       dscpSummary = "Unmarked";
     }
 
-    // ICMP aggregation
+    // ICMP aggregation (strictly passive stream:icmp only — NEVER mixed with icmp_check)
     const pmtudEvents = group.icmp.filter(
       (e) => e.category === "pmtud_candidate",
     );
@@ -1484,25 +1889,230 @@ export function buildQosIcmpAnalysis(options: {
     });
   }
 
+  // Isolated OTel icmp_check synthetic probe rows — NEVER added to passive
+  // stream:icmp counts or NetFlow DSCP histograms.
+  const synthGroups = new Map<
+    string,
+    {
+      host: string;
+      dstIp: string;
+      events: NormalizedIcmpCheckEvent[];
+      indexName: string;
+    }
+  >();
+  for (const entry of icmpCheckEvents) {
+    const key = `${entry.event.host}\0${entry.event.dstIp}`;
+    const existing = synthGroups.get(key);
+    if (existing) {
+      existing.events.push(entry.event);
+      existing.indexName = entry.indexName;
+    } else {
+      synthGroups.set(key, {
+        host: entry.event.host,
+        dstIp: entry.event.dstIp,
+        events: [entry.event],
+        indexName: entry.indexName,
+      });
+    }
+  }
+  for (const sg of synthGroups.values()) {
+    const rttVals = sg.events
+      .map((e) => e.probeRttMs)
+      .filter((v): v is number => v !== undefined);
+    const probeRttMs = rttVals.length
+      ? rttVals.reduce((a, b) => a + b, 0) / rttVals.length
+      : undefined;
+    const lossVals = sg.events
+      .map((e) => e.probeLossPct)
+      .filter((v): v is number => v !== undefined);
+    const probeLossPct = lossVals.length
+      ? lossVals[lossVals.length - 1]
+      : undefined;
+    const latestStatus = [...sg.events]
+      .reverse()
+      .find((e) => e.checkStatus !== undefined)?.checkStatus;
+    const anyFailed = sg.events.some((e) => e.checkFailed);
+
+    const reasons: string[] = [];
+    const findings: string[] = [];
+    if (probeLossPct !== undefined && probeLossPct > 0) {
+      reasons.push(`Synthetic probe packet loss ${probeLossPct}%`);
+      findings.push(
+        `OTel icmp_check synthetic probe from ${sg.host} to ${sg.dstIp} observed ${probeLossPct}% packet loss`,
+      );
+    }
+    if (anyFailed) {
+      reasons.push(
+        `Synthetic probe check status failed (${latestStatus ?? "0"})`,
+      );
+      findings.push(
+        `OTel icmp_check reported failed check_status=${latestStatus ?? "0"}`,
+      );
+    }
+    if (probeRttMs !== undefined) {
+      findings.push(
+        `Synthetic probe RTT from ${sg.host} to ${sg.dstIp}: ${formatSubMsRtt(probeRttMs)}`,
+      );
+    }
+    const attention = reasons.length > 0;
+    const timestamps = sg.events
+      .map((e) => e.timestamp)
+      .filter((t): t is number => t !== undefined);
+
+    rows.push({
+      id: makeQosIcmpCheckRowId(sg.host, sg.dstIp),
+      attention,
+      srcIp: sg.host,
+      dstIp: sg.dstIp,
+      proto: "ICMP",
+      flowLabel: "Synthetic Probe",
+      hasNetflowData: false,
+      hasIcmpData: false,
+      hasNdData: false,
+      isSyntheticProbe: true,
+      ...(probeRttMs !== undefined ? { probeRttMs } : {}),
+      ...(probeLossPct !== undefined ? { probeLossPct } : {}),
+      ...(latestStatus !== undefined ? { checkStatus: latestStatus } : {}),
+      dscpValues: [],
+      ecnValues: [],
+      dscpSummary: "Not covered",
+      dscpRemarked: false,
+      unexpectedDscp: false,
+      exporterObservations: [],
+      pmtudCount: 0,
+      ttlExceededCount: 0,
+      unreachableCount: 0,
+      echoCount: 0,
+      icmpSummary: "Not covered",
+      dropPktCount: 0,
+      dropReasons: [],
+      ndNodes: [],
+      totalBytes: 0,
+      totalPackets: 0,
+      status: attention ? "attention" : "ok",
+      reasons,
+      findings,
+      indexName: sg.indexName,
+      sourcetypes: [],
+      ...(timestamps.length ? { firstSeen: Math.min(...timestamps) } : {}),
+      ...(timestamps.length ? { lastSeen: Math.max(...timestamps) } : {}),
+    });
+  }
+
+  // OpenConfig QoS queue tail-drop rows (isolated hardware queue telemetry)
+  const ocGroups = new Map<
+    string,
+    {
+      host: string;
+      interfaceName: string;
+      queueName: string;
+      events: NormalizedOcQosEvent[];
+      indexName: string;
+    }
+  >();
+  for (const entry of ocQosEvents) {
+    const key = `${entry.event.host}\0${entry.event.interfaceName}\0${entry.event.queueName}`;
+    const existing = ocGroups.get(key);
+    if (existing) {
+      existing.events.push(entry.event);
+      existing.indexName = entry.indexName;
+    } else {
+      ocGroups.set(key, {
+        host: entry.event.host,
+        interfaceName: entry.event.interfaceName,
+        queueName: entry.event.queueName,
+        events: [entry.event],
+        indexName: entry.indexName,
+      });
+    }
+  }
+  for (const og of ocGroups.values()) {
+    const ocQosQueueDrops = og.events[og.events.length - 1].ocQosQueueDrops;
+    const flagged = ocQosQueueDrops >= thresholds.dropPktWarnCount;
+    const reasons: string[] = [];
+    const findings: string[] = [];
+    if (flagged) {
+      reasons.push(
+        `QoS tail-drop: ${formatCount(ocQosQueueDrops)} ${ocQosQueueDrops === 1 ? "pkt" : "pkts"} on ${og.interfaceName} (${og.queueName})`,
+      );
+      findings.push(
+        `OpenConfig QoS queue ${og.queueName} on ${og.host} ${og.interfaceName} dropped ${formatCount(ocQosQueueDrops)} pkts (threshold ≥ ${thresholds.dropPktWarnCount})`,
+      );
+    } else {
+      findings.push(
+        `OpenConfig QoS queue ${og.queueName} on ${og.host} ${og.interfaceName}: 0 tail-drops observed`,
+      );
+    }
+    const timestamps = og.events
+      .map((e) => e.timestamp)
+      .filter((t): t is number => t !== undefined);
+
+    rows.push({
+      id: makeQosOcQueueRowId(og.host, og.interfaceName, og.queueName),
+      attention: flagged,
+      srcIp: og.host,
+      dstIp: og.interfaceName,
+      proto: "QoS",
+      flowLabel: `Queue ${og.queueName}`,
+      hasNetflowData: false,
+      hasIcmpData: false,
+      hasNdData: false,
+      hasOcQosData: true,
+      interfaceName: og.interfaceName,
+      queueName: og.queueName,
+      ocQosQueueDrops,
+      dscpValues: [],
+      ecnValues: [],
+      dscpSummary: "Not covered",
+      dscpRemarked: false,
+      unexpectedDscp: false,
+      exporterObservations: [],
+      pmtudCount: 0,
+      ttlExceededCount: 0,
+      unreachableCount: 0,
+      echoCount: 0,
+      icmpSummary: "Not covered",
+      dropPktCount: 0,
+      dropReasons: [],
+      ndNodes: [],
+      totalBytes: 0,
+      totalPackets: 0,
+      status: flagged ? "attention" : "ok",
+      reasons,
+      findings,
+      indexName: og.indexName,
+      sourcetypes: [],
+      ...(timestamps.length ? { firstSeen: Math.min(...timestamps) } : {}),
+      ...(timestamps.length ? { lastSeen: Math.max(...timestamps) } : {}),
+    });
+  }
+
   rows.sort((a, b) => {
     if (a.attention !== b.attention) return a.attention ? -1 : 1;
     if (a.dscpRemarked !== b.dscpRemarked) return a.dscpRemarked ? -1 : 1;
     if (b.pmtudCount > 0 !== a.pmtudCount > 0) {
       return b.pmtudCount > 0 ? 1 : -1;
     }
-    if (b.dropPktCount !== a.dropPktCount)
-      return b.dropPktCount - a.dropPktCount;
+    const aLoss = a.probeLossPct ?? 0;
+    const bLoss = b.probeLossPct ?? 0;
+    if (bLoss !== aLoss) return bLoss - aLoss;
+    const aDrops = a.dropPktCount + (a.ocQosQueueDrops ?? 0);
+    const bDrops = b.dropPktCount + (b.ocQosQueueDrops ?? 0);
+    if (bDrops !== aDrops) return bDrops - aDrops;
     const bIcmpErr = b.ttlExceededCount + b.unreachableCount;
     const aIcmpErr = a.ttlExceededCount + a.unreachableCount;
     if (bIcmpErr !== aIcmpErr) return bIcmpErr - aIcmpErr;
     if (a.unexpectedDscp !== b.unexpectedDscp) {
       return a.unexpectedDscp ? -1 : 1;
     }
+    const aRtt = a.probeRttMs ?? 0;
+    const bRtt = b.probeRttMs ?? 0;
+    if (bRtt !== aRtt) return bRtt - aRtt;
     if (b.totalBytes !== a.totalBytes) return b.totalBytes - a.totalBytes;
     return a.id.localeCompare(b.id);
   });
 
-  // 4 single-metric KPI tiles
+  // <= 4 single-metric KPI tiles
   const remarkedFlows = rows.filter((r) => r.dscpRemarked);
   const unexpectedDscpFlows = rows.filter((r) => r.unexpectedDscp);
   const totalPmtud = rows.reduce((sum, r) => sum + r.pmtudCount, 0);
@@ -1520,6 +2130,33 @@ export function buildQosIcmpAnalysis(options: {
     (r) =>
       r.dropPktCount >= thresholds.dropPktWarnCount || r.dropReasons.length > 0,
   );
+
+  const synthRows = rows.filter((r) => r.isSyntheticProbe);
+  const ocRows = rows.filter((r) => r.hasOcQosData);
+  const totalOcQueueDrops = ocRows.reduce(
+    (sum, r) => sum + (r.ocQosQueueDrops ?? 0),
+    0,
+  );
+  const anyOcQueueDrop = ocRows.some((r) => r.attention);
+  const maxProbeRtt = synthRows.reduce<number | undefined>(
+    (max, r) =>
+      r.probeRttMs !== undefined
+        ? max === undefined
+          ? r.probeRttMs
+          : Math.max(max, r.probeRttMs)
+        : max,
+    undefined,
+  );
+  const maxProbeLoss = synthRows.reduce<number | undefined>(
+    (max, r) =>
+      r.probeLossPct !== undefined
+        ? max === undefined
+          ? r.probeLossPct
+          : Math.max(max, r.probeLossPct)
+        : max,
+    undefined,
+  );
+  const anyProbeAttention = synthRows.some((r) => r.attention);
 
   const remarkSpark = buildSparklineBuckets(
     netflowEvents.map((e) => ({
@@ -1562,60 +2199,155 @@ export function buildQosIcmpAnalysis(options: {
     latest,
   );
 
-  const kpis: ProtocolKpi[] = [
-    {
-      id: "dscp-remarks",
-      label: "DSCP Remarks",
-      value: hasActiveNetflow
-        ? formatCount(remarkedFlows.length)
+  const dscpKpi: ProtocolKpi = {
+    id: "dscp-remarks",
+    label: "DSCP Remarks",
+    value: hasActiveNetflow ? formatCount(remarkedFlows.length) : "Not covered",
+    ...(hasActiveNetflow
+      ? { unit: remarkedFlows.length === 1 ? "flow" : "flows" }
+      : {}),
+    status: !hasActiveNetflow
+      ? "not_covered"
+      : remarkedFlows.length > 0 || unexpectedDscpFlows.length > 0
+        ? "attention"
+        : "ok",
+    ...(remarkSpark.length ? { sparkline: remarkSpark } : {}),
+  };
+  const pmtudKpi: ProtocolKpi = {
+    id: "pmtud-candidates",
+    label: "PMTUD Candidates",
+    value: hasActiveIcmp ? formatCount(totalPmtud) : "Not covered",
+    ...(hasActiveIcmp ? { unit: totalPmtud === 1 ? "event" : "events" } : {}),
+    status: !hasActiveIcmp
+      ? "not_covered"
+      : totalPmtud > 0
+        ? "attention"
+        : "ok",
+    ...(pmtudSpark.length ? { sparkline: pmtudSpark } : {}),
+  };
+  const icmpErrKpi: ProtocolKpi = {
+    id: "icmp-errors",
+    label: "ICMP Errors",
+    value: hasActiveIcmp ? formatCount(totalIcmpErrors) : "Not covered",
+    ...(hasActiveIcmp
+      ? { unit: totalIcmpErrors === 1 ? "event" : "events" }
+      : {}),
+    status: !hasActiveIcmp ? "not_covered" : anyIcmpSpike ? "attention" : "ok",
+    ...(icmpErrSpark.length ? { sparkline: icmpErrSpark } : {}),
+  };
+  const fabricDropsKpi: ProtocolKpi = {
+    id: "fabric-drops",
+    label: "Fabric Drops",
+    value: hasActiveNd
+      ? formatCount(totalDropPkts + (hasActiveOcQos ? totalOcQueueDrops : 0))
+      : "Not covered",
+    ...(hasActiveNd
+      ? {
+          unit:
+            totalDropPkts + (hasActiveOcQos ? totalOcQueueDrops : 0) === 1
+              ? "pkt"
+              : "pkts",
+        }
+      : {}),
+    status: !hasActiveNd
+      ? "not_covered"
+      : anyNdDrop || (hasActiveOcQos && anyOcQueueDrop)
+        ? "attention"
+        : "ok",
+    ...(ndDropSpark.length ? { sparkline: ndDropSpark } : {}),
+  };
+  const queueDropsKpi: ProtocolKpi = {
+    id: "queue-drops",
+    label: "Queue Drops",
+    value: hasActiveOcQos ? formatCount(totalOcQueueDrops) : "Not covered",
+    ...(hasActiveOcQos
+      ? { unit: totalOcQueueDrops === 1 ? "pkt" : "pkts" }
+      : {}),
+    status: !hasActiveOcQos
+      ? "not_covered"
+      : anyOcQueueDrop
+        ? "attention"
+        : "ok",
+  };
+  const probeRttKpi: ProtocolKpi = {
+    id: "probe-rtt",
+    label: "Peak Probe RTT",
+    value:
+      maxProbeRtt !== undefined
+        ? formatSubMsRtt(maxProbeRtt).replace(/\s*ms$/, "")
         : "Not covered",
-      ...(hasActiveNetflow
-        ? { unit: remarkedFlows.length === 1 ? "flow" : "flows" }
-        : {}),
-      status: !hasActiveNetflow
-        ? "not_covered"
-        : remarkedFlows.length > 0 || unexpectedDscpFlows.length > 0
-          ? "attention"
-          : "ok",
-      ...(remarkSpark.length ? { sparkline: remarkSpark } : {}),
-    },
-    {
-      id: "pmtud-candidates",
-      label: "PMTUD Candidates",
-      value: hasActiveIcmp ? formatCount(totalPmtud) : "Not covered",
-      ...(hasActiveIcmp ? { unit: totalPmtud === 1 ? "event" : "events" } : {}),
-      status: !hasActiveIcmp
-        ? "not_covered"
-        : totalPmtud > 0
-          ? "attention"
-          : "ok",
-      ...(pmtudSpark.length ? { sparkline: pmtudSpark } : {}),
-    },
-    {
-      id: "icmp-errors",
-      label: "ICMP Errors",
-      value: hasActiveIcmp ? formatCount(totalIcmpErrors) : "Not covered",
-      ...(hasActiveIcmp
-        ? { unit: totalIcmpErrors === 1 ? "event" : "events" }
-        : {}),
-      status: !hasActiveIcmp
-        ? "not_covered"
-        : anyIcmpSpike
-          ? "attention"
-          : "ok",
-      ...(icmpErrSpark.length ? { sparkline: icmpErrSpark } : {}),
-    },
-    {
-      id: "fabric-drops",
-      label: "Fabric Drops",
-      value: hasActiveNd ? formatCount(totalDropPkts) : "Not covered",
-      ...(hasActiveNd ? { unit: totalDropPkts === 1 ? "pkt" : "pkts" } : {}),
-      status: !hasActiveNd ? "not_covered" : anyNdDrop ? "attention" : "ok",
-      ...(ndDropSpark.length ? { sparkline: ndDropSpark } : {}),
-    },
-  ];
+    ...(maxProbeRtt !== undefined ? { unit: "ms" } : {}),
+    status: !hasActiveIcmpCheck ? "not_covered" : "ok",
+  };
+  const probeLossKpi: ProtocolKpi = {
+    id: "probe-loss",
+    label: "Probe Loss",
+    value: maxProbeLoss !== undefined ? `${maxProbeLoss}%` : "Not covered",
+    ...(maxProbeLoss !== undefined ? { unit: "peak" } : {}),
+    status: !hasActiveIcmpCheck
+      ? "not_covered"
+      : anyProbeAttention
+        ? "attention"
+        : "ok",
+  };
+  const synthProbeCountKpi: ProtocolKpi = {
+    id: "synthetic-probes",
+    label: "Synthetic Probes",
+    value: formatCount(synthRows.length),
+    unit: synthRows.length === 1 ? "target" : "targets",
+    status: anyProbeAttention ? "attention" : "ok",
+  };
+  const ocQueuesCountKpi: ProtocolKpi = {
+    id: "qos-queues",
+    label: "QoS Queues",
+    value: formatCount(ocRows.length),
+    unit: ocRows.length === 1 ? "queue" : "queues",
+    status: anyOcQueueDrop ? "attention" : "ok",
+  };
 
-  // Exporter × DSCP HeatMatrix
+  let kpis: ProtocolKpi[];
+  if (
+    hasActiveIcmpCheck &&
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    !hasActiveNd &&
+    !hasActiveOcQos
+  ) {
+    kpis = [synthProbeCountKpi, probeRttKpi, probeLossKpi];
+  } else if (
+    hasActiveOcQos &&
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    !hasActiveNd &&
+    !hasActiveIcmpCheck
+  ) {
+    kpis = [queueDropsKpi, ocQueuesCountKpi, dscpKpi, icmpErrKpi];
+  } else if (
+    hasActiveIcmpCheck &&
+    hasActiveOcQos &&
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    !hasActiveNd
+  ) {
+    kpis = [synthProbeCountKpi, probeRttKpi, probeLossKpi, queueDropsKpi];
+  } else if (hasActiveIcmpCheck) {
+    kpis = [
+      dscpKpi,
+      icmpErrKpi,
+      probeLossKpi,
+      hasActiveNd
+        ? fabricDropsKpi
+        : hasActiveOcQos
+          ? queueDropsKpi
+          : probeRttKpi,
+    ];
+  } else if (hasActiveOcQos && !hasActiveNd) {
+    kpis = [dscpKpi, pmtudKpi, icmpErrKpi, queueDropsKpi];
+  } else {
+    kpis = [dscpKpi, pmtudKpi, icmpErrKpi, fabricDropsKpi];
+  }
+
+  // Exporter × DSCP / Probe / Queue HeatMatrix
   interface MatrixBucket {
     exporter: string;
     dscpCol: string;
@@ -1624,6 +2356,7 @@ export function buildQosIcmpAnalysis(options: {
     unexpectedCount: number;
     dropPkts: number;
     hasDrop: boolean;
+    probeAttention: boolean;
   }
   const matrixBuckets = new Map<string, MatrixBucket>();
   const dscpNumByCol = new Map<string, number>();
@@ -1645,6 +2378,7 @@ export function buildQosIcmpAnalysis(options: {
             unexpectedCount: 0,
             dropPkts: 0,
             hasDrop: false,
+            probeAttention: false,
           };
           if (!bucket.flows.some((f) => f.id === row.id)) {
             bucket.flows.push(row);
@@ -1681,6 +2415,7 @@ export function buildQosIcmpAnalysis(options: {
         unexpectedCount: 0,
         dropPkts: 0,
         hasDrop: false,
+        probeAttention: false,
       };
       bucket.flows.push(row);
       if (
@@ -1691,6 +2426,45 @@ export function buildQosIcmpAnalysis(options: {
         bucket.dropPkts += row.dropPktCount;
       }
       matrixBuckets.set(key, bucket);
+    } else if (row.isSyntheticProbe) {
+      const exporter = shortenDeviceLabel(row.srcIp);
+      const dscpCol = "Synthetic Probe";
+      dscpNumByCol.set(dscpCol, 1001);
+      const key = `${exporter}\0${dscpCol}`;
+      const bucket = matrixBuckets.get(key) ?? {
+        exporter,
+        dscpCol,
+        flows: [],
+        remarkedCount: 0,
+        unexpectedCount: 0,
+        dropPkts: 0,
+        hasDrop: false,
+        probeAttention: false,
+      };
+      bucket.flows.push(row);
+      if (row.attention) bucket.probeAttention = true;
+      matrixBuckets.set(key, bucket);
+    } else if (row.hasOcQosData) {
+      const exporter = shortenDeviceLabel(row.srcIp);
+      const dscpCol = row.queueName ?? "QoS Queue";
+      dscpNumByCol.set(dscpCol, 1002);
+      const key = `${exporter}\0${dscpCol}`;
+      const bucket = matrixBuckets.get(key) ?? {
+        exporter,
+        dscpCol,
+        flows: [],
+        remarkedCount: 0,
+        unexpectedCount: 0,
+        dropPkts: 0,
+        hasDrop: false,
+        probeAttention: false,
+      };
+      bucket.flows.push(row);
+      if (row.attention) {
+        bucket.hasDrop = true;
+        bucket.dropPkts += row.ocQosQueueDrops ?? 0;
+      }
+      matrixBuckets.set(key, bucket);
     }
   }
 
@@ -1698,7 +2472,10 @@ export function buildQosIcmpAnalysis(options: {
   const matrixCells: ProtocolMatrixCell[] = [];
   for (const bucket of matrixBuckets.values()) {
     const isFlagged =
-      bucket.remarkedCount > 0 || bucket.unexpectedCount > 0 || bucket.hasDrop;
+      bucket.remarkedCount > 0 ||
+      bucket.unexpectedCount > 0 ||
+      bucket.hasDrop ||
+      bucket.probeAttention;
     if (isFlagged) flaggedExporters.add(bucket.exporter);
 
     const status: ProtocolStatus = isFlagged
@@ -1708,7 +2485,21 @@ export function buildQosIcmpAnalysis(options: {
         : "ok";
 
     let value = `${bucket.flows.length} ${bucket.flows.length === 1 ? "flow" : "flows"}`;
-    if (bucket.remarkedCount > 0 && bucket.hasDrop) {
+    if (bucket.dscpCol === "Synthetic Probe") {
+      const worstProbe =
+        bucket.flows.find((f) => f.attention) ?? bucket.flows[0];
+      const rttTxt =
+        worstProbe?.probeRttMs !== undefined
+          ? formatSubMsRtt(worstProbe.probeRttMs)
+          : "—";
+      value = bucket.probeAttention
+        ? `Loss ${worstProbe?.probeLossPct ?? 0}%`
+        : `${rttTxt} (${bucket.flows.length})`;
+    } else if (bucket.flows.every((f) => f.hasOcQosData)) {
+      value = bucket.hasDrop
+        ? `Drop (${formatCount(bucket.dropPkts)})`
+        : `0 drops (${bucket.flows.length})`;
+    } else if (bucket.remarkedCount > 0 && bucket.hasDrop) {
       value = "Remark · Drop";
     } else if (bucket.remarkedCount > 0) {
       value = `Remarked (${bucket.remarkedCount})`;
@@ -1734,7 +2525,7 @@ export function buildQosIcmpAnalysis(options: {
       count: bucket.flows.length,
       detail: details.length
         ? details.join("; ")
-        : `${bucket.flows.length} ${bucket.flows.length === 1 ? "flow" : "flows"} with consistent ${bucket.dscpCol}`,
+        : `${bucket.flows.length} ${bucket.flows.length === 1 ? "item" : "items"} in ${bucket.dscpCol}`,
       itemId: sortedCellFlows[0]?.id,
     });
   }
@@ -1749,10 +2540,12 @@ export function buildQosIcmpAnalysis(options: {
   );
 
   const matrixCols = [...new Set(matrixCells.map((c) => c.col))].sort(
-    (a, b) => (dscpNumByCol.get(a) ?? 999) - (dscpNumByCol.get(b) ?? 999),
+    (a, b) =>
+      (dscpNumByCol.get(a) ?? 999) - (dscpNumByCol.get(b) ?? 999) ||
+      a.localeCompare(b),
   );
 
-  // SwimlaneTimeline of ICMP events and ND fabric drops
+  // SwimlaneTimeline of ICMP events and ND fabric drops (never synthetic probes)
   const timelineEntries: {
     event: ProtocolTimelineEvent;
     rowId: string;
@@ -1841,24 +2634,70 @@ export function buildQosIcmpAnalysis(options: {
 
   if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
+    const allSynth = rows.every((r) => r.isSyntheticProbe);
+    const allOc = rows.every((r) => r.hasOcQosData);
+    const unitNoun = allSynth
+      ? rows.length === 1
+        ? "probe needs"
+        : "probes need"
+      : allOc
+        ? rows.length === 1
+          ? "queue needs"
+          : "queues need"
+        : rows.length === 1
+          ? "flow needs"
+          : "flows need";
+
     const leadDetail = lead.dscpRemarked
       ? `DSCP remarked (${lead.dscpSummary})`
       : lead.pmtudCount > 0
         ? `PMTUD candidate (${lead.icmpSummary})`
-        : lead.dropPktCount >= thresholds.dropPktWarnCount ||
-            lead.dropReasons.length > 0
-          ? `${formatCount(lead.dropPktCount)} fabric drops`
-          : lead.ttlExceededCount >= thresholds.icmpTtlExceededWarnCount
-            ? `${lead.ttlExceededCount} ICMP TTL exceeded`
-            : lead.unreachableCount >= thresholds.icmpUnreachableWarnCount
-              ? `${lead.unreachableCount} ICMP unreachable`
-              : (lead.reasons[0] ?? "QoS/ICMP exception");
-    verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "flow needs" : "flows need"} attention: ${leadDetail} on ${lead.srcIp} → ${lead.dstIp}.`;
+        : lead.isSyntheticProbe
+          ? `${lead.probeLossPct ?? 0}% probe loss${lead.probeRttMs !== undefined ? ` (${formatSubMsRtt(lead.probeRttMs)})` : ""}`
+          : lead.hasOcQosData
+            ? `${formatCount(lead.ocQosQueueDrops)} queue drops on ${lead.interfaceName} (${lead.queueName})`
+            : lead.dropPktCount >= thresholds.dropPktWarnCount ||
+                lead.dropReasons.length > 0
+              ? `${formatCount(lead.dropPktCount)} fabric drops`
+              : lead.ttlExceededCount >= thresholds.icmpTtlExceededWarnCount
+                ? `${lead.ttlExceededCount} ICMP TTL exceeded`
+                : lead.unreachableCount >= thresholds.icmpUnreachableWarnCount
+                  ? `${lead.unreachableCount} ICMP unreachable`
+                  : (lead.reasons[0] ?? "QoS/ICMP exception");
+
+    const leadTarget = lead.hasOcQosData
+      ? `${lead.srcIp} ${lead.interfaceName}`
+      : `${lead.srcIp} → ${lead.dstIp}`;
+    verdict = `${flaggedRows.length} of ${rows.length} ${unitNoun} attention: ${leadDetail} on ${leadTarget}.`;
     verdictStatus = "attention";
-  } else if (!hasActiveNetflow && !hasActiveIcmp && hasActiveNd) {
+  } else if (
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    hasActiveNd &&
+    !hasActiveIcmpCheck &&
+    !hasActiveOcQos
+  ) {
     const capPrefix = capped ? `First ${rows.length} ` : "";
     verdict = `Nexus Dashboard flows only (${capPrefix}${rows.length} ${rows.length === 1 ? "flow" : "flows"} observed${capped ? ", capped" : ""}, 0 drops) — DSCP and ICMP are not covered.`;
     verdictStatus = "not_covered";
+  } else if (
+    hasActiveIcmpCheck &&
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    !hasActiveNd &&
+    !hasActiveOcQos
+  ) {
+    verdict = `${rows.length} of ${rows.length} synthetic ICMP ${rows.length === 1 ? "probe is" : "probes are"} healthy with 0% loss.`;
+    verdictStatus = "ok";
+  } else if (
+    hasActiveOcQos &&
+    !hasActiveNetflow &&
+    !hasActiveIcmp &&
+    !hasActiveNd &&
+    !hasActiveIcmpCheck
+  ) {
+    verdict = `${rows.length} of ${rows.length} OpenConfig QoS ${rows.length === 1 ? "queue has" : "queues have"} 0 tail-drops.`;
+    verdictStatus = "ok";
   } else {
     const coveredChecks: string[] = [];
     const missingDims: string[] = [];
@@ -1867,7 +2706,9 @@ export function buildQosIcmpAnalysis(options: {
     if (hasActiveIcmp) coveredChecks.push("no ICMP errors");
     else missingDims.push("ICMP");
     if (hasActiveNd) coveredChecks.push("no fabric drops");
-    else missingDims.push("fabric drops");
+    else if (!hasActiveOcQos) missingDims.push("fabric drops");
+    if (hasActiveOcQos) coveredChecks.push("no QoS queue drops");
+    if (hasActiveIcmpCheck) coveredChecks.push("0% probe loss");
     const scopePrefix = capped
       ? `First ${rows.length} ${rows.length === 1 ? "flow" : "flows"} (capped)`
       : `${rows.length} of ${rows.length} ${rows.length === 1 ? "flow" : "flows"}`;
@@ -1877,10 +2718,20 @@ export function buildQosIcmpAnalysis(options: {
     verdict = `${scopePrefix} healthy with ${coveredChecks.join(", ")}${missingNote}.`;
     verdictStatus = "ok";
   }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
-    : !hasActiveNetflow && !hasActiveIcmp && hasActiveNd
+    : !hasActiveNetflow &&
+        !hasActiveIcmp &&
+        hasActiveNd &&
+        !hasActiveIcmpCheck &&
+        !hasActiveOcQos
       ? "not_covered"
       : "ok";
   const activeCount = outcomes.filter(
@@ -1889,7 +2740,9 @@ export function buildQosIcmpAnalysis(options: {
   const coverageLabel =
     streamReadiness?.state === "estimate_only" &&
     !hasActiveNetflow &&
-    !hasActiveNd
+    !hasActiveNd &&
+    !hasActiveIcmpCheck &&
+    !hasActiveOcQos
       ? "Estimate mode"
       : `${activeCount} ${activeCount === 1 ? "source" : "sources"}`;
 
@@ -1923,6 +2776,8 @@ export function buildQosIcmpAnalysis(options: {
     ...(netflowDegradedReason ? { netflowDegradedReason } : {}),
     hasActiveIcmp,
     hasActiveNd,
+    hasActiveIcmpCheck,
+    hasActiveOcQos,
     kpis,
     rows,
     matrixRows,
@@ -1947,8 +2802,10 @@ export interface InvestigateQosIcmpOptions {
 
 /**
  * Executes the on-demand QoS/DSCP & ICMP investigation across configured
- * `qos_icmp` profiles (`stream:netflow`, `stream:icmp`, `cisco:dc:nd:flows`),
- * verifying `adm_protocol_profiles` fingerprint before committing results.
+ * `qos_icmp` profiles (`stream:netflow`, `stream:icmp`, `cisco:dc:nd:flows`,
+ * isolated `oc_qos` OpenConfig queue drops in `auto`/`oc_qos`, and opt-in
+ * `icmp_check` synthetic probes), verifying `adm_protocol_profiles` fingerprint
+ * before committing results.
  */
 export async function investigateQosIcmp(
   client: SearchClient,
@@ -1974,6 +2831,8 @@ export async function investigateQosIcmp(
       netflowDegraded: false,
       hasActiveIcmp: false,
       hasActiveNd: false,
+      hasActiveIcmpCheck: false,
+      hasActiveOcQos: false,
       kpis: [],
       rows: [],
       matrixRows: [],
@@ -2002,6 +2861,15 @@ export async function investigateQosIcmp(
     const sk = resolveQosIcmpThresholds(p).sourceKind;
     return sk === "nd_flows" || sk === "auto";
   });
+  const ocQosProfiles = scoped.filter((p) => {
+    const sk = resolveQosIcmpThresholds(p).sourceKind;
+    return sk === "oc_qos" || sk === "auto";
+  });
+  // Opt-in only: NEVER dispatched in sourceKind === "auto".
+  const icmpCheckProfiles = scoped.filter((p) => {
+    const sk = resolveQosIcmpThresholds(p).sourceKind;
+    return sk === "icmp_check";
+  });
 
   const runProfiles = async () => {
     const outcomes: ProtocolSourceOutcome[] = [];
@@ -2009,7 +2877,17 @@ export async function investigateQosIcmp(
     const collected: { event: NormalizedQosIcmpEvent; indexName: string }[] =
       [];
     let capped = false;
-    const chosenThresholds = resolveQosIcmpThresholds(scoped[0]);
+    const baseThresholds = resolveQosIcmpThresholds(scoped[0]);
+    const explicitDropWarn = scoped.find(
+      (p) => p.extra?.dropPktWarnCount !== undefined,
+    );
+    const chosenThresholds: ResolvedQosIcmpThresholds = explicitDropWarn
+      ? {
+          ...baseThresholds,
+          dropPktWarnCount:
+            resolveQosIcmpThresholds(explicitDropWarn).dropPktWarnCount,
+        }
+      : baseThresholds;
 
     for (const profile of netflowProfiles) {
       signal.throwIfAborted();
@@ -2037,7 +2915,13 @@ export async function investigateQosIcmp(
       }
     }
 
-    for (const profile of icmpProfiles) {
+    // ICMP has no L4 ports: a port-only filter cannot scope it, so leave ICMP
+    // uncovered rather than show every ICMP message in the window.
+    const icmpPortOnly =
+      Boolean(request.filter?.port) &&
+      !request.filter?.src &&
+      !request.filter?.dst;
+    for (const profile of icmpPortOnly ? [] : icmpProfiles) {
       signal.throwIfAborted();
       const spl = buildQosIcmpSearch({
         index: profile.index,
@@ -2087,6 +2971,50 @@ export async function investigateQosIcmp(
       }
     }
 
+    for (const profile of ocQosProfiles) {
+      signal.throwIfAborted();
+      const ocOpts = buildQosOcQueueSummaryOptions({
+        profile,
+        earliest: request.earliest,
+        latest: request.latest,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedMetricsSummary(client, {
+        ...ocOpts,
+        signal,
+        keySuffix: "oc_qos",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeOcQosMetricRow(row);
+        if (norm) collected.push({ event: norm, indexName: profile.index });
+      }
+    }
+
+    for (const profile of icmpPortOnly ? [] : icmpCheckProfiles) {
+      signal.throwIfAborted();
+      const checkOpts = buildQosIcmpCheckSummaryOptions({
+        profile,
+        earliest: request.earliest,
+        latest: request.latest,
+        filter: request.filter,
+        maxRows: 256,
+      });
+      const res = await runBoundedMetricsSummary(client, {
+        ...checkOpts,
+        signal,
+        keySuffix: "icmp_check",
+      });
+      outcomes.push(res.outcome);
+      if (res.capped) capped = true;
+      for (const row of res.rows) {
+        const norm = normalizeIcmpCheckMetricRow(row);
+        if (norm) collected.push({ event: norm, indexName: profile.index });
+      }
+    }
+
     // Explicit Stream Estimate-mode check ONLY on explicit investigation when
     // stream:icmp completed with 0 rows.
     let streamReadiness: StreamReadinessEntry | undefined;
@@ -2099,7 +3027,10 @@ export async function investigateQosIcmp(
           o.state === "complete",
       );
     if (icmpCompletedEmpty && !options.skipEstimateCheck) {
-      const entries = await checkStreamEstimateMode(client, ["icmp"], signal);
+      const entries = await checkStreamEstimateMode(client, ["icmp"], signal, {
+        earliest: request.earliest,
+        latest: request.latest,
+      });
       streamReadiness = entries[0];
       if (streamReadiness?.state === "estimate_only") {
         outcomes.push({
@@ -2116,6 +3047,12 @@ export async function investigateQosIcmp(
     const explicitNdConfigured = scoped.some(
       (p) => resolveQosIcmpThresholds(p).sourceKind === "nd_flows",
     );
+    const explicitOcQosConfigured = scoped.some(
+      (p) => resolveQosIcmpThresholds(p).sourceKind === "oc_qos",
+    );
+    const explicitIcmpCheckConfigured = scoped.some(
+      (p) => resolveQosIcmpThresholds(p).sourceKind === "icmp_check",
+    );
 
     return buildQosIcmpAnalysis({
       events: collected,
@@ -2128,10 +3065,19 @@ export async function investigateQosIcmp(
       netflowConfigured:
         explicitNetflowConfigured ||
         collected.some((c) => c.event.sourceType === "stream:netflow"),
-      icmpConfigured: icmpProfiles.length > 0,
+      icmpConfigured: icmpProfiles.length > 0 && !icmpPortOnly,
+      icmpSkippedForPort:
+        icmpPortOnly &&
+        (icmpProfiles.length > 0 || icmpCheckProfiles.length > 0),
       ndConfigured:
         explicitNdConfigured ||
         collected.some((c) => c.event.sourceType === "cisco:dc:nd:flows"),
+      ocQosConfigured:
+        explicitOcQosConfigured ||
+        collected.some((c) => c.event.sourceType === "openconfig:qos"),
+      icmpCheckConfigured:
+        (explicitIcmpCheckConfigured && !icmpPortOnly) ||
+        collected.some((c) => c.event.sourceType === "otel:icmp_check"),
       streamReadiness,
     });
   };
@@ -2163,6 +3109,8 @@ export async function investigateQosIcmp(
         netflowDegraded: false,
         hasActiveIcmp: false,
         hasActiveNd: false,
+        hasActiveIcmpCheck: false,
+        hasActiveOcQos: false,
         kpis: [],
         rows: [],
         matrixRows: [],

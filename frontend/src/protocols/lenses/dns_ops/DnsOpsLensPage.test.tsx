@@ -401,4 +401,297 @@ describe("DnsOpsLensPage", () => {
     const words = stripped.split(/\s+/).filter(Boolean);
     expect(words.length).toBeLessThan(60);
   });
+
+  it("renders Synthetic Probe badge across Overview, Matrix, Drawer, and KPIs without altering passive KPIs", () => {
+    const passiveOnly = sampleDnsResult();
+    const probeEvents = [
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 100,
+            host: "otel-probe-01.dc1",
+            resolver: "10.10.10.53",
+            response_time: 8.4,
+            p95: 12.1,
+            probe_status: 1,
+          },
+          "dns_check",
+        )!,
+        indexName: "otel_metrics",
+      },
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 100,
+            host: "otel-probe-02.dc1",
+            resolver: "10.10.10.55",
+            response_time: 210.0,
+            p95: 210.0,
+            probe_status: 0,
+          },
+          "dns_check",
+        )!,
+        indexName: "otel_metrics",
+      },
+    ];
+
+    const passiveInputEvents = [
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 30,
+            host: "stream-sensor-01",
+            sourcetype: "stream:dns",
+            src_ip: "10.10.20.12",
+            dest_ip: "10.10.10.53",
+            query: "payments-api.prod.internal",
+            query_type: "A",
+            reply_code: "ServFail",
+            reply_code_id: 2,
+            response_time: 142000,
+          },
+          "stream:dns",
+        )!,
+        indexName: "stream_dns",
+      },
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 60,
+            host: "stream-sensor-01",
+            sourcetype: "stream:dns",
+            src_ip: "10.10.20.12",
+            dest_ip: "10.10.10.53",
+            query: "auth.prod.internal",
+            query_type: "A",
+            reply_code: "NoError",
+            reply_code_id: 0,
+            response_time: 64000,
+            host_addr: ["10.96.20.10"],
+          },
+          "stream:dns",
+        )!,
+        indexName: "stream_dns",
+      },
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 90,
+            host: "stream-sensor-01",
+            sourcetype: "stream:dns",
+            src_ip: "10.10.20.12",
+            dest_ip: "10.10.10.53",
+            query: "auth.prod.internal",
+            query_type: "A",
+            reply_code: "NoError",
+            reply_code_id: 0,
+            response_time: 61000,
+            host_addr: ["10.96.20.11"],
+          },
+          "stream:dns",
+        )!,
+        indexName: "stream_dns",
+      },
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 120,
+            host: "stream-sensor-01",
+            sourcetype: "stream:dns",
+            src_ip: "10.10.20.11",
+            dest_ip: "10.10.10.53",
+            query: "orders.prod.internal",
+            query_type: "A",
+            reply_code: "NoError",
+            reply_code_id: 0,
+            response_time: 4200,
+            host_addr: ["10.96.12.40"],
+          },
+          "stream:dns",
+        )!,
+        indexName: "stream_dns",
+      },
+      {
+        event: normalizeDnsOpsRow(
+          {
+            _time: EARLIEST + 180,
+            host: "stream-sensor-02",
+            sourcetype: "stream:dns",
+            src_ip: "10.10.20.16",
+            dest_ip: "10.10.10.54",
+            query: "checkout.prod.internal",
+            query_type: "A",
+            reply_code: "NoError",
+            reply_code_id: 0,
+            response_time: 3100,
+            host_addr: ["10.96.14.8"],
+          },
+          "stream:dns",
+        )!,
+        indexName: "stream_dns",
+      },
+    ];
+
+    const mixedResult = buildDnsOpsAnalysis({
+      events: [...passiveInputEvents, ...probeEvents],
+      thresholds: resolveDnsOpsThresholds(PROFILE),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_dns_ops", profile: "dns-dc1", state: "complete" },
+        {
+          source: "protocol_dns_ops",
+          profile: "dns-probe",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+
+    // Passive KPIs stay identical even with Synthetic Probe rows present
+    expect(mixedResult.kpis.slice(0, 3)).toEqual(passiveOnly.kpis.slice(0, 3));
+
+    const overviewHtml = renderToStaticMarkup(
+      <DnsOpsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={CONFIG}
+        initialResult={mixedResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(overviewHtml).toContain("Synthetic Probe");
+    expect(overviewHtml).toContain("otel-probe-02.dc1");
+
+    const matrixHtml = renderToStaticMarkup(
+      <DnsOpsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="matrix"
+        configuration={CONFIG}
+        initialResult={mixedResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(matrixHtml).toContain("otel-probe-02.dc1 (Synthetic Probe)");
+    expect(matrixHtml).toContain("Probe fail");
+
+    const drawerHtml = renderToStaticMarkup(
+      <DnsOpsLensPage
+        live
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        selectedItem="otel-probe-02.dc1__10.10.10.55__probe"
+        configuration={CONFIG}
+        initialResult={mixedResult}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(drawerHtml).toContain("Synthetic Probe");
+    expect(drawerHtml).toContain(
+      "otel:dns_check (Synthetic Probe — not passive traffic)",
+    );
+    expect(drawerHtml).toContain("FAIL");
+  });
+
+  it("enables 24h/7d metricsPresets ONLY when all active scoped profiles are dns_check", () => {
+    const probeProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "dns-probe-only",
+      scope: "probe:only",
+      index: "otel_metrics",
+      extra: { sourceKind: "dns_check" },
+    };
+    const infobloxProfile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "dns-infoblox",
+      scope: "corp:infoblox",
+      index: "infoblox",
+      extra: { sourceKind: "infoblox_dns" },
+    };
+    const route53Profile: BaseProtocolProfile = {
+      ...PROFILE,
+      id: "dns-route53",
+      scope: "aws:route53",
+      index: "aws_dns",
+      extra: { sourceKind: "route53" },
+    };
+    const mixedConfig: ProtocolConfiguration = {
+      profiles: [
+        PROFILE,
+        probeProfile,
+        infobloxProfile,
+        route53Profile,
+        {
+          ...PROFILE,
+          id: "dns-mixed-stream",
+          scope: "mixed:scope",
+          extra: { sourceKind: "stream_dns" },
+        },
+        {
+          ...probeProfile,
+          id: "dns-mixed-probe",
+          scope: "mixed:scope",
+        },
+      ],
+      fingerprint: "fp-dns-presets",
+    };
+
+    const probeOnlyHtml = renderToStaticMarkup(
+      <DnsOpsLensPage
+        live
+        scope="probe:only"
+        scopes={["probe:only", "prod:dc1"]}
+        earliest={EARLIEST}
+        latest={NOW}
+        view="overview"
+        configuration={mixedConfig}
+        onChangeParams={noop}
+        onBackToHub={noop}
+        onRefreshConfig={noop}
+      />,
+    );
+    expect(probeOnlyHtml).toContain('value="1440"');
+    expect(probeOnlyHtml).toContain('value="10080"');
+
+    for (const nonMetricsScope of [
+      "prod:dc1",
+      "corp:infoblox",
+      "aws:route53",
+      "mixed:scope",
+    ]) {
+      const html = renderToStaticMarkup(
+        <DnsOpsLensPage
+          live
+          scope={nonMetricsScope}
+          scopes={[nonMetricsScope]}
+          earliest={EARLIEST}
+          latest={NOW}
+          view="overview"
+          configuration={mixedConfig}
+          onChangeParams={noop}
+          onBackToHub={noop}
+          onRefreshConfig={noop}
+        />,
+      );
+      expect(html).not.toContain('value="1440"');
+      expect(html).not.toContain('value="10080"');
+    }
+  });
 });

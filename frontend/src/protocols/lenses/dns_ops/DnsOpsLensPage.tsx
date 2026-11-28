@@ -8,6 +8,7 @@ import type {
 } from "../../shared/contract";
 import { collectFilterSuggestions } from "../../shared/filterSpl";
 import { formatCount, formatDurationMs } from "../../shared/format";
+import { selectActiveProfiles } from "../../shared/runner";
 import { checkStreamEstimateMode } from "../../shared/streamReadiness";
 import {
   CopyableIp,
@@ -21,10 +22,11 @@ import {
 import {
   buildDnsOpsRawEventsUrl,
   investigateDnsOps,
-  resolveDnsOpsThresholds,
+  resolveDnsOpsProfileKind,
   type DnsOpsInvestigationResult,
   type DnsOpsPairRow,
-  type DnsOpsSourcetype,
+  type DnsOpsRawEventsSourcetype,
+  type DnsOpsRowSourceKind,
 } from "./adapter";
 
 export interface DnsOpsLensPageProps extends ProtocolLensComponentProps {
@@ -55,9 +57,41 @@ function formatLatencyPair(p50?: number, p95?: number): string {
   return `${formatDurationMs(p50)} / ${formatDurationMs(p95)}`;
 }
 
+function rawEventsSourcetypeForRow(
+  kind: DnsOpsRowSourceKind,
+): DnsOpsRawEventsSourcetype {
+  switch (kind) {
+    case "hubble_only":
+      return "cilium:hubble:flow";
+    case "infoblox_dns":
+      return "infoblox:dns";
+    case "route53":
+      return "aws:route53:resolver";
+    case "dns_check":
+      return "dns_check";
+    case "stream_dns":
+      return "stream:dns";
+  }
+}
+
+function formatSourceKindLabel(kind: DnsOpsRowSourceKind): string {
+  switch (kind) {
+    case "hubble_only":
+      return "cilium:hubble:flow (fallback)";
+    case "infoblox_dns":
+      return "infoblox:dns (UNQUALIFIED — Splunkbase 7473 pending)";
+    case "route53":
+      return "aws:route53:resolver";
+    case "dns_check":
+      return "otel:dns_check (Synthetic Probe — not passive traffic)";
+    case "stream_dns":
+      return "stream:dns";
+  }
+}
+
 function safeRawEventsUrl(options: {
   index: string;
-  sourcetype: DnsOpsSourcetype;
+  sourcetype: DnsOpsRawEventsSourcetype;
   client: string;
   resolver: string;
   earliest: number;
@@ -170,16 +204,21 @@ export function DnsOpsLensPage({
 
   const scopedProfiles = useMemo(
     () =>
-      configuration.profiles.filter(
-        (p) => p.lens === "dns_ops" && p.scope === scope,
+      selectActiveProfiles(
+        configuration.profiles,
+        "dns_ops",
+        scope,
+        earliest,
+        latest,
       ),
-    [configuration.profiles, scope],
+    [configuration.profiles, scope, earliest, latest],
   );
+  const isMetricsOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every((p) => resolveDnsOpsProfileKind(p) === "dns_check");
   const hasStreamDnsProfile = useMemo(
     () =>
-      scopedProfiles.some(
-        (p) => resolveDnsOpsThresholds(p).sourcetype === "stream:dns",
-      ),
+      scopedProfiles.some((p) => resolveDnsOpsProfileKind(p) === "stream_dns"),
     [scopedProfiles],
   );
 
@@ -193,7 +232,12 @@ export function DnsOpsLensPage({
 
   const selectedCell = useMemo(() => {
     if (selectedRow) {
-      return { row: selectedRow.client, col: selectedRow.resolver };
+      return {
+        row: selectedRow.isSynthetic
+          ? `${selectedRow.client} (Synthetic Probe)`
+          : selectedRow.client,
+        col: selectedRow.resolver,
+      };
     }
     return missingCell
       ? { row: missingCell.row, col: missingCell.col }
@@ -219,6 +263,7 @@ export function DnsOpsLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -356,7 +401,20 @@ export function DnsOpsLensPage({
     {
       key: "client",
       header: "Client",
-      render: (r) => <CopyableIp value={r.client} label="client" />,
+      render: (r) => (
+        <span>
+          <CopyableIp
+            value={r.client}
+            label={r.isSynthetic ? "probe" : "client"}
+          />
+          {r.isSynthetic ? (
+            <>
+              {" "}
+              <span className="pl-neutral-tag">Synthetic Probe</span>
+            </>
+          ) : null}
+        </span>
+      ),
     },
     {
       key: "resolver",
@@ -367,7 +425,7 @@ export function DnsOpsLensPage({
       key: "queries",
       header: "Queries",
       align: "right",
-      render: (r) => formatCount(r.queryCount),
+      render: (r) => (r.isSynthetic ? "—" : formatCount(r.queryCount)),
     },
     {
       key: "latency",
@@ -383,25 +441,33 @@ export function DnsOpsLensPage({
       header: "NXDOMAIN",
       align: "right",
       render: (r) =>
-        r.nxdomainPct !== undefined
-          ? `${r.nxdomainPct.toFixed(1)}%`
-          : "Not covered",
+        r.isSynthetic
+          ? "Not covered"
+          : r.nxdomainPct !== undefined
+            ? `${r.nxdomainPct.toFixed(1)}%`
+            : "Not covered",
     },
     {
       key: "servfail",
       header: "SERVFAIL",
       align: "right",
       render: (r) =>
-        r.servfailPct !== undefined
-          ? `${r.servfailPct.toFixed(1)}%`
-          : "Not covered",
+        r.isSynthetic
+          ? "Not covered"
+          : r.servfailPct !== undefined
+            ? `${r.servfailPct.toFixed(1)}%`
+            : "Not covered",
     },
     {
       key: "churn",
       header: "Churn",
       align: "right",
       render: (r) =>
-        r.answerChurnCount > 0 ? formatCount(r.answerChurnCount) : "0",
+        r.isSynthetic
+          ? "—"
+          : r.answerChurnCount > 0
+            ? formatCount(r.answerChurnCount)
+            : "0",
     },
     {
       key: "status",
@@ -512,10 +578,7 @@ export function DnsOpsLensPage({
   const rawEventsLink = selectedRow
     ? safeRawEventsUrl({
         index: selectedRow.indexName,
-        sourcetype:
-          selectedRow.sourceKind === "hubble_only"
-            ? "cilium:hubble:flow"
-            : "stream:dns",
+        sourcetype: rawEventsSourcetypeForRow(selectedRow.sourceKind),
         client: selectedRow.client,
         resolver: selectedRow.resolver,
         earliest,
@@ -523,9 +586,10 @@ export function DnsOpsLensPage({
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   return (
     <ProtocolLensLayout
@@ -534,6 +598,7 @@ export function DnsOpsLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -588,8 +653,11 @@ export function DnsOpsLensPage({
       drawerTitleNode={
         selectedRow ? (
           <span>
-            <CopyableIp value={selectedRow.client} label="client" /> →{" "}
-            <CopyableIp value={selectedRow.resolver} label="resolver" />
+            <CopyableIp
+              value={selectedRow.client}
+              label={selectedRow.isSynthetic ? "probe" : "client"}
+            />{" "}
+            → <CopyableIp value={selectedRow.resolver} label="resolver" />
           </span>
         ) : missingCell ? (
           <span>
@@ -601,81 +669,133 @@ export function DnsOpsLensPage({
       drawerOpen={drawerOpen}
       drawerBody={
         selectedRow ? (
-          <dl className="pl-kv">
-            <dt>Status</dt>
-            <dd>
-              <StatusChip status={selectedRow.status} />
-            </dd>
-            <dt>Client</dt>
-            <dd>
-              <CopyableIp value={selectedRow.client} label="client" />
-            </dd>
-            <dt>Resolver</dt>
-            <dd>
-              <CopyableIp value={selectedRow.resolver} label="resolver" />
-            </dd>
-            <dt>Source</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "hubble_only"
-                ? "cilium:hubble:flow (fallback)"
-                : "stream:dns"}
-            </dd>
-            <dt>Queries</dt>
-            <dd className="pl-mono">
-              {formatCount(selectedRow.queryCount)} ({selectedRow.nxdomainCount}{" "}
-              NXDOMAIN · {selectedRow.servfailCount} SERVFAIL ·{" "}
-              {selectedRow.refusedCount} REFUSED)
-            </dd>
-            <dt>Latency (p50 / p95)</dt>
-            <dd className="pl-mono">
-              {selectedRow.sourceKind === "hubble_only" &&
-              selectedRow.latencyP95Ms === undefined
-                ? "Not covered"
-                : formatLatencyPair(
-                    selectedRow.latencyP50Ms,
-                    selectedRow.latencyP95Ms,
-                  )}
-            </dd>
-            <dt>Answer churn</dt>
-            <dd className="pl-mono">
-              {selectedRow.answerChurnCount > 0
-                ? `${selectedRow.answerChurnCount} ${selectedRow.answerChurnCount === 1 ? "domain" : "domains"} (${selectedRow.answerChurnSummary})`
-                : "0"}
-            </dd>
-            {selectedRow.topFailingDomains.length ? (
-              <>
-                <dt>Top failing domains</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {selectedRow.topFailingDomains.map((d) => (
-                      <li
-                        key={`${d.query}-${d.rcode}`}
-                        className="pl-mono"
-                      >{`${d.query} (${d.rcode} × ${d.count})`}</li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-            {selectedRow.searchSuffixHint ? (
-              <>
-                <dt>Suffix hint</dt>
-                <dd>{selectedRow.searchSuffixHint}</dd>
-              </>
-            ) : null}
-            {selectedRow.reasons.length ? (
-              <>
-                <dt>Exceptions</dt>
-                <dd>
-                  <ul className="pl-kv-list">
-                    {selectedRow.reasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            ) : null}
-          </dl>
+          selectedRow.isSynthetic ? (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />{" "}
+                <span className="pl-neutral-tag">Synthetic Probe</span>
+              </dd>
+              <dt>Probe host</dt>
+              <dd>
+                <CopyableIp value={selectedRow.client} label="probe" />
+              </dd>
+              <dt>Resolver</dt>
+              <dd>
+                <CopyableIp value={selectedRow.resolver} label="resolver" />
+              </dd>
+              <dt>Source</dt>
+              <dd className="pl-mono">
+                {formatSourceKindLabel(selectedRow.sourceKind)}
+              </dd>
+              <dt>Probe status</dt>
+              <dd className="pl-mono">
+                {(selectedRow.probeStatus ?? "unknown").toUpperCase()}
+              </dd>
+              <dt>Probe latency (avg / max)</dt>
+              <dd className="pl-mono">
+                {formatLatencyPair(
+                  selectedRow.latencyP50Ms,
+                  selectedRow.latencyP95Ms,
+                )}
+              </dd>
+              {selectedRow.reasons.length ? (
+                <>
+                  <dt>Exceptions</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          ) : (
+            <dl className="pl-kv">
+              <dt>Status</dt>
+              <dd>
+                <StatusChip status={selectedRow.status} />
+              </dd>
+              <dt>Client</dt>
+              <dd>
+                <CopyableIp value={selectedRow.client} label="client" />
+              </dd>
+              <dt>Resolver</dt>
+              <dd>
+                <CopyableIp value={selectedRow.resolver} label="resolver" />
+              </dd>
+              <dt>Source</dt>
+              <dd className="pl-mono">
+                {formatSourceKindLabel(selectedRow.sourceKind)}
+              </dd>
+              {selectedRow.zone || selectedRow.view ? (
+                <>
+                  <dt>Zone / View</dt>
+                  <dd className="pl-mono">
+                    {`${selectedRow.zone ?? "—"} / ${selectedRow.view ?? "—"}`}
+                  </dd>
+                </>
+              ) : null}
+              <dt>Queries</dt>
+              <dd className="pl-mono">
+                {formatCount(selectedRow.queryCount)} (
+                {selectedRow.nxdomainCount} NXDOMAIN ·{" "}
+                {selectedRow.servfailCount} SERVFAIL ·{" "}
+                {selectedRow.refusedCount} REFUSED)
+              </dd>
+              <dt>Latency (p50 / p95)</dt>
+              <dd className="pl-mono">
+                {selectedRow.sourceKind === "hubble_only" &&
+                selectedRow.latencyP95Ms === undefined
+                  ? "Not covered"
+                  : formatLatencyPair(
+                      selectedRow.latencyP50Ms,
+                      selectedRow.latencyP95Ms,
+                    )}
+              </dd>
+              <dt>Answer churn</dt>
+              <dd className="pl-mono">
+                {selectedRow.answerChurnCount > 0
+                  ? `${selectedRow.answerChurnCount} ${selectedRow.answerChurnCount === 1 ? "domain" : "domains"} (${selectedRow.answerChurnSummary})`
+                  : "0"}
+              </dd>
+              {selectedRow.topFailingDomains.length ? (
+                <>
+                  <dt>Top failing domains</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.topFailingDomains.map((d) => (
+                        <li
+                          key={`${d.query}-${d.rcode}`}
+                          className="pl-mono"
+                        >{`${d.query} (${d.rcode} × ${d.count})`}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+              {selectedRow.searchSuffixHint ? (
+                <>
+                  <dt>Suffix hint</dt>
+                  <dd>{selectedRow.searchSuffixHint}</dd>
+                </>
+              ) : null}
+              {selectedRow.reasons.length ? (
+                <>
+                  <dt>Exceptions</dt>
+                  <dd>
+                    <ul className="pl-kv-list">
+                      {selectedRow.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          )
         ) : missingCell ? (
           <dl className="pl-kv">
             <dt>Observation</dt>
@@ -718,6 +838,7 @@ export function DnsOpsLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
@@ -746,7 +867,21 @@ export function DnsOpsLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = selectActiveProfiles(
+          configuration.profiles,
+          "dns_ops",
+          nextScope,
+          earliest,
+          latest,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every((p) => resolveDnsOpsProfileKind(p) === "dns_check");
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

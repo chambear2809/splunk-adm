@@ -16,7 +16,7 @@
   "window_end": "2026-10-18T03:53:34.000Z",
   "source_profiles": {
     "file": "source-profiles.json",
-    "sha256": "df8eaa4933ec98978484ea9f6a2feb9257d513f40b9ae9277c319067db500467"
+    "sha256": "c6ea5a7d473f64b410326bd4c68969e8c349238c29e20714949f8d5872525d95"
   },
   "output_events": {
     "catalyst_clients.ndjson": 1,

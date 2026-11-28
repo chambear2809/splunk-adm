@@ -18,7 +18,7 @@ import {
 import { loadSupplementalEvidence } from "../data/supplementalEvidence";
 import type { EcosystemReceiptPanel } from "./EcosystemReceiptPanel";
 import type { EcosystemEvidencePanel } from "./EcosystemEvidencePanel";
-import type { EcosystemSource } from "./ecosystemReceipt";
+import type { EcosystemInvestigationSource } from "./ecosystemReceipt";
 
 type EcosystemUi = {
   assetVersion: string;
@@ -33,17 +33,22 @@ type Runtime = typeof globalThis & {
 let pending: Promise<EcosystemUi> | undefined;
 
 /** Placeholder labels, in panel order; the source contracts live in the optional bundle. */
-const ECOSYSTEM_LABELS: Record<EcosystemSource, string> = {
+const ECOSYSTEM_LABELS: Record<EcosystemInvestigationSource, string> = {
   pan_traffic: "Palo Alto Networks traffic",
   fortigate_traffic: "FortiGate traffic",
   f5_ltm_http: "F5 BIG-IP LTM request legs",
   aws_elb_access: "AWS ALB/NLB access legs",
   azure_vnet_flow: "Azure VNet flow logs",
   gcp_vpc_flow: "GCP VPC flow logs",
+  juniper_traffic: "Juniper SRX traffic",
+  checkpoint_traffic: "Check Point traffic",
+  nsx_dfw_traffic: "NSX Distributed Firewall",
+  cloud_transit: "Cloud transit backbone",
+  nat_saturation: "NAT and session saturation",
 };
 export const ECOSYSTEM_EVIDENCE_SOURCES = Object.keys(
   ECOSYSTEM_LABELS,
-) as EcosystemSource[];
+) as EcosystemInvestigationSource[];
 
 export function loadEcosystemUi(): Promise<EcosystemUi> {
   const runtime = globalThis as Runtime;

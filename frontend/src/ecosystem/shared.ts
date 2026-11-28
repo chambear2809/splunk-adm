@@ -211,6 +211,64 @@ export function supplementalTail(
   ];
 }
 
+/**
+ * Bounded tail for sources whose match test needs the projection: the newest
+ * 10,001 scanned events are counted as `source_scan_count` before the match,
+ * so a cap filled by non-matching events still reports as capped. The first
+ * scanned event survives the match as a sentinel so the completion row keeps
+ * the scan count when nothing matches; it is dropped before transport.
+ */
+export function filteredSupplementalTail(
+  columns: readonly string[],
+  projection: readonly string[],
+  match: string,
+  oversized = "len(_raw)>" + RECORD_BYTES,
+  fingerprintExpression = DEFAULT_FINGERPRINT,
+): string[] {
+  return [
+    "| head " + (INPUT_LIMIT + 1),
+    "| eval event_time_epoch=tonumber(_time), event_fingerprint=" +
+      fingerprintExpression +
+      ", oversized=if(" +
+      oversized +
+      ",1,0)",
+    "| eventstats count AS source_scan_count",
+    "| streamstats count AS adm_scan_row",
+    ...projection,
+    "| eval adm_keep=if(" + match + ",1,0)",
+    "| where adm_keep=1 OR adm_scan_row=1",
+    "| eval oversized_keep=if(adm_keep=1,oversized,0)",
+    "| eventstats sum(adm_keep) AS input_count sum(oversized_keep) AS oversized_count",
+    "| sort 0 - adm_keep - _time index host event_fingerprint",
+    "| head " + OUTPUT_LIMIT,
+    "| fields " +
+      [
+        ...columns,
+        "host",
+        "index",
+        "sourcetype",
+        "event_fingerprint",
+        "event_time_epoch",
+        "_time",
+        "_indextime",
+        "input_count",
+        "oversized_count",
+        "oversized",
+        "source_scan_count",
+        "adm_keep",
+      ].join(" "),
+    "| fields - _raw",
+    '| eval kind=if(adm_keep=1,"supplemental_record","adm_scan_sentinel")',
+    '| appendpipe [| stats count(eval(adm_keep=1)) AS returned_count max(input_count) AS input_count max(source_scan_count) AS source_scan_count max(oversized_count) AS oversized | eval kind="supplemental_completion",schema_version=1,input_count=coalesce(input_count,0),input_capped=if(input_count>' +
+      INPUT_LIMIT +
+      ",1,0),source_scan_count=coalesce(source_scan_count,0),source_scan_capped=if(source_scan_count>" +
+      INPUT_LIMIT +
+      ",1,0),oversized=coalesce(oversized,0)]",
+    '| where kind!="adm_scan_sentinel"',
+    "| fields - adm_keep adm_scan_row oversized_keep",
+  ];
+}
+
 /** One printable value of at most `maximum` characters, or undefined. */
 export function first(
   row: Row,

@@ -8,6 +8,10 @@ import {
 import type { ProtocolConfiguration, ProtocolStatus } from "./contract";
 import { assertNoForbiddenFieldsInSpl } from "./fields";
 import { formatBytes, formatCount } from "./format";
+import {
+  queuedSearchSignal,
+  SEARCH_QUEUE_TIMEOUT_DETAIL,
+} from "./searchDeadline";
 
 export interface ProtocolTrafficBucket {
   id: string;
@@ -93,8 +97,14 @@ const WELL_KNOWN_PORTS_SPL = Object.keys(PORT_LABELS).join(",");
 export function selectTrafficMixIndex(
   configuration: ProtocolConfiguration,
   scope: string,
+  window?: { earliest: number; latest: number },
 ): string | undefined {
-  const scoped = configuration.profiles.filter((p) => p.scope === scope);
+  const scoped = configuration.profiles.filter(
+    (p) =>
+      p.scope === scope &&
+      (!window ||
+        (window.earliest >= p.validFrom && window.latest <= p.validUntil)),
+  );
   const explicit = scoped.find(
     (p) =>
       (p.extra?.sourcetype === "stream:netflow" ||
@@ -349,7 +359,10 @@ export async function loadProtocolTrafficMix(
   },
 ): Promise<TrafficMixResult> {
   const checkedAt = Math.floor(Date.now() / 1000);
-  const index = selectTrafficMixIndex(options.configuration, options.scope);
+  const index = selectTrafficMixIndex(options.configuration, options.scope, {
+    earliest: options.earliest,
+    latest: options.latest,
+  });
   if (!index) {
     return {
       status: "not_covered",
@@ -366,8 +379,7 @@ export async function loadProtocolTrafficMix(
     };
   }
   const spl = buildTrafficMixSearch({ index, maxRows: MAX_MIX_ROWS });
-  const deadline = AbortSignal.timeout(25000);
-  const searchSignal = AbortSignal.any([options.signal, deadline]);
+  const queued = queuedSearchSignal(options.signal);
   const key = `protocol_traffic_mix:${options.scope}:${index}:${options.earliest}:${options.latest}`;
   try {
     const result = await optionalJobs.run("protocol_traffic_mix", key, client, {
@@ -377,7 +389,8 @@ export async function loadProtocolTrafficMix(
       maxRows: MAX_MIX_ROWS,
       allowEmpty: true,
       overflow: "truncate",
-      signal: searchSignal,
+      signal: queued.signal,
+      onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, "protocol_traffic_mix");
     const capped =
@@ -397,9 +410,11 @@ export async function loadProtocolTrafficMix(
     const detail =
       error instanceof SearchAccessDeniedError
         ? "Caller lacks access to the NetFlow index."
-        : error instanceof Error
-          ? error.message
-          : "Traffic mix search failed.";
+        : queued.queueTimedOut()
+          ? SEARCH_QUEUE_TIMEOUT_DETAIL
+          : error instanceof Error
+            ? error.message
+            : "Traffic mix search failed.";
     return {
       status: "unknown",
       summary: detail,
@@ -415,5 +430,7 @@ export async function loadProtocolTrafficMix(
       index,
       checkedAt,
     };
+  } finally {
+    queued.dispose();
   }
 }

@@ -28,10 +28,32 @@ import {
   investigateLbHealth,
   isIpLiteral,
   shortenDeviceLabel,
+  type LbHealthFamily,
   type LbHealthInvestigationResult,
   type LbHealthPoolMemberRow,
   type LbHealthSourcetype,
 } from "./adapter";
+
+function targetNotCoveredTitle(
+  family: LbHealthFamily,
+  compact = false,
+): string {
+  if (family === "aws_nlb") {
+    return compact
+      ? "NLB TLS omits target status"
+      : "NLB TLS access logs do not report backend target status";
+  }
+  if (family === "f5_syslog") {
+    return "SNAT and HA syslog events do not report backend target status";
+  }
+  if (family === "netscaler") {
+    return "Observed NetScaler events do not report backend target status";
+  }
+  if (family === "nginx" || family === "cloudflare" || family === "cisco_mcd") {
+    return "Observed edge events do not report health status telemetry";
+  }
+  return "Target error telemetry not covered for this row";
+}
 
 export interface LbHealthLensPageProps extends ProtocolLensComponentProps {
   /** Optional pre-populated investigation result for tests and showcase harnesses. */
@@ -276,14 +298,23 @@ export function LbHealthLensPage({
     {
       key: "vip",
       header: "VIP / Balancer",
-      render: (r) =>
-        isIpLiteral(r.vipDisplay) ? (
-          <CopyableIp value={r.vipDisplay} label="VIP" />
-        ) : (
-          <span className="pl-mono" title={r.vip}>
-            {r.vipDisplay}
+      render: (r) => (
+        <span>
+          {isIpLiteral(r.vipDisplay) ? (
+            <CopyableIp value={r.vipDisplay} label="VIP" />
+          ) : (
+            <span className="pl-mono" title={r.vip}>
+              {r.vipDisplay}
+            </span>
+          )}
+          <span
+            className="pl-muted"
+            style={{ marginLeft: "6px", fontSize: "11px" }}
+          >
+            {r.shortSourceLabel}
           </span>
-        ),
+        </span>
+      ),
     },
     {
       key: "pool",
@@ -334,7 +365,7 @@ export function LbHealthLensPage({
         ) : (
           <StatusChip
             status="not_covered"
-            title="NLB TLS access logs do not report backend target status"
+            title={targetNotCoveredTitle(r.family)}
           />
         ),
     },
@@ -412,7 +443,7 @@ export function LbHealthLensPage({
   const verdict = result
     ? result.verdict
     : scopedProfiles.length > 0
-      ? "Click Investigate to inspect F5 LTM, AWS ALB, and AWS NLB pool health."
+      ? "Click Investigate to inspect load balancer pool and VIP health."
       : "No active source profile covers this scope.";
   const verdictStatus: ProtocolStatus = result
     ? result.verdictStatus
@@ -567,6 +598,8 @@ export function LbHealthLensPage({
             </dd>
             <dt>Source</dt>
             <dd className="pl-mono">{selectedRow.sourceLabel}</dd>
+            <dt>Layer</dt>
+            <dd className="pl-mono">{selectedRow.layerLabel}</dd>
             <dt>VIP / Balancer</dt>
             <dd>
               {isIpLiteral(selectedRow.vip) ? (
@@ -615,8 +648,17 @@ export function LbHealthLensPage({
                   {selectedRow.lbFailedCount > 0
                     ? ` · ${selectedRow.lbFailedCount} LB_FAILED`
                     : ""}
+                  {selectedRow.snatExhaustionCount > 0
+                    ? ` · ${selectedRow.snatExhaustionCount} SNAT exhaust`
+                    : ""}
                   {selectedRow.nlbTlsFailureCount > 0
                     ? ` · ${selectedRow.nlbTlsFailureCount} TLS fail`
+                    : ""}
+                  {selectedRow.wafBlockCount > 0
+                    ? ` · ${selectedRow.wafBlockCount} WAF block`
+                    : ""}
+                  {selectedRow.mcdBlockCount > 0
+                    ? ` · ${selectedRow.mcdBlockCount} MCD block`
                     : ""}
                 </li>
                 <li className="pl-mono">
@@ -626,9 +668,15 @@ export function LbHealthLensPage({
                   ) : (
                     <StatusChip
                       status="not_covered"
-                      title="NLB TLS omits target status"
+                      title={targetNotCoveredTitle(selectedRow.family, true)}
                     />
                   )}
+                  {selectedRow.syslogMarkDownCount > 0
+                    ? ` · ${selectedRow.syslogMarkDownCount} member DOWN`
+                    : ""}
+                  {selectedRow.syslogMarkUpCount > 0
+                    ? ` · ${selectedRow.syslogMarkUpCount} member UP`
+                    : ""}
                 </li>
                 <li className="pl-mono">
                   Healthy: {formatCount(selectedRow.healthyCount)}
@@ -658,7 +706,14 @@ export function LbHealthLensPage({
             ) : null}
             {selectedRow.errorReasons.length ||
             selectedRow.tlsAlerts.length ||
-            selectedRow.verifyStatuses.length ? (
+            selectedRow.verifyStatuses.length ||
+            selectedRow.memberStatuses.length ||
+            selectedRow.snatPools.length ||
+            selectedRow.cdnColos.length ||
+            selectedRow.wafActions.length ||
+            selectedRow.wafRules.length ||
+            selectedRow.mcdActions.length ||
+            selectedRow.mcdRules.length ? (
               <>
                 <dt>Error & TLS details</dt>
                 <dd>
@@ -666,6 +721,41 @@ export function LbHealthLensPage({
                     {selectedRow.errorReasons.map((r) => (
                       <li key={`reason:${r}`} className="pl-mono">
                         error_reason: {r}
+                      </li>
+                    ))}
+                    {selectedRow.cdnColos.map((c) => (
+                      <li key={`cdnColo:${c}`} className="pl-mono">
+                        cdn_colo: {c}
+                      </li>
+                    ))}
+                    {selectedRow.wafActions.map((wa) => (
+                      <li key={`wafAction:${wa}`} className="pl-mono">
+                        waf_action: {wa}
+                      </li>
+                    ))}
+                    {selectedRow.wafRules.map((wr) => (
+                      <li key={`wafRule:${wr}`} className="pl-mono">
+                        waf_rule: {wr}
+                      </li>
+                    ))}
+                    {selectedRow.mcdActions.map((ma) => (
+                      <li key={`mcdAction:${ma}`} className="pl-mono">
+                        mcd_action: {ma}
+                      </li>
+                    ))}
+                    {selectedRow.mcdRules.map((mr) => (
+                      <li key={`mcdRule:${mr}`} className="pl-mono">
+                        mcd_rule: {mr}
+                      </li>
+                    ))}
+                    {selectedRow.memberStatuses.map((ms) => (
+                      <li key={`memberStatus:${ms}`} className="pl-mono">
+                        member_status: {ms}
+                      </li>
+                    ))}
+                    {selectedRow.snatPools.map((sp) => (
+                      <li key={`snatPool:${sp}`} className="pl-mono">
+                        snat_pool: {sp}
                       </li>
                     ))}
                     {selectedRow.tlsAlerts.map((a) => (
@@ -679,6 +769,15 @@ export function LbHealthLensPage({
                       </li>
                     ))}
                   </ul>
+                </dd>
+              </>
+            ) : null}
+            {!selectedRow.schemaQualified ? (
+              <>
+                <dt>Schema</dt>
+                <dd>
+                  Unqualified (vendor TA archive not extracted; status inferred
+                  from vendor documentation)
                 </dd>
               </>
             ) : null}

@@ -388,9 +388,10 @@ export function DropsLensPage({
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   const volumeSummary = selectedRow
     ? formatDropVolume(selectedRow.packetCount, selectedRow.byteCount)

@@ -31,8 +31,49 @@ import { resolveTime } from "../data/timeBounds";
 import { assemblePathEvidence } from "./pathEvidence";
 import { nativeObservationHops, nativeSourceHops } from "./nativeObservations";
 import { attachGnmiContext } from "./gnmiContext";
+import {
+  attachIntersightFiHops,
+  extractIntersightRedundancyFlags,
+} from "./intersight";
+import { auditAsymmetricRouting, auditPathMtu } from "./pathDiagnostics";
+import type { TraceHop } from "../data/pathTrace";
 
 export const MAX_PATH_TRACE_ROWS = 2000;
+
+function attachPathDiagnostics(
+  hops: readonly TraceHop[],
+  rows: readonly unknown[],
+  request: TraceRequest,
+  window?: { start: number; end: number },
+): { hops: TraceHop[]; notes: string[] } {
+  const intersightHops = attachIntersightFiHops(hops, rows, {
+    scope: request.scope ?? "",
+    earliest: window?.start ?? 0,
+    latest: window?.end ?? 0,
+  });
+  const mtu = auditPathMtu(intersightHops, rows, {
+    scope: request.scope,
+    earliest: window?.start,
+    latest: window?.end,
+    src: request.src,
+    dst: request.dst,
+  });
+  const routing = auditAsymmetricRouting(mtu.hops, rows, {
+    scope: request.scope,
+    earliest: window?.start,
+    latest: window?.end,
+    src: request.src,
+    dst: request.dst,
+  });
+  const notes: string[] = [];
+  if (mtu.status !== "not_covered" && mtu.summary) notes.push(mtu.summary);
+  if (routing.status !== "not_covered" && routing.summary)
+    notes.push(routing.summary);
+  for (const flag of extractIntersightRedundancyFlags(intersightHops)) {
+    notes.push(flag.reason);
+  }
+  return { hops: routing.hops, notes };
+}
 
 export interface TraceRequest {
   src: string;
@@ -68,7 +109,35 @@ export function assembleTrace(
     l3out: l3outRows(rows),
     drops: pathTraceDrops(rows),
   });
-  return { trace, summary: traceSummary(rows), topo };
+  const sourceScope = trace.src.node?.attributes?.scope;
+  const targetScope = trace.dst.node?.attributes?.scope;
+  const resolvedScope =
+    request.scope ??
+    (sourceScope && sourceScope === targetScope ? sourceScope : undefined) ??
+    graph.boundary.vmScope;
+  const graphStart = Date.parse(graph.window.start) / 1000;
+  const graphEnd = Date.parse(graph.window.end) / 1000;
+  const resolvedWindow =
+    Number.isFinite(graphStart) &&
+    Number.isFinite(graphEnd) &&
+    graphEnd > graphStart
+      ? { start: graphStart, end: graphEnd }
+      : undefined;
+  const diagnosed = attachPathDiagnostics(
+    trace.hops,
+    rows,
+    { ...request, scope: resolvedScope },
+    resolvedWindow,
+  );
+  return {
+    trace: {
+      ...trace,
+      hops: diagnosed.hops,
+      notes: [...trace.notes, ...diagnosed.notes],
+    },
+    summary: traceSummary(rows),
+    topo,
+  };
 }
 
 /** Scoped observations are not a reconstructed route. */
@@ -99,26 +168,30 @@ export function assembleScopedTrace(
       });
     }
   }
-  const nativeHops = attachGnmiContext(
-    [
-      ...nativeSourceHops(rows, request),
-      ...nativeObservationHops(rows, request),
-    ],
+  const nativeHops = attachPathDiagnostics(
+    attachGnmiContext(
+      [
+        ...nativeSourceHops(rows, request),
+        ...nativeObservationHops(rows, request),
+      ],
+      rows,
+      { scope: request.scope, earliest: window?.start, latest: window?.end },
+    ),
     rows,
-    { scope: request.scope, earliest: window?.start, latest: window?.end },
+    request,
+    window,
   );
   const gap = "A complete scoped packet route is unavailable for this window.";
+  const hops = nativeHops.hops;
   const trace: PathTrace = {
     status: "partial",
     src: resolveTraceEndpoint(request.src, graph, topo),
     dst: resolveTraceEndpoint(request.dst, graph, topo),
-    hops: nativeHops.length
-      ? nativeHops
+    hops: hops.length
+      ? hops
       : [{ kind: "gap", label: gap, evidence: "gap", sources: [], seen: [] }],
-    gaps: nativeHops.length
-      ? nativeHops
-          .filter((hop) => hop.evidence === "gap")
-          .map((hop) => hop.label)
+    gaps: hops.length
+      ? hops.filter((hop) => hop.evidence === "gap").map((hop) => hop.label)
       : [gap],
     conversations: [],
     drops: [],
@@ -134,6 +207,7 @@ export function assembleScopedTrace(
           ]
         : []),
       "Source coverage and identity may be incomplete; missing observations do not prove absence.",
+      ...nativeHops.notes,
     ],
   };
   return { trace, summary: traceSummary([]), topo };

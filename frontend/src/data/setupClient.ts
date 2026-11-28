@@ -248,7 +248,9 @@ const EXPECTED_SOURCE_PROFILES: Record<string, ReadonlySet<string>> = {
     "meraki_ms390_ipfix",
     "aci_leaf_netflow",
     "vmware_vds_ipfix",
+    "vmware_nsx_ipfix",
   ]),
+  stream_sflow: new Set(["sflow_switch"]),
   catalyst_client_snapshot: new Set(["catalyst_client_snapshot"]),
   meraki_association: new Set(["meraki_association"]),
 };

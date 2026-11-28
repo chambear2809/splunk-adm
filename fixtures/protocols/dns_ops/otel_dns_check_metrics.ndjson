@@ -1,0 +1,3 @@
+{"_time":1764246900,"host":"otel-probe-01.dc1","resolver":"10.10.10.53","response_time":8.4,"p95":12.1,"probe_status":1}
+{"_time":1764246900,"host":"otel-probe-01.dc1","resolver":"10.10.10.54","response_time":72.5,"p95":95.0,"probe_status":1}
+{"_time":1764246900,"host":"otel-probe-02.dc1","resolver":"10.10.10.55","response_time":210.0,"p95":210.0,"probe_status":0}

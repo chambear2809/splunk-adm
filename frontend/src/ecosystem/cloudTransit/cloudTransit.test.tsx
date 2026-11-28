@@ -1,0 +1,1059 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { EvidenceSelection } from "../../data/evidence";
+import type {
+  EvidenceConfigClient,
+  SupplementalSourceConfiguration,
+} from "../../data/evidenceConfig";
+import type { SearchClient } from "../../data/searchClient";
+import type { Row } from "../../rows";
+import {
+  AWS_DX_CONTRACT,
+  AWS_NATGW_CONTRACT,
+  AWS_TGW_CONTRACT,
+  AZURE_EXPRESSROUTE_CONTRACT,
+  AZURE_VWAN_CONTRACT,
+  CLOUD_TRANSIT_CONTRACTS,
+  CLOUD_TRANSIT_SOURCES,
+  CloudTransitEvidencePanel,
+  CloudTransitResultView,
+  GCP_CLOUD_ROUTER_CONTRACT,
+  GCP_INTERCONNECT_CONTRACT,
+  buildCloudTransitSearch,
+  cloudTransitSearchWindow,
+  investigateCloudTransit,
+  loadCloudTransitEvidence,
+  normalizeCloudTransitEvidence,
+  summarizeTransitResult,
+  type CloudTransitObserverMapping,
+  type CloudTransitSource,
+} from "./index";
+
+interface Envelope {
+  time: number;
+  host: string;
+  index: string;
+  sourcetype: string;
+  event: string;
+}
+
+function envelopes(name: string): Envelope[] {
+  return readFileSync(
+    new URL(`../../../../fixtures/cloud-transit/${name}`, import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Envelope);
+}
+
+type Json = Record<string, unknown>;
+
+function spath(value: unknown, dotted: string): string | undefined {
+  let current = value;
+  for (const key of dotted.split(".")) {
+    if (!current || typeof current !== "object") return undefined;
+    current = (current as Json)[key];
+  }
+  if (current === undefined || current === null) return undefined;
+  return typeof current === "object"
+    ? JSON.stringify(current)
+    : String(current);
+}
+
+function envelopeRow(envelope: Envelope, index: number): Row {
+  return {
+    host: envelope.host,
+    index: envelope.index,
+    sourcetype: envelope.sourcetype,
+    event_fingerprint: ((Math.round(envelope.time * 1000) % 65536) + index)
+      .toString(16)
+      .padStart(64, "0"),
+    event_time_epoch: String(envelope.time),
+    _time: String(envelope.time),
+    _indextime: String(Math.floor(envelope.time) + 5),
+    kind: "supplemental_record",
+  };
+}
+
+/** Emulate the SPL `spath` projection for a given CloudTransitSource. */
+function projectFixtureRows(
+  transitSource: CloudTransitSource,
+  items: Envelope[],
+): Row[] {
+  const contract = CLOUD_TRANSIT_CONTRACTS[transitSource];
+  return items
+    .filter((item) => contract.sourcetypes.includes(item.sourcetype))
+    .map((item, idx) => {
+      const body = JSON.parse(item.event) as Json;
+      const base = envelopeRow(item, idx);
+      if (contract.provider === "aws") {
+        const ebSource = spath(body, "source");
+        const ebBgp = spath(body, "detail.bgpStatus");
+        const shape =
+          ebBgp && ebSource === "aws.directconnect"
+            ? "aws_dx_event"
+            : spath(body, "namespace") &&
+                (spath(body, "metric_name") ?? spath(body, "MetricName"))
+              ? "aws_cw_metric"
+              : undefined;
+        const namespace =
+          spath(body, "namespace") ??
+          (shape === "aws_dx_event" ? "AWS/DX" : undefined);
+        const metricName =
+          spath(body, "metric_name") ??
+          spath(body, "MetricName") ??
+          (shape === "aws_dx_event" ? "VirtualInterfaceBgpEvent" : undefined);
+        const bgpState = ebBgp?.toLowerCase();
+        const metricValue =
+          spath(body, "Average") ??
+          spath(body, "Sum") ??
+          spath(body, "Maximum") ??
+          spath(body, "Minimum") ??
+          spath(body, "SampleCount") ??
+          (bgpState === "up" ? "1" : bgpState === "down" ? "0" : undefined);
+        const metricUnit =
+          spath(body, "unit") ??
+          spath(body, "Unit") ??
+          (shape === "aws_dx_event" ? "State" : undefined);
+        const statistic =
+          spath(body, "Average") !== undefined
+            ? "Average"
+            : spath(body, "Sum") !== undefined
+              ? "Sum"
+              : spath(body, "Maximum") !== undefined
+                ? "Maximum"
+                : spath(body, "Minimum") !== undefined
+                  ? "Minimum"
+                  : spath(body, "SampleCount") !== undefined
+                    ? "SampleCount"
+                    : shape === "aws_dx_event"
+                      ? "Event"
+                      : undefined;
+        const resourceId =
+          transitSource === "aws_dx"
+            ? (spath(body, "dimensions.VirtualInterfaceId") ??
+              spath(body, "dimensions.ConnectionId") ??
+              spath(body, "detail.virtualInterfaceId") ??
+              spath(body, "detail.connectionId"))
+            : transitSource === "aws_tgw"
+              ? (spath(body, "dimensions.TransitGateway") ??
+                spath(body, "dimensions.TransitGatewayAttachment"))
+              : spath(body, "dimensions.NatGatewayId");
+        const subResourceId =
+          transitSource === "aws_dx"
+            ? (spath(body, "dimensions.ConnectionId") ??
+              spath(body, "detail.connectionId"))
+            : transitSource === "aws_tgw"
+              ? spath(body, "dimensions.TransitGatewayAttachment")
+              : undefined;
+        const timestampText =
+          spath(body, "Timestamp") ??
+          spath(body, "timestamp") ??
+          spath(body, "time");
+        const parseOk =
+          shape && timestampText && metricName && metricValue && resourceId
+            ? "1"
+            : "0";
+        const expectedNs =
+          transitSource === "aws_dx"
+            ? "AWS/DX"
+            : transitSource === "aws_tgw"
+              ? "AWS/TransitGateway"
+              : "AWS/NATGateway";
+        const sourceMatch = namespace === expectedNs ? "1" : "0";
+        return {
+          ...base,
+          ct_shape: shape,
+          ct_provider: "aws",
+          ct_namespace: namespace,
+          ct_metric_name: metricName,
+          ct_metric_value: metricValue,
+          ct_metric_unit: metricUnit,
+          ct_statistic: statistic,
+          ct_period_seconds: spath(body, "Period") ?? spath(body, "period"),
+          ct_timestamp: timestampText,
+          ct_resource_id: resourceId,
+          ct_sub_resource_id: subResourceId,
+          ct_account_id: spath(body, "account_id") ?? spath(body, "account"),
+          ct_region: spath(body, "region"),
+          ct_bgp_state: bgpState,
+          ct_status_detail:
+            spath(body, "detail.reason") ?? spath(body, "detail-type"),
+          ct_parse_ok: parseOk,
+          ct_source_match: sourceMatch,
+        };
+      }
+      if (contract.provider === "azure") {
+        const resourceId =
+          spath(body, "resourceId") ?? spath(body, "resource_id");
+        const metricName =
+          spath(body, "metricName") ?? spath(body, "metric_name");
+        const shape = resourceId && metricName ? "azure_metric" : undefined;
+        const lowerRes = (resourceId ?? "").toLowerCase();
+        const namespace = lowerRes.includes("expressroutecircuits")
+          ? "Microsoft.Network/expressRouteCircuits"
+          : /virtualhubs|vpngateways|expressroutegateways/.test(lowerRes)
+            ? "Microsoft.Network/virtualHubs"
+            : spath(body, "namespace");
+        const metricValue =
+          spath(body, "average") ??
+          spath(body, "total") ??
+          spath(body, "maximum") ??
+          spath(body, "minimum") ??
+          spath(body, "metric_value");
+        const timeGrain = spath(body, "timeGrain");
+        const periodSeconds =
+          timeGrain === "PT1M"
+            ? "60"
+            : timeGrain === "PT5M"
+              ? "300"
+              : timeGrain === "PT15M"
+                ? "900"
+                : spath(body, "period_seconds");
+        const timestampText = spath(body, "time") ?? spath(body, "timestamp");
+        const parseOk =
+          shape &&
+          timestampText &&
+          metricName &&
+          metricValue &&
+          resourceId &&
+          namespace
+            ? "1"
+            : "0";
+        const expectedNs =
+          transitSource === "azure_expressroute"
+            ? "Microsoft.Network/expressRouteCircuits"
+            : "Microsoft.Network/virtualHubs";
+        const sourceMatch = namespace === expectedNs ? "1" : "0";
+        return {
+          ...base,
+          ct_shape: shape,
+          ct_provider: "azure",
+          ct_namespace: namespace,
+          ct_metric_name: metricName,
+          ct_metric_value: metricValue,
+          ct_metric_unit: spath(body, "unit") ?? "Count",
+          ct_statistic: spath(body, "aggregationType") ?? "Average",
+          ct_period_seconds: periodSeconds,
+          ct_timestamp: timestampText,
+          ct_resource_id: resourceId,
+          ct_sub_resource_id:
+            spath(body, "dimensions.peeringName") ??
+            spath(body, "dimensions.bgpPeerIp") ??
+            spath(body, "dimensions.hubName"),
+          ct_subscription_id:
+            spath(body, "subscriptionId") ?? spath(body, "subscription_id"),
+          ct_region: spath(body, "location") ?? spath(body, "region"),
+          ct_bgp_state: spath(body, "dimensions.bgpState")?.toLowerCase(),
+          ct_status_detail:
+            spath(body, "dimensions.peeringName") ??
+            spath(body, "dimensions.connectionName"),
+          ct_parse_ok: parseOk,
+          ct_source_match: sourceMatch,
+        };
+      }
+      const metricName =
+        spath(body, "metric.type") ?? spath(body, "metric_type");
+      const namespace = metricName?.startsWith("router.googleapis.com/")
+        ? "router.googleapis.com"
+        : metricName?.startsWith("interconnect.googleapis.com/")
+          ? "interconnect.googleapis.com"
+          : undefined;
+      const resourceId =
+        spath(body, "resource.labels.router_name") ??
+        spath(body, "resource.labels.interconnect_name") ??
+        spath(body, "resource.labels.attachment_name") ??
+        spath(body, "resource.labels.router_id");
+      const shape = metricName && resourceId ? "gcp_metric" : undefined;
+      const boolRaw = spath(body, "value.boolValue");
+      const metricValue =
+        spath(body, "value.doubleValue") ??
+        spath(body, "value.int64Value") ??
+        (boolRaw === "true" ? "1" : boolRaw === "false" ? "0" : undefined) ??
+        spath(body, "metric_value");
+      const timestampText =
+        spath(body, "interval.endTime") ??
+        spath(body, "interval.startTime") ??
+        spath(body, "timestamp");
+      const parseOk =
+        shape &&
+        timestampText &&
+        metricName &&
+        metricValue &&
+        resourceId &&
+        namespace
+          ? "1"
+          : "0";
+      const expectedNs =
+        transitSource === "gcp_cloud_router"
+          ? "router.googleapis.com"
+          : "interconnect.googleapis.com";
+      const sourceMatch = namespace === expectedNs ? "1" : "0";
+      return {
+        ...base,
+        ct_shape: shape,
+        ct_provider: "gcp",
+        ct_namespace: namespace,
+        ct_metric_name: metricName,
+        ct_metric_value: metricValue,
+        ct_metric_unit:
+          spath(body, "unit") ??
+          (spath(body, "valueType") === "BOOL" ? "Boolean" : "Count"),
+        ct_statistic: spath(body, "metricKind") ?? "GAUGE",
+        ct_period_seconds: spath(body, "period_seconds"),
+        ct_timestamp: timestampText,
+        ct_resource_id: resourceId,
+        ct_sub_resource_id:
+          spath(body, "metric.labels.bgp_peer_ip") ??
+          spath(body, "resource.labels.attachment_name") ??
+          spath(body, "metric.labels.vlan_attachment") ??
+          spath(body, "resource.labels.gateway_name") ??
+          spath(body, "metric.labels.gateway_name"),
+        ct_gcp_project_id:
+          spath(body, "resource.labels.project_id") ??
+          spath(body, "project_id"),
+        ct_region:
+          spath(body, "resource.labels.region") ?? spath(body, "region"),
+        ct_bgp_state:
+          metricName === "router.googleapis.com/bgp/session_up"
+            ? metricValue === "1"
+              ? "up"
+              : metricValue === "0"
+                ? "down"
+                : undefined
+            : undefined,
+        ct_status_detail:
+          spath(body, "resource.type") ?? spath(body, "metricKind"),
+        ct_parse_ok: parseOk,
+        ct_source_match: sourceMatch,
+      };
+    })
+    .filter(
+      (row) =>
+        row.ct_source_match === "1" ||
+        (row.ct_parse_ok === "0" &&
+          (row.ct_namespace === contract.namespace ||
+            row.ct_namespace === undefined)),
+    );
+}
+
+const BASE = Date.UTC(2026, 10, 26, 15, 0, 0) / 1000;
+
+const selection: EvidenceSelection = {
+  schemaVersion: 1,
+  workflow: "endpoint",
+  selectionId: "transit-test",
+  trafficContract: 1,
+  window: { start: BASE, end: BASE + 300 },
+  scope: "prod",
+  addresses: ["10.40.1.15"],
+  contexts: [],
+  identityBasis: "scoped address",
+  configurationFingerprint: "a".repeat(64),
+};
+
+const MAPPINGS: CloudTransitObserverMapping[] = [
+  {
+    observer_kind: "cloud_transit",
+    observer: "aws-ta-hf",
+    scope: "prod",
+    cluster: "",
+    mapping_status: "verified",
+    account_id: "123456789012",
+    region: "us-east-1",
+    transit_resource_id: "tgw-0a1b2c3d4e5f60001",
+  },
+  {
+    observer_kind: "cloud_transit",
+    observer: "mscs-hf",
+    scope: "prod",
+    cluster: "",
+    mapping_status: "verified",
+    subscription_id: "00000000-0000-0000-0000-000000000000",
+    region: "eastus2",
+    transit_resource_id: "atlas-er-eastus2",
+  },
+  {
+    observer_kind: "cloud_transit",
+    observer: "gcp-ta-hf",
+    scope: "prod",
+    cluster: "",
+    mapping_status: "verified",
+    gcp_project_id: "atlas-demo-project",
+    region: "us-central1",
+    transit_resource_id: "atlas-cr-us-central1",
+  },
+];
+
+function makeConfig(
+  overrides: Partial<SupplementalSourceConfiguration> = {},
+): SupplementalSourceConfiguration {
+  return {
+    source: "cloud_transit",
+    state: "active",
+    indexes: ["cloud_transit"],
+    authorities: ["aws-ta-hf", "mscs-hf", "gcp-ta-hf"],
+    schemaQualified: true,
+    staleAfterSeconds: 1800,
+    mappings: MAPPINGS,
+    ...overrides,
+  };
+}
+
+describe("cloud transit search contract and fail-closed gates", () => {
+  it("puts | head 10001 before projection, computes input_count before where, pushes predicates before head, drops _raw, and isolates providers", () => {
+    const config = makeConfig();
+    const expectedBasePredicates: Record<CloudTransitSource, string[]> = {
+      aws_dx: [
+        '"AWS/DX"',
+        '"VirtualInterfaceBgpStatus"',
+        '"aws.directconnect"',
+      ],
+      aws_tgw: ['"AWS/TransitGateway"', '"PacketDropCountBlackhole"'],
+      aws_natgw: ['"AWS/NATGateway"', '"ErrorPortAllocation"'],
+      azure_expressroute: ['"expressRouteCircuits"', '"BgpAvailability"'],
+      azure_vwan: ['"virtualHubs"', '"BgpPeerStatus"'],
+      gcp_cloud_router: [
+        '"router.googleapis.com/bgp/session_up"',
+        '"router.googleapis.com/nat/port_usage"',
+      ],
+      gcp_interconnect: [
+        '"interconnect.googleapis.com/network/attachment/operational_status"',
+        '"interconnect.googleapis.com/network/interconnect/dropped_packets_count"',
+      ],
+    };
+    for (const source of CLOUD_TRANSIT_SOURCES) {
+      const spl = buildCloudTransitSearch(source, config, selection);
+      const headIdx = spl.indexOf("| head 10001");
+      const scanIdx = spl.indexOf("| eventstats count AS source_scan_count");
+      const matchIdx = spl.indexOf("| eval adm_keep=if(ct_source_match=1");
+      const inputIdx = spl.indexOf("| eventstats sum(adm_keep) AS input_count");
+      const spathIdx = spl.indexOf("spath(_raw");
+      const fieldsIdx = spl.indexOf("| fields ct_shape");
+      expect(headIdx).toBeGreaterThan(0);
+      expect(scanIdx).toBeGreaterThan(headIdx);
+      expect(spathIdx).toBeGreaterThan(scanIdx);
+      expect(matchIdx).toBeGreaterThan(spathIdx);
+      expect(inputIdx).toBeGreaterThan(matchIdx);
+      expect(fieldsIdx).toBeGreaterThan(inputIdx);
+      expect(spl).toContain(
+        "source_scan_capped=if(source_scan_count>10000,1,0)",
+      );
+      const beforeHead = spl.slice(0, headIdx);
+      for (const token of expectedBasePredicates[source]) {
+        expect(beforeHead).toContain(token);
+      }
+      expect(spl).toContain("| fields - _raw");
+      expect(spl).not.toMatch(/\bjoin\b|\bappend\b|\bmultisearch\b/i);
+      for (const sensitive of [
+        "http_url",
+        "src_user",
+        "dest_user",
+        "password",
+        "cookie",
+        "sql_statement",
+      ]) {
+        expect(spl).not.toContain(sensitive);
+      }
+    }
+    const awsSpl = buildCloudTransitSearch("aws_dx", config, selection);
+    expect(awsSpl).toContain(
+      'sourcetype IN ("aws:cloudwatch","aws:cloudwatch:events")',
+    );
+    expect(awsSpl).not.toContain("mscs:");
+    expect(awsSpl).not.toContain("google:gcp:");
+
+    const azSpl = buildCloudTransitSearch(
+      "azure_expressroute",
+      config,
+      selection,
+    );
+    expect(azSpl).toContain(
+      'sourcetype IN ("mscs:azure:metrics","mscs:resource:expressroute")',
+    );
+    expect(azSpl).not.toContain("aws:cloudwatch");
+    expect(azSpl).not.toContain("google:gcp:");
+
+    const gcpSpl = buildCloudTransitSearch(
+      "gcp_cloud_router",
+      config,
+      selection,
+    );
+    expect(gcpSpl).toContain(
+      'sourcetype IN ("google:gcp:monitoring","google:gcp:compute:router")',
+    );
+    expect(gcpSpl).not.toContain("aws:cloudwatch");
+    expect(gcpSpl).not.toContain("mscs:");
+  });
+
+  it("fails closed when schemaQualified=false, state!=active, or index=unconfigured_optional", () => {
+    expect(() =>
+      buildCloudTransitSearch(
+        "aws_dx",
+        makeConfig({ schemaQualified: false }),
+        selection,
+      ),
+    ).toThrow(/active and schema-qualified/i);
+
+    expect(() =>
+      buildCloudTransitSearch(
+        "aws_tgw",
+        makeConfig({ state: "staged" }),
+        selection,
+      ),
+    ).toThrow(/active and schema-qualified/i);
+
+    expect(() =>
+      buildCloudTransitSearch(
+        "aws_natgw",
+        makeConfig({ indexes: ["unconfigured_optional"] }),
+        selection,
+      ),
+    ).toThrow(/index configuration/i);
+  });
+
+  it("extends search window for delayed cloud metrics", () => {
+    expect(cloudTransitSearchWindow(selection)).toEqual({
+      start: BASE,
+      end: BASE + 300 + 3600,
+    });
+  });
+});
+
+describe("cloud transit normalization and honesty", () => {
+  const config = makeConfig();
+  const awsItems = envelopes("aws_transit.ndjson");
+  const azureItems = envelopes("azure_transit.ndjson");
+  const gcpItems = envelopes("gcp_transit.ndjson");
+  const negItems = envelopes("negative_unqualified.ndjson");
+
+  it("normalizes AWS Direct Connect BGP up/down honestly (BGP up != packet delivery)", () => {
+    const rows = projectFixtureRows("aws_dx", awsItems);
+    const { records, rejected } = normalizeCloudTransitEvidence(
+      AWS_DX_CONTRACT,
+      rows,
+      selection,
+      config,
+    );
+    expect(rejected).toBe(0);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      transitSource: "aws_dx",
+      provider: "aws",
+      signalKind: "bgp_state",
+      bgpState: "up",
+      status: "ok",
+      metricName: "VirtualInterfaceBgpStatus",
+      metricUnit: "Count",
+      resource: { id: "dxvif-0123abcd", subResourceId: "dxcon-0123abcd" },
+    });
+    expect(records[0].honestMeaning).toContain(
+      "does NOT prove packet delivery",
+    );
+    expect(records[0].limitations).toContain("bgp_up_is_not_packet_delivery");
+    expect(records[1]).toMatchObject({
+      signalKind: "bgp_state",
+      bgpState: "down",
+      status: "attention",
+      recordShape: "aws_dx_event",
+    });
+  });
+
+  it("normalizes AWS TGW blackhole drops as that sensor's verdict only", () => {
+    const rows = projectFixtureRows("aws_tgw", awsItems);
+    const { records, rejected } = normalizeCloudTransitEvidence(
+      AWS_TGW_CONTRACT,
+      rows,
+      selection,
+      config,
+    );
+    expect(rejected).toBe(0);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      transitSource: "aws_tgw",
+      signalKind: "blackhole_drop",
+      status: "attention",
+      metricName: "PacketDropCountBlackhole",
+      metricValue: 14,
+      metricUnit: "Count",
+    });
+    expect(records[0].honestMeaning).toContain(
+      "that sensor's drop verdict only",
+    );
+    expect(records[0].observerContext).toContainEqual({
+      label: "Account ID",
+      value: "123456789012",
+    });
+    expect(records[0].observerContext).toContainEqual({
+      label: "Mapped transit resource",
+      value: "tgw-0a1b2c3d4e5f60001",
+    });
+  });
+
+  it("normalizes AWS NAT Gateway ErrorPortAllocation as exhaustion evidence, not identity", () => {
+    const rows = projectFixtureRows("aws_natgw", awsItems);
+    const { records, rejected } = normalizeCloudTransitEvidence(
+      AWS_NATGW_CONTRACT,
+      rows,
+      selection,
+      config,
+    );
+    expect(rejected).toBe(0);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      transitSource: "aws_natgw",
+      signalKind: "port_exhaustion",
+      status: "attention",
+      metricName: "ErrorPortAllocation",
+      metricValue: 12,
+      metricUnit: "Count",
+    });
+    expect(records[0].honestMeaning).toContain("port exhaustion evidence only");
+    expect(records[0].limitations).toContain(
+      "port_allocation_is_exhaustion_evidence_not_identity",
+    );
+  });
+
+  it("normalizes Azure ExpressRoute and Virtual WAN with subscription_id context", () => {
+    const erRows = projectFixtureRows("azure_expressroute", azureItems);
+    const er = normalizeCloudTransitEvidence(
+      AZURE_EXPRESSROUTE_CONTRACT,
+      erRows,
+      selection,
+      config,
+    );
+    expect(er.rejected).toBe(0);
+    expect(er.records[0]).toMatchObject({
+      transitSource: "azure_expressroute",
+      provider: "azure",
+      bgpState: "up",
+      metricValue: 100,
+      metricUnit: "Percent",
+    });
+    expect(er.records[0].observerContext).toContainEqual({
+      label: "Subscription ID",
+      value: "00000000-0000-0000-0000-000000000000",
+    });
+
+    const vwanRows = projectFixtureRows("azure_vwan", azureItems);
+    const vwan = normalizeCloudTransitEvidence(
+      AZURE_VWAN_CONTRACT,
+      vwanRows,
+      selection,
+      config,
+    );
+    expect(vwan.rejected).toBe(0);
+    expect(vwan.records).toHaveLength(2);
+    expect(vwan.records.map((r) => r.status)).toEqual([
+      "attention",
+      "attention",
+    ]);
+  });
+
+  it("normalizes GCP Cloud Router and Interconnect with gcp_project_id context", () => {
+    const crRows = projectFixtureRows("gcp_cloud_router", gcpItems);
+    const cr = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      crRows,
+      selection,
+      config,
+    );
+    expect(cr.rejected).toBe(0);
+    expect(cr.records).toHaveLength(3);
+    expect(cr.records[0]).toMatchObject({
+      transitSource: "gcp_cloud_router",
+      provider: "gcp",
+      bgpState: "up",
+      metricUnit: "Boolean",
+    });
+    expect(cr.records[2]).toMatchObject({
+      signalKind: "port_exhaustion",
+      status: "attention",
+      metricName: "router.googleapis.com/nat/port_usage",
+      metricValue: 896,
+      metricUnit: "Ports",
+      allocatedPorts: 1024,
+      utilizationPct: 87.5,
+      resource: {
+        id: "atlas-cr-us-central1",
+        subResourceId: "atlas-nat-us-central1",
+      },
+    });
+    expect(cr.records[2].honestMeaning).toContain("87.5% of 1024");
+    expect(cr.records[0].observerContext).toContainEqual({
+      label: "GCP project ID",
+      value: "atlas-demo-project",
+    });
+
+    // Under 80% utilization when paired with allocated_ports -> status ok
+    const lowUsageRows = projectFixtureRows("gcp_cloud_router", gcpItems).map(
+      (row) =>
+        row.ct_metric_name === "router.googleapis.com/nat/port_usage"
+          ? { ...row, ct_metric_value: "512" }
+          : row,
+    );
+    const lowCr = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      lowUsageRows,
+      selection,
+      config,
+    );
+    expect(lowCr.records[2]).toMatchObject({
+      metricValue: 512,
+      metricUnit: "Ports",
+      allocatedPorts: 1024,
+      utilizationPct: 50,
+      status: "ok",
+    });
+
+    // Without matching nat/allocated_ports -> raw port count, NO percent threshold, status unknown (not ok/attention)
+    const usageOnlyRows = projectFixtureRows(
+      "gcp_cloud_router",
+      gcpItems,
+    ).filter(
+      (row) => row.ct_metric_name === "router.googleapis.com/nat/port_usage",
+    );
+    const usageOnly = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      usageOnlyRows,
+      selection,
+      config,
+    );
+    expect(usageOnly.rejected).toBe(0);
+    expect(usageOnly.records[0]).toMatchObject({
+      metricName: "router.googleapis.com/nat/port_usage",
+      metricValue: 896,
+      metricUnit: "Ports",
+      status: "unknown",
+    });
+    expect(usageOnly.records[0].utilizationPct).toBeUndefined();
+    expect(usageOnly.records[0].allocatedPorts).toBeUndefined();
+    expect(usageOnly.records[0].limitations).toContain(
+      "gcp_nat_port_usage_without_allocated_ports_denominator",
+    );
+
+    // Mismatched interval or gateway does not pair with allocated_ports
+    const mismatchedIntervalRows = projectFixtureRows(
+      "gcp_cloud_router",
+      gcpItems,
+    )
+      .filter((row) =>
+        String(row.ct_metric_name ?? "").startsWith(
+          "router.googleapis.com/nat/",
+        ),
+      )
+      .map((row) =>
+        row.ct_metric_name === "router.googleapis.com/nat/allocated_ports"
+          ? { ...row, ct_sub_resource_id: "other-nat-gw" }
+          : row,
+      );
+    const mismatched = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      mismatchedIntervalRows,
+      selection,
+      config,
+    );
+    expect(mismatched.records[1]).toMatchObject({
+      metricName: "router.googleapis.com/nat/port_usage",
+      status: "unknown",
+    });
+
+    const icRows = projectFixtureRows("gcp_interconnect", gcpItems);
+    const ic = normalizeCloudTransitEvidence(
+      GCP_INTERCONNECT_CONTRACT,
+      icRows,
+      selection,
+      config,
+    );
+    expect(ic.rejected).toBe(0);
+    expect(ic.records).toHaveLength(2);
+    expect(ic.records[1]).toMatchObject({
+      signalKind: "blackhole_drop",
+      status: "attention",
+      metricValue: 3,
+      metricUnit: "Count",
+    });
+  });
+
+  it("rejects malformed/negative fixture rows and observer mismatches fail-closed", () => {
+    const negAwsDx = projectFixtureRows("aws_dx", negItems);
+    const negAwsTgw = projectFixtureRows("aws_tgw", negItems);
+    const negAzEr = projectFixtureRows("azure_expressroute", negItems);
+
+    expect(
+      normalizeCloudTransitEvidence(
+        AWS_DX_CONTRACT,
+        negAwsDx,
+        selection,
+        config,
+      ).rejected,
+    ).toBe(negAwsDx.length);
+    expect(
+      normalizeCloudTransitEvidence(
+        AWS_TGW_CONTRACT,
+        negAwsTgw,
+        selection,
+        config,
+      ).rejected,
+    ).toBe(negAwsTgw.length);
+    expect(
+      normalizeCloudTransitEvidence(
+        AZURE_EXPRESSROUTE_CONTRACT,
+        negAzEr,
+        selection,
+        config,
+      ).rejected,
+    ).toBe(negAzEr.length);
+
+    // Observer account_id mismatch is rejected
+    const [validDx] = projectFixtureRows("aws_dx", awsItems);
+    expect(
+      normalizeCloudTransitEvidence(
+        AWS_DX_CONTRACT,
+        [{ ...validDx, ct_account_id: "999999999999" }],
+        selection,
+        config,
+      ).rejected,
+    ).toBe(1);
+  });
+});
+
+describe("cloud transit loader, isolated investigation, and panel", () => {
+  it("loads isolated results per sensor and distinguishes Not covered vs None observed vs Attention", async () => {
+    const config = makeConfig();
+    const allItems = [
+      ...envelopes("aws_transit.ndjson"),
+      ...envelopes("azure_transit.ndjson"),
+      ...envelopes("gcp_transit.ndjson"),
+    ];
+    const client: SearchClient = {
+      search: vi.fn().mockImplementation(async (req: { search: string }) => {
+        let matched: Row[] = [];
+        if (req.search.includes('ct_namespace="AWS/DX"'))
+          matched = projectFixtureRows("aws_dx", allItems);
+        else if (req.search.includes('ct_namespace="AWS/TransitGateway"'))
+          matched = projectFixtureRows("aws_tgw", allItems);
+        else if (req.search.includes('ct_namespace="AWS/NATGateway"'))
+          matched = projectFixtureRows("aws_natgw", allItems);
+        else if (
+          req.search.includes(
+            'ct_namespace="Microsoft.Network/expressRouteCircuits"',
+          )
+        )
+          matched = projectFixtureRows("azure_expressroute", allItems);
+        else if (
+          req.search.includes('ct_namespace="Microsoft.Network/virtualHubs"')
+        )
+          matched = projectFixtureRows("azure_vwan", allItems);
+        else if (req.search.includes('ct_namespace="router.googleapis.com"'))
+          matched = projectFixtureRows("gcp_cloud_router", allItems);
+        else if (
+          req.search.includes('ct_namespace="interconnect.googleapis.com"')
+        )
+          matched = []; // exercise None observed
+        return {
+          rows: [
+            ...matched,
+            {
+              kind: "supplemental_completion",
+              schema_version: "1",
+              input_count: String(matched.length),
+              returned_count: String(matched.length),
+              input_capped: "0",
+              oversized: "0",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }),
+    };
+
+    const configurationClient: EvidenceConfigClient = {
+      read: async () => ({
+        fingerprint: "a".repeat(64),
+        trafficContract: 1,
+        summaryIndexes: ["adm_summary"],
+        mappings: MAPPINGS,
+        identities: [],
+        identityAvailable: true,
+        dns: [],
+        supplemental: [structuredClone(config)],
+        maxAgeSeconds: 3600,
+      }),
+    };
+
+    const investigation = await investigateCloudTransit(
+      client,
+      selection,
+      new AbortController().signal,
+      { configurationClient },
+    );
+    expect(investigation.sources).toHaveLength(7);
+    const bySource = Object.fromEntries(
+      investigation.sources.map((s) => [s.transitSource, s]),
+    );
+    expect(bySource.aws_dx.status).toBe("attention");
+    expect(bySource.aws_tgw.status).toBe("attention");
+    expect(bySource.aws_natgw.status).toBe("attention");
+    expect(bySource.azure_expressroute.status).toBe("ok");
+    expect(bySource.gcp_interconnect.status).toBe("none_observed");
+
+    const html = renderToStaticMarkup(
+      <CloudTransitResultView investigation={investigation} />,
+    );
+    expect(html).toContain("AWS transit sensors (isolated)");
+    expect(html).toContain("Azure transit sensors (isolated)");
+    expect(html).toContain("GCP transit sensors (isolated)");
+    expect(html).toContain("BGP up does not prove packet delivery");
+    expect(html).toContain("exhaustion evidence, not identity");
+    expect(html).toContain("None observed in this window");
+    expect(html).toContain("14 Count");
+    expect(html).toContain("100 Percent");
+  });
+
+  it("renders Not covered when schemaQualified=false and dispatches nothing on initial render", async () => {
+    const search = vi.fn();
+    const client: SearchClient = { search };
+    const stagedConfig = makeConfig({ schemaQualified: false });
+    const configurationClient: EvidenceConfigClient = {
+      read: async () => ({
+        fingerprint: "a".repeat(64),
+        trafficContract: 1,
+        summaryIndexes: ["adm_summary"],
+        mappings: MAPPINGS,
+        identities: [],
+        identityAvailable: true,
+        dns: [],
+        supplemental: [stagedConfig],
+        maxAgeSeconds: 3600,
+      }),
+    };
+
+    const panelHtml = renderToStaticMarkup(
+      <CloudTransitEvidencePanel
+        selection={selection}
+        client={client}
+        configurationClient={configurationClient}
+      />,
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(panelHtml).toContain("Not live-validated");
+
+    const single = await loadCloudTransitEvidence(
+      client,
+      "aws_dx",
+      selection,
+      new AbortController().signal,
+      configurationClient,
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(summarizeTransitResult("aws_dx", single).status).toBe("not_covered");
+  });
+
+  it("downgrades lower-bound and unknown-observation transit results instead of returning ok/none_observed", () => {
+    const config = makeConfig();
+    const gcpItems = envelopes("gcp_transit.ndjson");
+    const [bgpUp] = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      [projectFixtureRows("gcp_cloud_router", gcpItems)[0]],
+      selection,
+      config,
+    ).records;
+    const [usageOnly] = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      [projectFixtureRows("gcp_cloud_router", gcpItems)[2]],
+      selection,
+      config,
+    ).records;
+
+    const baseResult = {
+      schemaVersion: 1 as const,
+      source: "cloud_transit" as const,
+      selection,
+      capturedAt: BASE,
+      inspectedWindow: selection.window,
+      configurationFingerprint: "a".repeat(64),
+      configurationChanged: false,
+      state: "complete" as const,
+      schemaQualified: true,
+      inputCount: 1,
+      inputCapped: false,
+      outputCapped: false,
+      rejected: 0,
+      oversized: 0,
+      records: [bgpUp],
+      coverage: [],
+    };
+
+    expect(
+      summarizeTransitResult("gcp_cloud_router", baseResult),
+    ).toMatchObject({
+      status: "ok",
+      lowerBound: false,
+    });
+
+    // Lower-bound with ok records -> unknown (never ok)
+    for (const override of [
+      { inputCapped: true },
+      { outputCapped: true },
+      { rejected: 1 },
+      { oversized: 1 },
+    ]) {
+      const summary = summarizeTransitResult("gcp_cloud_router", {
+        ...baseResult,
+        ...override,
+      });
+      expect(summary.status).toBe("unknown");
+      expect(summary.lowerBound).toBe(true);
+    }
+
+    // Lower-bound with 0 records -> unknown (never none_observed)
+    for (const override of [
+      { inputCapped: true },
+      { outputCapped: true },
+      { rejected: 1 },
+      { oversized: 1 },
+    ]) {
+      const summary = summarizeTransitResult("gcp_cloud_router", {
+        ...baseResult,
+        inputCount: 0,
+        records: [],
+        ...override,
+      });
+      expect(summary.status).toBe("unknown");
+      expect(summary.lowerBound).toBe(true);
+    }
+
+    // Unknown observation (port_usage without allocated_ports) -> summary status unknown (not ok)
+    const unknownObsSummary = summarizeTransitResult("gcp_cloud_router", {
+      ...baseResult,
+      records: [usageOnly],
+    });
+    expect(unknownObsSummary.status).toBe("unknown");
+
+    // Attention stays attention even when outputCapped is true
+    const attentionSummary = summarizeTransitResult("gcp_cloud_router", {
+      ...baseResult,
+      outputCapped: true,
+      records: [{ ...bgpUp, status: "attention" }],
+    });
+    expect(attentionSummary.status).toBe("attention");
+    expect(attentionSummary.lowerBound).toBe(true);
+
+    const html = renderToStaticMarkup(
+      <CloudTransitResultView
+        investigation={{
+          schemaVersion: 1,
+          capturedAt: BASE,
+          sources: [unknownObsSummary],
+          coverage: [],
+        }}
+      />,
+    );
+    expect(html).toContain('data-status-chip="unknown"');
+    expect(html).toContain("Unknown");
+  });
+});

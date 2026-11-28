@@ -1,0 +1,3 @@
+{"_time":1732752100,"host":"oc-leaf-01.dc1.example","nve":"nve1","nve_peer":"10.255.2.102","vni":"20100","vrf":"VRF-TENANT-A","status":1,"metric_value":1,"metric_name":"openconfig.network-instance.evpn.nve-peer.peer-state"}
+{"_time":1732752150,"host":"oc-leaf-01.dc1.example","bgp_peer":"10.255.2.1","vrf":"default","route_count":1250,"hold_time":90,"status":5,"metric_name":"openconfig.network-instance.bgp.neighbor.evpn-prefixes-received"}
+{"_time":1732752180,"host":"oc-leaf-02.dc1.example","bgp_peer":"10.255.2.1","vrf":"default","route_count":11200,"hold_time":90,"status":5,"metric_name":"openconfig.network-instance.bgp.neighbor.evpn-prefixes-received"}

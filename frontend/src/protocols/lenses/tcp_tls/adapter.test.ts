@@ -15,13 +15,19 @@ import {
   FORBIDDEN_SENSITIVE_FIELDS,
   assertNoForbiddenFieldsInSpl,
 } from "../../shared/fields";
+import { buildBoundedMstatsSummarySpl } from "../../shared/metricsRunner";
 import {
+  TCP_TLS_SOURCE_KINDS,
   buildTcpTlsAnalysis,
+  buildTcpTlsMetricsSummaryOptions,
   buildTcpTlsRawEventsUrl,
   buildTcpTlsSearch,
   investigateTcpTls,
   isLegacyTlsVersion,
+  normalizeTcpCheckRow,
   normalizeTcpTlsRow,
+  normalizeTlsCheckRow,
+  resolveTcpTlsProfileKind,
   resolveTcpTlsThresholds,
   summarizeTcpTls,
   validateTcpTlsExtra,
@@ -972,5 +978,434 @@ describe("investigateTcpTls (runner, NetFlow fallback, Estimate mode, security)"
     expect(search).toHaveBeenCalledTimes(1);
     expect(res.sourceMode).toBe("none");
     expect(res.bannerState).toBe("empty");
+  });
+});
+
+describe("validateTcpTlsExtra sourceKind (backward compatibility & fail-closed)", () => {
+  it("accepts all 6 sourceKind values and preserves sourcetype resolution when sourceKind is absent or auto", () => {
+    for (const kind of TCP_TLS_SOURCE_KINDS) {
+      expect(validateTcpTlsExtra({ sourceKind: kind })).toEqual({
+        sourceKind: kind,
+      });
+    }
+    expect(() =>
+      validateTcpTlsExtra({ sourceKind: "otel_icmp" as never }),
+    ).toThrow(/sourceKind/);
+    expect(() => validateTcpTlsExtra({ unknownFlag: 1 })).toThrow(
+      /Unsupported tcp_tls/,
+    );
+
+    expect(resolveTcpTlsProfileKind(makeProfile())).toBe("stream_tcp");
+    expect(
+      resolveTcpTlsProfileKind(
+        makeProfile({ extra: { sourcetype: "stream:netflow" } }),
+      ),
+    ).toBe("stream_netflow");
+    expect(
+      resolveTcpTlsProfileKind(
+        makeProfile({
+          extra: { sourceKind: "auto", sourcetype: "stream:netflow" },
+        }),
+      ),
+    ).toBe("stream_netflow");
+    expect(
+      resolveTcpTlsProfileKind(
+        makeProfile({ extra: { sourceKind: "tcp_check" } }),
+      ),
+    ).toBe("tcp_check");
+    expect(
+      resolveTcpTlsProfileKind(
+        makeProfile({ extra: { sourceKind: "tls_check" } }),
+      ),
+    ).toBe("tls_check");
+    expect(
+      resolveTcpTlsProfileKind(
+        makeProfile({ extra: { sourceKind: "happy_eyeballs" } }),
+      ),
+    ).toBe("happy_eyeballs");
+  });
+});
+
+describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separation)", () => {
+  it("builds bounded allowlisted | mstats SPL without wildcards for tcp_check and tls_check", () => {
+    const tcpCheckProfile = makeProfile({
+      id: "otel-tcp",
+      index: "otel_metrics",
+      observer: "otel-probe-01",
+      extra: { sourceKind: "tcp_check" },
+    });
+    const tcpSpl = buildBoundedMstatsSummarySpl(
+      buildTcpTlsMetricsSummaryOptions({
+        profile: tcpCheckProfile,
+        sourceKind: "tcp_check",
+        earliest: EARLIEST,
+        latest: NOW,
+        filter: {
+          device: "otel-probe-01",
+          dst: "198.18.38.20",
+          port: "443",
+        },
+        maxRows: 128,
+      }),
+    );
+    expect(tcpSpl).toContain("| mstats ");
+    expect(tcpSpl).toContain("avg(tcp.check.duration) AS client_rtt");
+    expect(tcpSpl).toContain("latest(tcp.check.result) AS probe_status");
+    expect(tcpSpl).toContain('host="otel-probe-01"');
+    expect(tcpSpl).toContain('dest_ip="198.18.38.20"');
+    expect(tcpSpl).toContain('dest_port="443"');
+    expect(tcpSpl).toContain("BY host dest_ip dest_port");
+    expect(tcpSpl).toContain("| head 129");
+    expect(tcpSpl).not.toContain("*");
+    expect(() => assertNoForbiddenFieldsInSpl("tcp_tls", tcpSpl)).not.toThrow();
+
+    const tlsCheckProfile = makeProfile({
+      id: "otel-tls",
+      index: "otel_metrics",
+      observer: "otel-probe-02",
+      extra: { sourceKind: "tls_check" },
+    });
+    const tlsSpl = buildBoundedMstatsSummarySpl(
+      buildTcpTlsMetricsSummaryOptions({
+        profile: tlsCheckProfile,
+        sourceKind: "tls_check",
+        earliest: EARLIEST,
+        latest: NOW,
+        maxRows: 256,
+      }),
+    );
+    expect(tlsSpl).toContain("| mstats ");
+    expect(tlsSpl).toContain("avg(tls.check.duration) AS time_taken");
+    expect(tlsSpl).toContain("latest(tls.check.result) AS check_status");
+    expect(tlsSpl).toContain(
+      "min(tls.certificate.time_left) AS ssl_cert_days_remaining",
+    );
+    expect(tlsSpl).toContain("BY host dest_ip dest_port");
+    expect(tlsSpl).toContain("| head 257");
+    expect(tlsSpl).not.toContain("*");
+    expect(() => assertNoForbiddenFieldsInSpl("tcp_tls", tlsSpl)).not.toThrow();
+
+    const probeUrl = buildTcpTlsRawEventsUrl({
+      index: "otel_metrics",
+      sourceKind: "tls_check",
+      client: "otel-probe-02",
+      server: "198.18.38.20",
+      destPort: 443,
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    expect(probeUrl).toContain("%7C+mstats");
+  });
+
+  it("does NOT auto-run OTel probes on auto profiles and keeps probe rows isolated from passive KPIs", async () => {
+    const autoSearch = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateTcpTls(
+      { search: autoSearch },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    expect(autoSearch).toHaveBeenCalledTimes(1);
+    expect(autoSearch.mock.calls[0][0].search).toContain(
+      'sourcetype="stream:tcp"',
+    );
+    expect(autoSearch.mock.calls[0][0].search).not.toContain("| mstats");
+
+    // Mixed passive stream:tcp + opt-in tcp_check + opt-in tls_check
+    const mixedSearch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            _time: EARLIEST + 20,
+            host: "stream-fwd-01",
+            sourcetype: "stream:tcp",
+            src_ip: "10.0.0.1",
+            dest_ip: "10.0.0.2",
+            dest_port: 443,
+            client_rtt: 2000,
+            server_rtt: 10000,
+            client_rtt_packets: 10,
+            server_rtt_packets: 10,
+            packets_in: 100,
+            packets_out: 100,
+            bytes_in: 12000,
+            bytes_out: 4000,
+            tcp_status: 0,
+            ssl_version: "TLSv1.3",
+            ssl_cert_days_remaining: 120,
+          },
+        ],
+        warnings: [],
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            host: "10.0.0.1",
+            dest_ip: "10.0.0.2",
+            dest_port: "443",
+            client_rtt: 95,
+            probe_status: 0,
+          },
+        ],
+        warnings: [],
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            host: "otel-probe-02",
+            dest_ip: "198.18.38.50",
+            dest_port: "443",
+            time_taken: 18,
+            check_status: 1,
+            ssl_cert_days_remaining: 432000, // 5 days in seconds
+          },
+        ],
+        warnings: [],
+        errors: [],
+      });
+
+    const mixed = await investigateTcpTls(
+      { search: mixedSearch },
+      makeRequest(),
+      makeConfig([
+        makeProfile({ id: "tcp-passive", index: "stream_tcp" }),
+        makeProfile({
+          id: "tcp-probe",
+          index: "otel_tcp",
+          observer: "otel-probe-01",
+          extra: { sourceKind: "tcp_check" },
+        }),
+        makeProfile({
+          id: "tls-probe",
+          index: "otel_tls",
+          observer: "otel-probe-02",
+          extra: { sourceKind: "tls_check" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    // Passive pair (10.0.0.1 -> 10.0.0.2) and Synthetic Probe (host 10.0.0.1 -> 10.0.0.2) MUST NOT merge!
+    expect(mixed.rows).toHaveLength(3);
+    const passiveRow = mixed.rows.find((r) => !r.isSyntheticProbe)!;
+    const tcpProbeRow = mixed.rows.find((r) => r.sourceKind === "tcp_check")!;
+    const tlsProbeRow = mixed.rows.find((r) => r.sourceKind === "tls_check")!;
+
+    expect(passiveRow.status).toBe("ok");
+    expect(passiveRow.serverRttP95Ms).toBeCloseTo(10);
+
+    expect(tcpProbeRow.isSyntheticProbe).toBe(true);
+    expect(tcpProbeRow.attention).toBe(true);
+    expect(tcpProbeRow.id).not.toContain("->");
+    expect(
+      parseProtocolLink(
+        new URLSearchParams({ p_lens: "tcp_tls", p_item: tcpProbeRow.id }),
+      ).item,
+    ).toBe(tcpProbeRow.id);
+
+    expect(tlsProbeRow.isSyntheticProbe).toBe(true);
+    expect(tlsProbeRow.certDaysRemaining).toBe(5);
+    expect(tlsProbeRow.attention).toBe(true);
+    expect(tlsProbeRow.tlsStatus).toBe("attention");
+
+    // Passive KPIs NEVER mix synthetic probe latency (95 ms) or proactive cert expiry (5d)!
+    expect(mixed.kpis.find((k) => k.id === "server-rtt-p95")?.value).toBe("10");
+    expect(mixed.kpis.find((k) => k.id === "tls-posture")?.value).toBe("0");
+    expect(mixed.distribution).toEqual([
+      expect.objectContaining({ label: "10.0.0.2", p95: 10, status: "ok" }),
+    ]);
+
+    // Matrix rows stay disjoint even when probe host === passive src_ip
+    expect(mixed.matrixRows).toContain("10.0.0.1");
+    expect(mixed.matrixRows).toContain("10.0.0.1 [Synthetic Probe]");
+    expect(
+      mixed.matrixCells
+        .filter((c) => c.row.includes("[Synthetic Probe]"))
+        .every((c) => c.value.startsWith("Synthetic Probe")),
+    ).toBe(true);
+  });
+
+  it("reports blocked OTel probe searches as unknown (never none_observed)", async () => {
+    const res = await investigateTcpTls(
+      { search: vi.fn().mockRejectedValue(new SearchAccessDeniedError()) },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          id: "tls-probe",
+          index: "otel_tls",
+          observer: "otel-probe-02",
+          extra: { sourceKind: "tls_check" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(res.bannerState).toBe("blocked");
+    expect(res.verdictStatus).toBe("unknown");
+    expect(res.coverageStatus).toBe("unknown");
+  });
+
+  it("normalizes tcp_check and tls_check rows fail-closed when status is absent", () => {
+    const unknownTcp = normalizeTcpCheckRow({
+      host: "probe-01",
+      dest_ip: "198.18.38.90",
+      dest_port: 443,
+    })!;
+    const unknownTls = normalizeTlsCheckRow({
+      host: "probe-02",
+      dest_ip: "198.18.38.91",
+      dest_port: 8443,
+    })!;
+    const analysis = buildTcpTlsAnalysis({
+      events: [
+        { event: unknownTcp, indexName: "otel_metrics" },
+        { event: unknownTls, indexName: "otel_metrics" },
+      ],
+      thresholds: resolveTcpTlsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_tcp_tls", state: "complete" }],
+      capped: false,
+    });
+    expect(analysis.sourceMode).toBe("synthetic_probe");
+    expect(analysis.verdictStatus).toBe("not_covered");
+    expect(analysis.rows.every((r) => r.status === "not_covered")).toBe(true);
+  });
+});
+
+describe("IPv6 Happy Eyeballs detection (honest, fail-closed)", () => {
+  it("loads happy_eyeballs.ndjson, flags IPv4 fallback with valid ITEM_IDs, and marks missing AAAA/IPv6 fields Not covered", () => {
+    const lines = readFileSync(
+      "fixtures/protocols/tcp_tls/happy_eyeballs.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const events = lines.map((row) => ({
+      event: normalizeTcpTlsRow(row, "stream:tcp", NOW)!,
+      indexName: "stream_tcp",
+    }));
+    const analysis = buildTcpTlsAnalysis({
+      events,
+      thresholds: resolveTcpTlsThresholds(),
+      earliest: 1764246600,
+      latest: 1764247000,
+      outcomes: [{ source: "protocol_tcp_tls", state: "complete" }],
+      capped: false,
+      happyEyeballsRequested: true,
+    });
+
+    const fallbackV4 = analysis.rows.find(
+      (r) => r.client === "10.10.20.11" && r.server === "10.10.30.40",
+    )!;
+    const failedV6 = analysis.rows.find(
+      (r) => r.client === "2001:db8:20::11" && r.server === "2001:db8:30::40",
+    )!;
+    const healthyV6 = analysis.rows.find(
+      (r) => r.client === "2001:db8:20::12" && r.server === "2001:db8:30::50",
+    )!;
+    const uncoveredV4 = analysis.rows.find(
+      (r) => r.client === "10.10.20.15" && r.server === "10.10.30.60",
+    )!;
+
+    expect(fallbackV4.attention).toBe(true);
+    expect(fallbackV4.happy_eyeballs).toBe(true);
+    expect(fallbackV4.reasons).toContain("Happy Eyeballs IPv4 fallback");
+
+    expect(failedV6.attention).toBe(true);
+    expect(failedV6.happy_eyeballs).toBe(true);
+    expect(failedV6.reasons).toContain("Happy Eyeballs IPv4 fallback");
+
+    expect(healthyV6.attention).toBe(false);
+    expect(healthyV6.happy_eyeballs).toBe(false);
+    expect(healthyV6.happyEyeballsStatus).toBe("ok");
+
+    expect(uncoveredV4.happy_eyeballs).toBe(false);
+    expect(uncoveredV4.happyEyeballsStatus).toBe("not_covered");
+
+    for (const row of analysis.rows) {
+      expect(row.id).not.toContain("->");
+      const parsed = parseProtocolLink(
+        new URLSearchParams({ p_lens: "tcp_tls", p_item: row.id }),
+      );
+      expect(parsed.item).toBe(row.id);
+    }
+  });
+
+  it("never claims IPv6 is broken without an observed failed IPv6 attempt and marks missing fields Not covered", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: EARLIEST + 30,
+          host: "stream-fwd-01",
+          sourcetype: "stream:tcp",
+          src_ip: "10.0.0.1",
+          dest_ip: "10.0.0.2",
+          dest_port: 443,
+          client_rtt: 2000,
+          server_rtt: 4000,
+          packets_in: 10,
+          packets_out: 10,
+          tcp_status: 0,
+          happy_eyeballs: true, // No failed IPv6 attempt observed!
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    // Case 1: happy_eyeballs flag alone without any IPv6/AAAA failed attempt MUST NOT invent fallback
+    const noFailedV6 = await investigateTcpTls(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "happy_eyeballs" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(noFailedV6.rows[0].happy_eyeballs).toBe(false);
+    expect(noFailedV6.rows[0].attention).toBe(false);
+
+    // Case 2: Missing AAAA/IPv6 fields entirely on happy_eyeballs profile -> Not covered
+    const missingIpv6Search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: EARLIEST + 30,
+          host: "stream-fwd-01",
+          sourcetype: "stream:tcp",
+          src_ip: "10.0.0.1",
+          dest_ip: "10.0.0.2",
+          dest_port: 443,
+          client_rtt: 2000,
+          server_rtt: 4000,
+          packets_in: 10,
+          packets_out: 10,
+          tcp_status: 0,
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+    const missingFieldsRes = await investigateTcpTls(
+      { search: missingIpv6Search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "happy_eyeballs" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(missingFieldsRes.rows[0].happy_eyeballs).toBe(false);
+    expect(missingFieldsRes.rows[0].happyEyeballsStatus).toBe("not_covered");
+    expect(missingFieldsRes.rows[0].status).toBe("not_covered");
+    expect(missingFieldsRes.verdictStatus).toBe("not_covered");
+    expect(
+      missingFieldsRes.kpis.find((k) => k.id === "happy-eyeballs")?.status,
+    ).toBe("not_covered");
   });
 });

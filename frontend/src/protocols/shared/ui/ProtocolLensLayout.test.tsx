@@ -1,12 +1,71 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ProtocolLensLayout } from "./ProtocolLensLayout";
+import { isSafeLink, ProtocolLensLayout } from "./ProtocolLensLayout";
 
 interface Row {
   id: string;
   name: string;
   attention: boolean;
 }
+
+describe("isSafeLink", () => {
+  it("accepts same-origin paths and https only", () => {
+    expect(isSafeLink("/en-US/app/search/search?q=x")).toBe(true);
+    expect(isSafeLink("https://splunk.example.com/x")).toBe(true);
+    expect(isSafeLink("javascript:alert(1)")).toBe(false);
+    expect(isSafeLink("http://example.com")).toBe(false);
+    expect(isSafeLink(undefined)).toBe(false);
+  });
+
+  it("rejects protocol-relative forms browsers normalize off-site", () => {
+    expect(isSafeLink("//evil.example")).toBe(false);
+    expect(isSafeLink("/\\evil.example")).toBe(false);
+    expect(isSafeLink("/\t/evil.example")).toBe(false);
+    expect(isSafeLink("/\n/evil.example")).toBe(false);
+  });
+});
+
+describe("ProtocolLensLayout verdict status under degraded sources", () => {
+  function renderVerdict(
+    verdictStatus: "ok" | "none_observed" | "attention",
+    bannerState?: "partial",
+  ) {
+    return renderToStaticMarkup(
+      <ProtocolLensLayout<Row>
+        title="Test Lens"
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={1700000000}
+        latest={1700003600}
+        view="overview"
+        coverageStatus="attention"
+        coverageLabel="2 sources"
+        verdict="2 of 2 pairs within bounds."
+        verdictStatus={verdictStatus}
+        banner={
+          bannerState
+            ? { state: bannerState, reason: "One source was blocked." }
+            : undefined
+        }
+        kpis={[]}
+        rows={[{ id: "a", name: "a", attention: false }]}
+        columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+        onScopeChange={vi.fn()}
+        onViewChange={vi.fn()}
+        onInvestigate={vi.fn()}
+        onBackToHub={vi.fn()}
+      />,
+    );
+  }
+
+  it("never renders a green OK verdict next to a partial banner", () => {
+    expect(renderVerdict("ok", "partial")).toContain("pl-verdict-attention");
+    expect(renderVerdict("none_observed", "partial")).toContain(
+      "pl-verdict-unknown",
+    );
+    expect(renderVerdict("ok")).toContain("pl-verdict-ok");
+  });
+});
 
 describe("ProtocolLensLayout healthy row preview cap", () => {
   it("collapses > 20 healthy rows to the first 20 with a Show all (N) trigger", () => {

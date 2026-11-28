@@ -65,6 +65,21 @@ describe("protocol field allowlists and sensitive-field guards", () => {
         includeRowExpansion: true,
       }),
     ).toBe(true);
+    expect(isFieldAllowedForLens("network_access", "user_name")).toBe(false);
+    expect(
+      isFieldAllowedForLens("network_access", "user_name", {
+        includeRowExpansion: true,
+      }),
+    ).toBe(true);
+    expect(isFieldAllowedForLens("l2_control", "src_mac")).toBe(true);
+    expect(isFieldAllowedForLens("network_access", "src_mac")).toBe(false);
+    expect(isFieldAllowedForLens("remote_sase", "src_ip")).toBe(false);
+    expect(isFieldAllowedForLens("remote_sase", "private_ip")).toBe(false);
+    expect(
+      isFieldAllowedForLens("remote_sase", "src_ip", {
+        includeRowExpansion: true,
+      }),
+    ).toBe(true);
   });
 
   it("does not false-positive on forbidden words inside quoted filter literals", () => {

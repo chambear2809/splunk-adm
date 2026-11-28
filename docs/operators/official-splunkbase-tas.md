@@ -6,6 +6,12 @@ Application Atlas works with **official, unmodified Splunkbase add-ons**. Operat
 | --- | --- | --- | --- | --- |
 | ACI / Nexus Dashboard / NX-OS | Cisco DC Networking Add-on for Splunk (`cisco_dc_networking_app_for_splunk`) | `2.0.10` | `7777` | **No** — configure `classInfo` + `apic_arguments` |
 | AppDynamics topology | Cisco Splunk Add-on for AppDynamics (`Splunk_TA_AppDynamics`) | `3.3.0` | `3471` | **No** — use official `appdynamics_topology`; supply node IPs via SIM or external HEC collector |
+| Cisco Intersight | Splunk Add-on for Cisco Intersight | `3.2.2` | `7828` | **No** — Path Trace uses `cisco:intersight:networkobjects` and `cisco:intersight:profiles` only (never renamed `cisco:intersight:fabric`) |
+| F5 BIG-IP | Splunk Add-on for F5 | `7.0.1` | `2680` | **No** — LB Health iControl/syslog; iRule `http_url` remains local to F5_SAFE_REX_PATTERN |
+| Citrix NetScaler | Splunk Add-on for Citrix NetScaler | `8.2.5` | `2770` | **No** — LB Health AppFlow/NITRO (unqualified until archive inspection) |
+| HAProxy | Splunk Add-on for HAProxy | vendor pin | `3135` | **No** — LB Health |
+| NGINX | Splunk Add-on for NGINX | `3.3.2` | `3258` | **No** — LB Health upstream 5xx (pending authenticated download stays fail-closed) |
+| Cloudflare | Splunk Add-on for Cloudflare | `2.3.1` | `4501` | **No** — LB Health / edge WAF attribution (pending authenticated download stays fail-closed) |
 
 > **Historical modified vendor builds:** Existing modified vendor TA snapshots under `integrations/ta-releases/` (`atlas-20261031-r1`, `atlas-20261031-r2-candidate`) are **historical and deprecated**. They remain retained in the repository for rollback and audit reference until live validation completes and removal is explicitly approved. Setup and Data health automatically warn when a modified build or its custom events are detected.
 
@@ -132,3 +138,26 @@ To clear the warning:
 2. Replace the modified TA package on the HF (and search tier if installed there) with the official unmodified Splunkbase package (`7777` version `2.0.10`, `3471` version `3.3.0`).
 3. Configure the official inputs documented above and confirm readback.
 4. Historical events age out of the 7-day `adm_health_modified_vendor_tas` lookback automatically.
+
+---
+
+## 4. Multi-vendor, DDI, SASE, and wireless TAs (Wave 2)
+
+These official unmodified Splunkbase packages stay **fail-closed** (`index=unconfigured_optional`, schema flags `0`) until an administrator extracts the archive, maps observers, and sets the matching `adm_index_*` macro. Recorded pins live in [`research/package-manifest.json`](../../research/package-manifest.json). Collection via SC4S/SC4SNMP is documented in [sc4s-sc4snmp-guide](sc4s-sc4snmp-guide.md).
+
+| Source | Official Splunkbase TA | ID | Atlas consumer | Status |
+| --- | --- | --- | --- | --- |
+| Arista telemetry | Arista Networks Telemetry | `1918` | `optics_hardware`, `fabric_congestion`, `l2_control` | UNQUALIFIED (`pending_authenticated_download`) |
+| Infoblox DDI | Infoblox App for Splunk | `7473` | `dns_ops`, `l2_control` | UNQUALIFIED |
+| Microsoft Windows DNS/DHCP | Splunk Add-on for Microsoft Windows | `742` | `dns_ops`, `l2_control` | UNQUALIFIED |
+| Cisco ASA | Splunk Add-on for Cisco ASA | `1620` | `remote_sase`, `nat_saturation` | UNQUALIFIED |
+| Cisco Secure Access / Umbrella | Cisco Security Cloud / Umbrella | `7569` | `remote_sase` | UNQUALIFIED |
+| Zscaler | Splunk Add-on for Zscaler | `3865` / `3866` | `remote_sase` | UNQUALIFIED |
+| Juniper | Splunk Add-on for Juniper | `2847` | `juniper_traffic`, `drops` | UNQUALIFIED |
+| Check Point | CCX Unified Splunk Add-on for Checkpoint | `5402` | `checkpoint_traffic`, `drops` | UNQUALIFIED |
+| VMware NSX | Splunk Add-on for VMware NSX | `6805` | `nsx_dfw_traffic`, `drops` | UNQUALIFIED |
+| Palo Alto Networks | Splunk Add-on for Palo Alto Networks | `7523` | `pan_traffic` v4 compat, `remote_sase`, `drops` | UNQUALIFIED (legacy `2757` still accepted) |
+| Fortinet FortiGate | Fortinet FortiGate Add-On | `2846` | `fortigate_traffic` v1.6, `drops`, `nat_saturation` | UNQUALIFIED |
+| HPE Aruba / EdgeConnect | Aruba / EdgeConnect | `4668` / `6302` | `wan_tunnels`, `wireless_rf` | UNQUALIFIED |
+| Cloudflare | Splunk Add-on for Cloudflare | `4501` | `drops`, `lb_health` | UNQUALIFIED |
+| AWS / Azure / GCP cloud TAs | `1876` / `3110` / `3088` | cloud transit + NATGW | `cloud_transit`, `nat_saturation` | UNQUALIFIED |

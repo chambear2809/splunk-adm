@@ -26,6 +26,11 @@ Optional on-demand DNS resolution evidence and standalone scoped-address investi
 | Cisco FTD | `cisco:sfw:estreamer` with `EventType=ConnectionEvent` | Edge connections with initiator/responder |
 | Isovalent (Tetragon on Cilium) | `cisco:isovalent:processConnect` (renamed at index time from the HEC sourcetype `cisco:isovalent` by the TA) | Pod/process-initiated connection setup |
 | Splunk OTel Collector for Kubernetes | `kube:object:pods` (watch or pull mode), traces sourcetype set by `splunkPlatform.sourcetype` (pilot: `otel:traces`) | Pod IP ownership history; service calls and service→pod binding |
+| Splunk Stream sFlow | `stream:sflow` | Sampled switch flows (`sflow_switch`); never summed with NetFlow or Hubble |
+| Cisco Intersight | `cisco:intersight:networkobjects`, `cisco:intersight:profiles` | FI/vmnic pin on Path Trace; never `cisco:intersight:fabric` |
+| FMC policy | `cisco:sfw:policy` | Configured Access Control Policy intent (not packet enforcement) |
+| SC4SNMP metrics | `sc4snmp.IF-MIB.*` in a `datatype=metric` index | Interface capacity via `| mstats` (`adm_ifmib_capacity`, `adm_index_netmetrics`) |
+| Splunk OTel Collector network receivers | `otel:gnmi`, `yang_grpc`, `cisco_os`, `k8s_events`, Prometheus FRR/CoreDNS, `ptp`/`ntp`/`chrony` | Opt-in protocol-lens sourceKinds; fail-closed **Not covered** until live readback (`adm_index_otel_metrics`) |
 
 Span resource attributes (`k8s.cluster.name`, `k8s.namespace.name`, ...) must arrive as HEC indexed fields, as the Helm chart sends them; the graph search filters with `k8s.cluster.name::<cluster>`.
 
@@ -39,6 +44,12 @@ expectations retain their searches and show unknown deployment health.
 | Macro | Default | Meaning |
 | --- | --- | --- |
 | `adm_index_netflow` | `index=netflow` | Stream NetFlow |
+| `adm_index_sflow` | `index=unconfigured_optional` | Stream sFlow (`stream:sflow`) |
+| `adm_index_netmetrics` | `index=unconfigured_optional` | SC4SNMP Splunk Metrics (`mstats`) |
+| `adm_ifmib_capacity` | `mstats` against `adm_index_netmetrics` | `sc4snmp.IF-MIB.ifHCInOctets` / `ifHCOutOctets` capacity; fail-closed until the metrics index is set |
+| `adm_index_otel_metrics` | `index=unconfigured_optional` | OTel Collector network metrics (`gnmi`, `yang_grpc`, `cisco_os`, `ptp`/`ntp`/`chrony`, Prometheus exporters); fail-closed until live readback |
+| `adm_index_intersight` / `adm_intersight_fi_pin` | `index=unconfigured_optional` | Intersight FI/vmnic pin |
+| `adm_index_fmc_policy` | `index=unconfigured_optional` | FMC `cisco:sfw:policy` intent |
 | `adm_index_dcn` | `index=cisco_dc` | DC Networking (ND, ACI, NX-OS) |
 | `adm_index_ftd` | `index=cisco_secure_fw` | Security Cloud FTD (TA default) |
 | `adm_index_isovalent` | `index=cisco_isovalent` | Security Cloud Isovalent (TA default) |

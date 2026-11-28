@@ -2,18 +2,20 @@
 
 Status: **Staged**
 
-The **Endpoint Mobility & Address Conflicts** lens correlates duplicate IP conflicts (multiple MACs observed claiming one IP), MAC/IP moves across switch/leaf ports, ARP packet rate spikes, and attachment-port link flaps across a bounded UTC window.
+The **Endpoint Mobility & Address Conflicts** lens correlates duplicate IP conflicts (multiple MACs observed claiming one IPv4 or IPv6 address), MAC/IP moves across switch/leaf ports, ARP and ICMPv6 NDP NS/NA packet rate spikes, RA Guard violations, SC4SNMP `IP-MIB.ipNetToPhysicalTable` neighbor context, and attachment-port link flaps across a bounded UTC window.
 
 ## 1. Supported Data Sources
 
-| Priority | Sourcetype | Collector | Coverage |
-| --- | --- | --- | --- |
-| Primary (ARP Wire) | `stream:arp` | Splunk Stream (`Splunk_TA_stream` / `splunk_app_stream` 8.1.6+) | Duplicate IP -> MAC ARP conflicts and ARP rate spikes per sender MAC/IP. |
-| Primary (Fabric Endpoints) | `cisco:dc:nd:endpoints` | Cisco DC Networking 1.2.2 / 2.0.10 TA | Endpoint creations, deletions, modifications, MAC/IP moves (`nodeName`, `displayInterface`, `modType`), and ND `anomalyScore`. |
-| Primary (ACI Fabric) | `cisco:dc:aci:stats`, `cisco:dc:aci:class` (`fvCEp`) | Cisco DC Networking TA | ACI `fvCEp` MAC/IP bindings, `tDn` leaf/port path attachments, `encap`, and `lcC` learning flags. |
-| Optional (NX-OS DME) | `cisco:dc:nexus9k:dme` (`epmMacEp`, `l2MacAddressEntry`) | Cisco DC Networking TA NX-API DME | Switch-local MAC/IP endpoint tables and `move_count` telemetry. |
-| Primary (Syslog) | `cisco:ios`, `cisco:aci` | **SC4S (Splunk Connect for Syslog)** | Recommended syslog collector. Parses `%L2FM-*`, `%MATM-*`, `%ARP-*`, `%DAI-*`, and `%ETHPORT-*` / `%LINK-*` events without a heavy forwarder UDP listener. |
-| Fallback (Syslog) | `cisco:dc:nexus9k:syslog`, `cisco:dc:aci:syslog` | Cisco DC Networking TA (UDP/syslog lab fallback or SC4S metadata override) | Pre-extracted `category`, `severity_id`, `mnemonics`, `interface`, `dn`, and `syslog_msg`. |
+| Priority                        | Sourcetype                                                  | Collector                                                                        | Coverage                                                                                                                                                                                                                        |
+| ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary (ARP Wire)              | `stream:arp`                                                | Splunk Stream (`Splunk_TA_stream` / `splunk_app_stream` 8.1.6+)                  | Duplicate IP -> MAC ARP conflicts and ARP rate spikes per sender MAC/IP.                                                                                                                                                        |
+| Primary (IPv6 NDP Wire)         | `stream:icmp` (`type` 133–137 / `ndp_type` / `icmpv6_type`) | Splunk Stream (`streams/icmp`, since Stream 8.1.6 has no dedicated `ndp` stream) | IPv6 Neighbor Discovery (`RS`/`RA`/`NS`/`NA`/`Redirect`), duplicate IPv6, ICMPv6 NS/NA rate spikes (`arpSpikeWarnCount`), and RA Guard violations (`ra_guard`).                                                                 |
+| Primary (Fabric Endpoints)      | `cisco:dc:nd:endpoints`                                     | Cisco DC Networking 1.2.2 / 2.0.10 TA                                            | Endpoint creations, deletions, modifications, MAC/IP moves (`nodeName`, `displayInterface`, `modType`), and ND `anomalyScore`.                                                                                                  |
+| Primary (ACI Fabric)            | `cisco:dc:aci:stats`, `cisco:dc:aci:class` (`fvCEp`)        | Cisco DC Networking TA                                                           | ACI `fvCEp` MAC/IP bindings, `tDn` leaf/port path attachments, `encap`, and `lcC` learning flags.                                                                                                                               |
+| Optional (NX-OS DME)            | `cisco:dc:nexus9k:dme` (`epmMacEp`, `l2MacAddressEntry`)    | Cisco DC Networking TA NX-API DME                                                | Switch-local MAC/IP endpoint tables and `move_count` telemetry.                                                                                                                                                                 |
+| Opt-in (Metrics Neighbor Table) | `sc4snmp:metric` (`IP-MIB.ipNetToPhysicalTable`)            | Splunk Connect for SNMP (SC4SNMP)                                                | Bounded `\| mstats` lookup of `sc4snmp.IP-MIB.ipNetToPhysicalPhysAddress` and `sc4snmp.IP-MIB.ipNetToPhysicalNetAddress` (`host`, `neighbor`, `interface`). Context only — neighbor table presence is not a duplicate-IP proof. |
+| Primary (Syslog)                | `cisco:ios`, `cisco:aci`                                    | **SC4S (Splunk Connect for Syslog)**                                             | Recommended syslog collector. Parses `%L2FM-*`, `%MATM-*`, `%ARP-*`, `%DAI-*` (including RA Guard and IPv6 ND conflict mnemonics), and `%ETHPORT-*` / `%LINK-*` events without a heavy forwarder UDP listener.                  |
+| Fallback (Syslog)               | `cisco:dc:nexus9k:syslog`, `cisco:dc:aci:syslog`            | Cisco DC Networking TA (UDP/syslog lab fallback or SC4S metadata override)       | Pre-extracted `category`, `severity_id`, `mnemonics`, `interface`, `dn`, and `syslog_msg`.                                                                                                                                      |
 
 ## 2. Enabling Splunk Stream `arp` (Estimate Mode vs. Enabled)
 
@@ -68,30 +70,35 @@ Create one or more profiles for `lens: "endpoint_mobility"` under a scope (for e
 }
 ```
 
-Or split Stream ARP (`"sourceKind": "stream_arp"` on index `netflow`) and Fabric/Syslog (`"sourceKind": "nd_endpoints"`, `"aci_fvcep"`, `"dme"`, or `"syslog"` on index `cisco_dc`) into separate profiles under the same `scope`.
+Or split Stream ARP (`"sourceKind": "stream_arp"` on index `netflow`), IPv6 NDP (`"sourceKind": "ipv6_ndp"` on index `netflow`), Fabric/Syslog (`"sourceKind": "nd_endpoints"`, `"aci_fvcep"`, `"dme"`, or `"syslog"` on index `cisco_dc`), and opt-in SC4SNMP metrics (`"sourceKind": "sc4snmp_ndp"` on a metrics index such as `net_metrics`) into separate profiles under the same `scope`. Note that `"auto"` includes `ipv6_ndp` as an isolated `stream:icmp` search alongside existing event sources, while `"sc4snmp_ndp"` is opt-in only and enables metrics window presets (`24h`/`7d`) when all active profiles in scope are `sc4snmp_ndp`.
 
 ### Validated `extra` Keys (Fail-Closed)
 
-| Key | Type | Default | Allowed Range |
-| --- | --- | --- | --- |
-| `sourceKind` | `"stream_arp" \| "nd_endpoints" \| "aci_fvcep" \| "dme" \| "syslog" \| "auto"` | `"auto"` | Exact enum only |
-| `arpSpikeWarnCount` | integer | `20` | `[1, 100000]` |
-| `macMoveWarnCount` | integer | `1` | `[1, 1000]` |
-| `portFlapWarnCount` | integer | `2` | `[1, 1000]` |
-| `anomalyScoreWarn` | number | `50` | `[1, 100]` |
+| Key                 | Type                                                                                                          | Default  | Allowed Range                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------- |
+| `sourceKind`        | `"stream_arp" \| "ipv6_ndp" \| "sc4snmp_ndp" \| "nd_endpoints" \| "aci_fvcep" \| "dme" \| "syslog" \| "auto"` | `"auto"` | Exact enum only                                |
+| `arpSpikeWarnCount` | integer                                                                                                       | `20`     | `[1, 100000]` (also gates ICMPv6 NS/NA spikes) |
+| `macMoveWarnCount`  | integer                                                                                                       | `1`      | `[1, 1000]`                                    |
+| `portFlapWarnCount` | integer                                                                                                       | `2`      | `[1, 1000]`                                    |
+| `anomalyScoreWarn`  | number                                                                                                        | `50`     | `[1, 100]`                                     |
 
 Unknown keys or out-of-bounds values fail closed at profile validation time.
 
 ## 6. Field Grounding & Security Boundaries
 
 - **Field allowlist:** Strictly bounded by `LENS_FIELD_ALLOWLISTS.endpoint_mobility` in `frontend/src/protocols/shared/fields.ts` and `fixtures/protocols/endpoint_mobility/FIELDS.md`.
+- **Missing NDP fields:** If `stream:icmp` returns rows without `ndp_type`, `icmpv6_type`, or `ra_guard`, Atlas marks IPv6 NDP **Not covered** (`not_covered`) rather than claiming zero IPv6 endpoints.
+- **SC4SNMP neighbor table context:** `sc4snmp_ndp` (`IP-MIB.ipNetToPhysicalTable`) reports neighbor bindings as informational context (`ok`) and never infers duplicate-IP conflicts from table presence alone.
 - **Server-side projection:** Every SPL builder emits `| head <maxRows + 1>` before `| table <allowlisted fields>`, capping rows at the indexers and dropping `_raw` before results cross the wire.
-- **Evidence wording:** Findings report observable duplicate IP-to-MAC mappings, port transitions, ARP counts, and link flaps without claiming malicious spoofing. Missing sources render **Not covered** (`not_covered`), distinct from **None observed** (`none_observed`).
+- **Bidirectional & MAC-notation filtering:** Filter selectors validate through `literal()` (including `::`-prefixed IPv6 forms). MAC filters (`src` / `dst`) expand across colon, hyphen, and Cisco dotted (`aabb.ccdd.eeff`) notations in uppercase and lowercase across all event sources (`stream:arp`, `stream:icmp`, `cisco:dc:nd:endpoints`, `cisco:dc:aci:*`, `cisco:dc:nexus9k:dme`, syslog) and raw-events drill-in URLs. When `p_bidir=1` (**A↔B** toggle) is set, endpoint predicates match both source/sender and destination/target fields in either direction.
+- **Evidence wording:** Findings report observable duplicate IP-to-MAC mappings, RA Guard events, port transitions, ARP/NDP counts, and link flaps without claiming malicious spoofing. Missing sources render **Not covered** (`not_covered`), distinct from **None observed** (`none_observed`).
 
 ## 7. Verification Checklist
 
 1. Verify mobility events are landing in the configured indexes:
    - `index=<index> sourcetype="stream:arp" | head 5 | table _time host sender_ip sender_mac target_ip arp_opcode vlan_id`
+   - `index=<index> sourcetype="stream:icmp" (ndp_type=* OR icmpv6_type=* OR ra_guard=* OR type IN (133,134,135,136,137)) | head 5 | table _time host src_ip src_mac ndp_type icmpv6_type ra_guard neighbor vlan_id`
+   - `| mstats latest("sc4snmp.IP-MIB.ipNetToPhysicalPhysAddress") AS ipNetToPhysicalPhysAddress latest("sc4snmp.IP-MIB.ipNetToPhysicalNetAddress") AS ipNetToPhysicalNetAddress WHERE index=<metrics_index> BY host neighbor interface | head 5`
    - `index=<index> sourcetype="cisco:dc:nd:endpoints" | head 5 | table _time nodeName displayInterface mac ip modType anomalyScore`
    - `index=<index> (sourcetype="cisco:dc:aci:stats" OR sourcetype="cisco:dc:aci:class") component="fvCEp" | head 5 | table _time mac ip addr tDn encap`
 2. Open **Application Atlas → Protocols → Endpoint Mobility & ARP**, select the configured scope and UTC window, and click **Investigate**.
@@ -104,4 +111,3 @@ Unknown keys or out-of-bounds values fail closed at profile validation time.
 
 - **Verdict:** **Live verified** (`cisco:dc:nd:endpoints` + `stream:arp`)
 - **Observed (as `se_demo_readonly`, scope `pseudoco-dc1`):** `266` endpoints inspected across live `cisco:dc:nd:endpoints` and scoped `stream:arp` (`5` ARP rate spikes flagged, `0` MAC moves); port flaps truthfully marked **Not covered**. Filter by **Endpoint IP** or **Device** to inspect a specific host below the row cap.
-

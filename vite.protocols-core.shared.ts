@@ -49,6 +49,16 @@ export function protocolsCoreAssetVersion() {
     "tools/protocol-lenses.mjs",
     ...collectProtocolCoreFiles("frontend/src/protocols"),
     ...Object.keys(PROTOCOLS_HOST_MODULES).map((path) => `${path}.ts`),
+    "frontend/src/data/otelNetworkAdapters/index.ts",
+    "frontend/src/data/otelNetworkAdapters/shared.ts",
+    "frontend/src/data/otelNetworkAdapters/ciscoOsAdapter.ts",
+    "frontend/src/data/otelNetworkAdapters/obiFlowAdapter.ts",
+    "frontend/src/data/otelNetworkAdapters/k8sNetEventsAdapter.ts",
+    "frontend/src/trace/gnmi/index.ts",
+    "frontend/src/trace/gnmi/types.ts",
+    "frontend/src/trace/gnmi/search.ts",
+    "frontend/src/trace/gnmi/normalize.ts",
+    "frontend/src/trace/gnmi/attach.ts",
   ];
   for (const file of files.sort())
     hash.update(file).update(readFileSync(resolve(file)));

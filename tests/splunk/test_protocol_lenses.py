@@ -38,6 +38,9 @@ try {
   } else if (input.kind === 'dns_hubble') {
     const { buildDnsOpsSearch } = await vite.ssrLoadModule('/frontend/src/protocols/lenses/dns_ops/adapter.ts');
     console.log(JSON.stringify(buildDnsOpsSearch(input.options)));
+  } else if (input.kind === 'call') {
+    const mod = await vite.ssrLoadModule(input.module);
+    console.log(JSON.stringify(mod[input.fn](...input.args)));
   } else {
     throw new Error(`Unsupported kind: ${input.kind}`);
   }
@@ -52,6 +55,25 @@ def _build_spl(kind: str, options: dict) -> str:
         ["node", "--input-type=module", "-e", FRONTEND_SPL_RUNNER],
         cwd=ROOT,
         input=json.dumps({"kind": kind, "options": options}),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            f"Frontend SPL builder failed ({completed.returncode}): {completed.stderr}"
+        )
+    return json.loads(completed.stdout)
+
+
+def _call_builder(module: str, fn: str, *args):
+    completed = subprocess.run(
+        ["node", "--input-type=module", "-e", FRONTEND_SPL_RUNNER],
+        cwd=ROOT,
+        input=json.dumps(
+            {"kind": "call", "module": module, "fn": fn, "args": list(args)}
+        ),
         text=True,
         capture_output=True,
         check=False,
@@ -241,6 +263,278 @@ class ProtocolLensesRuntimeTest(unittest.TestCase):
         self.assertIn("orders.prod.svc.cluster.local.", queries)
         self.assertIn("legacy-db.corp.internal.", queries)
         self.assertIn("missing.prod.svc.cluster.local.", queries)
+
+    def _hec(self, envelopes: list[dict]) -> None:
+        lab._hec_post(
+            ("\n".join(json.dumps(e) for e in envelopes) + "\n").encode("utf-8")
+        )
+
+    def test_drops_nd_attributes_drop_to_the_stats_entry_that_dropped(self):
+        nd_host = f"nd-multi-{self.token}"
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60,
+                    "host": nd_host,
+                    "source": "flows",
+                    "sourcetype": "cisco:dc:nd:flows",
+                    "index": "cisco_dc",
+                    "event": {
+                        "flowId": f"multi-{self.token}",
+                        "srcIp": "10.42.0.31",
+                        "dstIp": "10.42.0.32",
+                        "protocolName": "TCP",
+                        "nd_host": nd_host,
+                        "stats": [
+                            {
+                                "nodeNames": ["leaf-101"],
+                                "dropPktCount": 0,
+                                "dropReasons": [],
+                            },
+                            {
+                                "nodeNames": ["leaf-102"],
+                                "dropPktCount": 12,
+                                "dropReasons": ["ACL_DROP"],
+                            },
+                            {
+                                "nodeNames": ["leaf-103"],
+                                "dropPktCount": 0,
+                                "dropReasons": ["none", "POLICY_DROP"],
+                            },
+                            {
+                                "nodeNames": ["leaf-104"],
+                                "dropPktCount": 0,
+                                "dropReasons": ["none"],
+                            },
+                        ],
+                    },
+                }
+            ]
+        )
+        spl = _build_spl(
+            "drops_nd",
+            {"index": "cisco_dc", "filter": {"device": nd_host}, "maxRows": 256},
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=1)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0].get("node"), ["leaf-102", "leaf-103"], rows)
+
+    def test_qos_nd_pushdown_matches_ipv4_mapped_ipv6_endpoints(self):
+        nd_host = f"nd-mapped-{self.token}"
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60,
+                    "host": nd_host,
+                    "source": "flows",
+                    "sourcetype": "cisco:dc:nd:flows",
+                    "index": "cisco_dc",
+                    "event": {
+                        "flowId": f"mapped-{self.token}",
+                        "srcIp": "0:0:0:0:0:FFFF:0A2A:0014",
+                        "dstIp": "0:0:0:0:0:FFFF:0A2A:0028",
+                        "protocolName": "TCP",
+                        "nd_host": nd_host,
+                        "stats": [{"nodeNames": ["leaf-101"], "dropPktCount": 0}],
+                    },
+                }
+            ]
+        )
+        spl = _call_builder(
+            "/frontend/src/protocols/lenses/qos_icmp/adapter.ts",
+            "buildQosIcmpSearch",
+            {
+                "index": "cisco_dc",
+                "sourcetype": "cisco:dc:nd:flows",
+                "filter": {"src": "10.42.0.20", "device": nd_host},
+                "maxRows": 256,
+            },
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=1)
+        self.assertEqual(len(rows), 1, f"{spl}\n{rows!r}")
+
+    def test_lb_f5_pushdown_matches_route_domain_suffix(self):
+        host = f"bigip-{self.token}"
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60,
+                    "host": host,
+                    "source": "hsl",
+                    "sourcetype": "f5:bigip:ltm:http:irule",
+                    "index": "netflow",
+                    "event": (
+                        "src_ip=198.51.100.7 vip=10.1.1.5%2 node=10.2.2.9%2 "
+                        "node_port=8080 http_status=200 pool=web_pool"
+                    ),
+                }
+            ]
+        )
+        spl = _call_builder(
+            "/frontend/src/protocols/lenses/lb_health/adapter.ts",
+            "buildLbHealthSearch",
+            {
+                "index": "netflow",
+                "target": "f5_ltm",
+                "filter": {"dst": "10.1.1.5", "device": host},
+                "maxRows": 256,
+            },
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=1)
+        self.assertEqual(len(rows), 1, f"{spl}\n{rows!r}")
+
+    def test_enterprise_l7_rtcp_fraction_lost_becomes_percent(self):
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60,
+                    "host": f"streamfwd-{self.token}",
+                    "source": "stream:rtcp",
+                    "sourcetype": "stream:rtcp",
+                    "index": "netflow",
+                    "event": {
+                        "src_ip": "198.51.100.77",
+                        "dest_ip": "198.51.100.78",
+                        "rr_fcnlost": 64,
+                        "rr_jitter": 160,
+                    },
+                }
+            ]
+        )
+        spl = _call_builder(
+            "/frontend/src/protocols/lenses/enterprise_l7/adapter.ts",
+            "buildEnterpriseL7Search",
+            {
+                "index": "netflow",
+                "sourcetypes": ["stream:rtcp"],
+                "filter": {"src": "198.51.100.77"},
+                "maxRows": 256,
+            },
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=1)
+        self.assertEqual(len(rows), 1, f"{spl}\n{rows!r}")
+        self.assertEqual(float(rows[0]["packet_loss_pct"]), 25.0, rows)
+
+    def test_syslog_raw_terms_and_case_insensitive_categories(self):
+        host = f"leaf-{self.token}"
+        events = [
+            "%L2FM-4-L2FM_MAC_MOVE: Mac 0011.2233.4455 in vlan 10 has moved from Eth1/1 to Eth1/2",
+            "%L2FM-4-L2FM_MAC_MOVE: Mac 00aa.bbcc.ddee in vlan 10 has moved from Eth1/1 to Eth1/2",
+            "%ETHPORT-5-IF_UP: Interface Ethernet1/3 is up in mode access 0011.2233.4455",
+        ]
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60 + i,
+                    "host": host,
+                    "source": "sc4s",
+                    "sourcetype": "cisco:ios",
+                    "index": "cisco_dc",
+                    "event": text,
+                }
+                for i, text in enumerate(events)
+            ]
+        )
+        spl = _call_builder(
+            "/frontend/src/protocols/shared/adapters/nxosSyslog.ts",
+            "buildSyslogStateSearch",
+            {
+                "index": "cisco_dc",
+                "device": host,
+                "sourcetypes": ["cisco:ios"],
+                "categories": ["l2fm"],
+                "rawTerms": ["0011.2233.4455", "00:11:22:33:44:55"],
+                "maxRows": 256,
+            },
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=1)
+        self.assertEqual(len(rows), 1, f"{spl}\n{rows!r}")
+        self.assertEqual(rows[0].get("mnemonics"), "L2FM_MAC_MOVE")
+        self.assertIn("0011.2233.4455", rows[0].get("syslog_msg", ""))
+
+    def test_stream_readiness_pairs_each_stream_object_with_its_own_flag(self):
+        host = f"streamfwd-{self.token}"
+        self._hec(
+            [
+                {
+                    "time": self.earliest + 60,
+                    "host": host,
+                    "source": "stream_stats",
+                    "sourcetype": "stream:stats",
+                    "index": "adm",
+                    "event": {
+                        "senders": [
+                            {
+                                "streams": [
+                                    {"id": "dns", "stats_only": True},
+                                    {"id": "icmp"},
+                                    {"id": "arp", "stats_only": False},
+                                ]
+                            }
+                        ]
+                    },
+                }
+            ]
+        )
+        spl = _call_builder(
+            "/frontend/src/protocols/shared/streamReadiness.ts",
+            "buildStreamReadinessSearch",
+            ["dns", "icmp", "arp"],
+        )
+        self.assertIn("search index=_internal ", spl)
+        spl = spl.replace(
+            "search index=_internal ", f'search index=adm host="{host}" ', 1
+        )
+        rows = _poll_search(spl, self.earliest, self.latest, min_rows=3)
+        flags = {row["stream_id"]: row.get("stats_only") for row in rows}
+        self.assertEqual(flags.get("dns"), "true", rows)
+        self.assertEqual(flags.get("arp"), "false", rows)
+        self.assertIn("icmp", flags, rows)
+        self.assertIn(flags["icmp"], (None, ""), rows)
+
+    def test_sc4snmp_mstats_reads_netmetrics_ifmib_counters(self):
+        host = f"sw-{self.token}"
+        t0 = self.earliest + 60
+        lab.ingest_metrics(
+            "netmetrics",
+            [
+                {
+                    "time": t0,
+                    "host": host,
+                    "sourcetype": "sc4snmp:event",
+                    "fields": {
+                        "metric_name:sc4snmp.IF-MIB.ifHCInOctets": 1000,
+                        "ifIndex": "1",
+                        "ifName": "Ethernet1/1",
+                    },
+                },
+                {
+                    "time": t0 + 60,
+                    "host": host,
+                    "sourcetype": "sc4snmp:event",
+                    "fields": {
+                        "metric_name:sc4snmp.IF-MIB.ifHCInOctets": 5000,
+                        "ifIndex": "1",
+                        "ifName": "Ethernet1/1",
+                    },
+                },
+            ],
+        )
+        spl = (
+            '| mstats rate("sc4snmp.IF-MIB.ifHCInOctets") AS in_octets '
+            f'WHERE index=netmetrics host="{host}" by host,ifIndex,ifName'
+        )
+        rows = _poll_search(spl, self.earliest, self.latest + 180, min_rows=1)
+        self.assertGreaterEqual(len(rows), 1, f"{spl}\n{rows!r}")
+        self.assertEqual(str(rows[0].get("host")), host, rows)
+
+    def test_eventcount_probe_distinguishes_visible_and_missing_indexes(self):
+        visible = lab.search("| eventcount summarize=false index=adm_alt_y | head 1")
+        self.assertEqual(len(visible), 1, visible)
+        missing = lab.search(
+            f"| eventcount summarize=false index=adm_missing_{self.token} | head 1"
+        )
+        self.assertEqual(missing, [])
 
     def test_protocol_profiles_kvstore_acl_admin_write_viewer_read(self):
         """Confirm adm_protocol_profiles allows admin CRUD, adm_viewer read-only, and denies bare users."""

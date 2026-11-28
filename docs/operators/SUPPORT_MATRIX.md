@@ -26,6 +26,7 @@ Key:
 | Collaboration (shared saved views, business ownership) | Unverified on an installed host; unit-tested only. Writes are administrator-only | Unverified | Unverified | Unverified | Unverified; needs the `adm_investigate` grant (see [Cloud roles](#splunk-cloud-roles)) |
 | Automated assisted recovery (ships disabled) | Qualified: core milestone live tests | Admitted, unqualified | Refused | Refused | Refused |
 | Cisco V2 migration helper (external tool) | Qualified live | Admitted, unqualified | Admitted, unqualified (any `10.6.x` patch) | Refused | Refused |
+| Protocol workbenches (20 optional IIFE lenses) | Lab-verified synthetic fixtures and Playwright hub/lens screenshots; live PseudoCo not re-verified in this expansion | Admitted, unqualified | Unverified | Unverified | Unverified; optional OTel `cisco_os`/`gnmi`/`k8s_events`/`coredns` sourceKinds remain fail-closed **Not covered** |
 
 ## What each gate checks
 

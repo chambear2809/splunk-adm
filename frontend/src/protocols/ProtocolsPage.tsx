@@ -39,6 +39,56 @@ import {
 import { ProtocolStateBanner, StatusChip } from "./shared/ui";
 import "./protocols.css";
 
+const HUB_STATUS_RANK: Record<ProtocolStatus, number> = {
+  attention: 0,
+  unknown: 1,
+  ok: 2,
+  none_observed: 3,
+  not_covered: 4,
+};
+
+function hubCardStatus(
+  profiles: number,
+  summary: ProtocolLensSummary | undefined,
+): ProtocolStatus {
+  if (summary) return summary.status;
+  return profiles > 0 ? "unknown" : "not_covered";
+}
+
+/** Registry order as tie-breaker; attention first, then unknown, ok, none_observed, not_covered. */
+export function sortHubLenses<T extends { id: ProtocolLensId }>(
+  lenses: readonly T[],
+  configuredByLens: ReadonlyMap<ProtocolLensId, number>,
+  summaries: Partial<Record<ProtocolLensId, ProtocolLensSummary>>,
+): T[] {
+  return [...lenses].sort((a, b) => {
+    const rankA =
+      HUB_STATUS_RANK[
+        hubCardStatus(configuredByLens.get(a.id) ?? 0, summaries[a.id])
+      ];
+    const rankB =
+      HUB_STATUS_RANK[
+        hubCardStatus(configuredByLens.get(b.id) ?? 0, summaries[b.id])
+      ];
+    if (rankA !== rankB) return rankA - rankB;
+    return (
+      lenses.findIndex((l) => l.id === a.id) -
+      lenses.findIndex((l) => l.id === b.id)
+    );
+  });
+}
+
+export function namedAttentionVerdict(
+  titles: readonly string[],
+  checkedCount: number,
+): string {
+  const named =
+    titles.length <= 3
+      ? titles.join(", ")
+      : `${titles.slice(0, 3).join(", ")}, and ${titles.length - 3} more`;
+  return `${titles.length} of ${checkedCount} checked lenses need attention: ${named}.`;
+}
+
 function defaultWindow() {
   const latest = Math.floor(Date.now() / 1000);
   return { earliest: latest - 900, latest };
@@ -364,7 +414,7 @@ export function ProtocolsPage({
     checkAbort.current = controller;
     setCheckingAll(true);
     try {
-      if (selectTrafficMixIndex(config, scope)) {
+      if (selectTrafficMixIndex(config, scope, win)) {
         try {
           const mix = await loadProtocolTrafficMix(client, {
             configuration: config,
@@ -540,15 +590,26 @@ export function ProtocolsPage({
     attentionCount > 0
       ? "attention"
       : checkedSummaries.length > 0 &&
-          checkedSummaries.every((item) => item.status === "ok")
-        ? "ok"
+          checkedSummaries.every(
+            (item) => item.status === "ok" || item.status === "none_observed",
+          )
+        ? checkedSummaries.some((item) => item.status === "ok")
+          ? "ok"
+          : "none_observed"
         : configuredCount > 0
           ? "unknown"
           : "not_covered";
 
+  const attentionTitles = PROTOCOL_LENSES.filter(
+    (lens) => summaries[lens.id]?.status === "attention",
+  ).map((lens) => lens.title);
+  const sortedLenses = checkingAll
+    ? PROTOCOL_LENSES
+    : sortHubLenses(PROTOCOL_LENSES, configuredByLens, summaries);
+
   const hubVerdict =
     attentionCount > 0
-      ? `${attentionCount} of ${checkedSummaries.length} checked lenses need attention.`
+      ? namedAttentionVerdict(attentionTitles, checkedSummaries.length)
       : checkedSummaries.length > 0
         ? `${checkedSummaries.length} checked lenses reported no active exceptions.`
         : configuredCount > 0
@@ -688,7 +749,7 @@ export function ProtocolsPage({
           </p>
         </a>
 
-        {PROTOCOL_LENSES.map((lens) => {
+        {sortedLenses.map((lens) => {
           const profiles = configuredByLens.get(lens.id) ?? 0;
           const summary = summaries[lens.id];
           const isConfigured = profiles > 0;

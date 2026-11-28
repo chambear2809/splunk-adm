@@ -71,27 +71,63 @@ test.describe("Protocol Lens UX contract", () => {
   }
 
   for (const theme of ["light", "dark"] as const) {
-    test(`hub renders standalone Multicast and 13 lens cards without overflow (${theme})`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await page.goto(
-        `/tests/browser/protocols.html?scenario=hub&theme=${theme}`,
-      );
-      await expect(page.getByTestId("protocol-card-multicast")).toBeVisible();
-      await expect(page.getByTestId("protocol-card-tcp_tls")).toBeVisible();
-      await expect(page.getByTestId("protocol-card-lb_health")).toBeVisible();
-      const overflow = await page.evaluate(
-        () =>
-          document.documentElement.scrollWidth >
-          document.documentElement.clientWidth,
-      );
-      expect(overflow).toBe(false);
-      await page.screenshot({
-        path: `${SHOT_DIR}/hub-1280x800-${theme}.png`,
-        fullPage: false,
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+    ] as const) {
+      test(`hub renders standalone Multicast and 20 lens cards without overflow (${viewport.width}x${viewport.height} ${theme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        await page.goto(
+          `/tests/browser/protocols.html?scenario=hub&theme=${theme}`,
+        );
+        await expect(page.getByTestId("protocol-card-multicast")).toBeVisible();
+        await expect(page.getByTestId("protocol-card-tcp_tls")).toBeVisible();
+        await expect(page.getByTestId("protocol-card-lb_health")).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-wan_tunnels"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-fabric_congestion"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-optics_hardware"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-network_access"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-remote_sase"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-wireless_rf"),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-evpn_overlay"),
+        ).toBeVisible();
+        const cards = page.locator('[data-testid^="protocol-card-"]');
+        await expect(cards).toHaveCount(21);
+        const verdict = page.getByTestId("protocol-verdict");
+        await expect(verdict).toBeVisible();
+        const box = await verdict.boundingBox();
+        expect(box).toBeTruthy();
+        expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThan(
+          viewport.height,
+        );
+        await page.screenshot({
+          path: `${SHOT_DIR}/hub-${viewport.width}x${viewport.height}-${theme}.png`,
+          fullPage: false,
+        });
+        await cards.last().scrollIntoViewIfNeeded();
+        const overflow = await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth >
+            document.documentElement.clientWidth,
+        );
+        expect(overflow).toBe(false);
       });
-    });
+    }
   }
 
   test("supports roving keyboard navigation in Matrix, focuses drawer, and restores focus on Escape", async ({
@@ -426,6 +462,13 @@ test.describe("Protocol Lens UX contract", () => {
     "state_events",
     "mgmt_plane",
     "lb_health",
+    "wan_tunnels",
+    "fabric_congestion",
+    "optics_hardware",
+    "network_access",
+    "remote_sase",
+    "wireless_rf",
+    "evpn_overlay",
   ] as const) {
     for (const theme of ["light", "dark"] as const) {
       test(`Wave 4 ${lens} lens meets UX contract at 1280x800 (${theme})`, async ({
@@ -483,6 +526,31 @@ test.describe("Protocol Lens UX contract", () => {
     });
   }
 
+  for (const lens of ["wan_tunnels", "fabric_congestion"] as const) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`Wave 4 ${lens} lens meets UX contract at 1440x900 (${theme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(
+          `/tests/browser/protocols.html?scenario=${lens}&theme=${theme}`,
+        );
+        await expect(page.getByTestId("protocol-verdict")).toBeVisible();
+        expect(await measureChromeWords(page)).toBeLessThan(60);
+        const overflow = await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth >
+            document.documentElement.clientWidth,
+        );
+        expect(overflow).toBe(false);
+        await page.screenshot({
+          path: `${SHOT_DIR}/w4-${lens}-overview-1440x900-${theme}.png`,
+          fullPage: false,
+        });
+      });
+    }
+  }
+
   test("live hub does zero SPL searches on mount, loads traffic mix on click, and gates deep-linked lens on config state", async ({
     page,
   }) => {
@@ -521,7 +589,7 @@ test.describe("Protocol Lens UX contract", () => {
     await page.goto(
       "/tests/browser/protocols.html?scenario=hub_live&theme=light",
     );
-    await expect(page.getByText("1/13 configured")).toBeVisible();
+    await expect(page.getByText("1/20 configured")).toBeVisible();
     const mountSearches = await page.evaluate(
       () =>
         (window as unknown as { __protocolHarnessSearches?: string[] })

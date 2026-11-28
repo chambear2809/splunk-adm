@@ -825,4 +825,618 @@ describe("investigateLbHealth & summarizeLbHealth", () => {
       ),
     ).rejects.toThrow();
   });
+
+  it("validates new sourceKind values and fails closed on unknown or out-of-scope kinds", () => {
+    for (const sourceKind of [
+      "auto",
+      "f5_ltm",
+      "aws_alb",
+      "aws_nlb",
+      "haproxy",
+      "netscaler",
+      "f5_syslog",
+      "f5_icontrol",
+      "nginx",
+      "cloudflare",
+      "cisco_mcd",
+    ]) {
+      expect(validateLbHealthExtra({ sourceKind })).toEqual({ sourceKind });
+    }
+    for (const bad of ["envoy_v9", "unknown_lb", "caddy"]) {
+      expect(() => validateLbHealthExtra({ sourceKind: bad })).toThrow(
+        /sourceKind/,
+      );
+    }
+    expect(() =>
+      validateLbHealthExtra({ sourceKind: "nginx", unknownKey: true }),
+    ).toThrow(/unknown/i);
+  });
+
+  it("builds bounded HAProxy SPL without uri_query/cookie/http_url and splits balancer vs target via termination_state", () => {
+    const spl = buildLbHealthSearch({
+      index: "lb_logs",
+      target: "haproxy",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="haproxy:http"');
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+    for (const sensitive of [
+      "uri_query",
+      "cookie",
+      "http_url",
+      "http_uri",
+      "http_user_agent",
+      "authorization",
+      "form_data",
+    ]) {
+      expect(spl).not.toContain(sensitive);
+    }
+    for (const f of FORBIDDEN_SENSITIVE_FIELDS) {
+      expect(spl).not.toMatch(new RegExp(`\\b${f}\\b`));
+    }
+
+    // <NOSRV> + SC-- -> balancer error
+    const nosrv = normalizeLbHealthRow({
+      _time: EARLIEST + 10,
+      host: "haproxy-01",
+      sourcetype: "haproxy:http",
+      frontend_name: "https_in",
+      backend_name: "web_pool",
+      server_name: "<NOSRV>",
+      http_status: 503,
+      termination_state: "SC--",
+      response_time: 1004,
+    })!;
+    expect(nosrv.family).toBe("haproxy");
+    expect(nosrv.errorSide).toBe("balancer");
+    expect(nosrv.schemaQualified).toBe(false);
+
+    // Client abort CC-- -> balancer error even when server_name is selected
+    const clientAbort = normalizeLbHealthRow({
+      _time: EARLIEST + 15,
+      host: "haproxy-01",
+      sourcetype: "haproxy:http",
+      frontend_name: "https_in",
+      backend_name: "web_pool",
+      server_name: "web-01",
+      member_ip: "10.40.1.31",
+      http_status: 503,
+      termination_state: "CC--",
+    })!;
+    expect(clientAbort.errorSide).toBe("balancer");
+
+    // Server error SH-- with selected server -> target error
+    const srvErr = normalizeLbHealthRow({
+      _time: EARLIEST + 20,
+      host: "haproxy-01",
+      sourcetype: "haproxy:http",
+      frontend_name: "https_in",
+      backend_name: "web_pool",
+      server_name: "web-02",
+      member_ip: "10.40.1.32",
+      member_port: 8080,
+      http_status: 502,
+      termination_state: "SH--",
+      response_time: 65,
+    })!;
+    expect(srvErr.errorSide).toBe("target");
+
+    // Backend 500 with ---- and selected server -> target error
+    const backend500 = normalizeLbHealthRow({
+      _time: EARLIEST + 25,
+      host: "haproxy-01",
+      sourcetype: "haproxy:http",
+      frontend_name: "https_in",
+      backend_name: "api_pool",
+      server_name: "api-01",
+      member_ip: "10.40.2.31",
+      http_status: 500,
+      termination_state: "----",
+    })!;
+    expect(backend500.errorSide).toBe("target");
+
+    // Malformed termination_state fails closed
+    expect(
+      normalizeLbHealthRow({
+        _time: EARLIEST + 30,
+        host: "haproxy-01",
+        sourcetype: "haproxy:http",
+        frontend_name: "https_in",
+        backend_name: "api_pool",
+        http_status: 500,
+        termination_state: "INVALID_LONG",
+      }),
+    ).toBeUndefined();
+
+    // Grounded HAProxy fixture analysis
+    const haLines = readFileSync(
+      "fixtures/protocols/lb_health/haproxy_http.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "haproxy")!,
+        indexName: "lb_logs",
+      }));
+    expect(haLines.every((x) => Boolean(x.event))).toBe(true);
+    const haResult = buildLbHealthAnalysis({
+      events: haLines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-ha", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(haResult.verdictStatus).toBe("attention");
+    expect(haResult.kpis[1].value).toBe("1"); // <NOSRV> SC--
+    expect(haResult.kpis[2].value).toBe("2"); // SH-- 502 + ---- 500
+  });
+
+  it("enforces NetScaler privacy, VIP/service-group mapping, unqualified schema, and not_covered when status absent", () => {
+    const spl = buildLbHealthSearch({
+      index: "lb_logs",
+      target: "netscaler",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="citrix:netscaler:ipfix"');
+    expect(spl).toContain('sourcetype="citrix:netscaler:nitro"');
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+    for (const sensitive of [
+      "uri_query",
+      "cookie",
+      "http_url",
+      "http_uri",
+      "http_user_agent",
+      "authorization",
+      "form_data",
+    ]) {
+      expect(spl).not.toContain(sensitive);
+    }
+
+    // Status-less AppFlow row -> schemaQualified: false, hasHealthTelemetry: false -> not_covered
+    const statusless = normalizeLbHealthRow({
+      _time: EARLIEST + 10,
+      host: "ns-vpx-01",
+      sourcetype: "citrix:netscaler:ipfix",
+      vserver: "vs_web_prod",
+      servicegroup: "sg_web_8080",
+      member_ip: "10.40.3.11",
+      member_port: 8080,
+      bytes_in: 120,
+      bytes_out: 440,
+    })!;
+    expect(statusless.family).toBe("netscaler");
+    expect(statusless.schemaQualified).toBe(false);
+    expect(statusless.hasHealthTelemetry).toBe(false);
+
+    const notCoveredAnalysis = buildLbHealthAnalysis({
+      events: [{ event: statusless, indexName: "lb_logs" }],
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-ns", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(notCoveredAnalysis.verdictStatus).toBe("not_covered");
+    expect(notCoveredAnalysis.rows[0].status).toBe("not_covered");
+    expect(notCoveredAnalysis.rows[0].targetErrorsCovered).toBe(false);
+    expect(notCoveredAnalysis.rows[0].schemaQualified).toBe(false);
+
+    // Invalid status token fails closed
+    expect(
+      normalizeLbHealthRow({
+        _time: EARLIEST + 12,
+        host: "ns-vpx-01",
+        sourcetype: "citrix:netscaler:nitro",
+        vserver: "vs_web_prod",
+        member_status: "WEIRD_STATUS",
+      }),
+    ).toBeUndefined();
+
+    // Grounded NetScaler fixture analysis
+    const nsLines = readFileSync(
+      "fixtures/protocols/lb_health/netscaler.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "netscaler")!,
+        indexName: "lb_logs",
+      }));
+    expect(nsLines.every((x) => Boolean(x.event))).toBe(true);
+    const nsResult = buildLbHealthAnalysis({
+      events: nsLines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-ns", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(nsResult.verdictStatus).toBe("attention");
+    expect(nsResult.kpis[1].value).toBe("2"); // vserver 503 NoHealthyService + OUT OF SERVICE
+    expect(nsResult.kpis[2].value).toBe("2"); // backend 502 + NITRO member_status DOWN
+    expect(nsResult.rows.every((r) => !r.schemaQualified)).toBe(true);
+  });
+
+  it("uses buildF5SyslogSearch for f5_syslog, excludes AUDIT/iRule freeform, and maps mark-down/mark-up/SNAT to timeline", () => {
+    const spl = buildLbHealthSearch({
+      index: "lb_logs",
+      target: "f5_syslog",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="f5:bigip:syslog"');
+    expect(spl).toContain("01070638");
+    expect(spl).toContain("01010029");
+    expect(spl).toContain("code IN (");
+    expect(spl).toContain("NOT match(syslog_msg");
+    expect(spl).toContain("AUDIT");
+    expect(spl).not.toContain("01070417");
+    expect(spl).not.toContain("01220002");
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+
+    // AUDIT (01070417) and iRule freeform (01220002) rejected by normalizer fail-closed
+    expect(
+      normalizeLbHealthRow({
+        _time: EARLIEST + 10,
+        host: "bigip-01",
+        sourcetype: "f5:bigip:syslog",
+        error_reason: "01070417",
+        status: "01070417",
+        pool: "/Common/pool_web",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeLbHealthRow({
+        _time: EARLIEST + 15,
+        host: "bigip-01",
+        sourcetype: "f5:bigip:syslog",
+        error_reason: "01220002",
+        status: "01220002",
+        pool: "/Common/pool_web",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeLbHealthRow({
+        _time: EARLIEST + 16,
+        host: "bigip-01",
+        sourcetype: "f5:bigip:syslog",
+        syslog_msg: "AUDIT - user admin modified pool",
+        pool: "/Common/pool_web",
+      }),
+    ).toBeUndefined();
+
+    // Grounded f5_syslog fixture -> member DOWN, SNAT exhaustion, member UP all on timeline
+    const sysLines = readFileSync(
+      "fixtures/protocols/lb_health/f5_syslog.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "f5_syslog")!,
+        indexName: "lb_logs",
+      }));
+    expect(sysLines.every((x) => Boolean(x.event))).toBe(true);
+    const sysResult = buildLbHealthAnalysis({
+      events: sysLines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-sys", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(sysResult.verdictStatus).toBe("attention");
+    expect(sysResult.verdict).toContain("SNAT exhaustion");
+    expect(sysResult.verdict).toContain("member DOWN");
+    expect(sysResult.timelineEvents).toHaveLength(3);
+    expect(sysResult.timelineEvents.map((t) => t.kind)).toEqual([
+      "attention",
+      "attention",
+      "ok",
+    ]);
+    expect(
+      sysResult.timelineEvents.every((t) =>
+        Boolean(sysResult.timelineRowByEventId[t.id]),
+      ),
+    ).toBe(true);
+    const snatRow = sysResult.rows.find((r) => r.snatExhaustionCount > 0)!;
+    expect(snatRow.snatPools).toContain("snat_web_egress");
+    expect(snatRow.targetErrorsCovered).toBe(false);
+    const memberRow = sysResult.rows.find((r) => r.syslogMarkDownCount > 0)!;
+    expect(memberRow.syslogMarkUpCount).toBe(1);
+    expect(memberRow.memberStatuses).toEqual(
+      expect.arrayContaining(["down", "up"]),
+    );
+  });
+
+  it("marks f5_icontrol as not_covered/unavailable without issuing Splunk queries or inventing fields", async () => {
+    expect(() =>
+      buildLbHealthSearch({
+        index: "lb_logs",
+        target: "f5_icontrol",
+        maxRows: 64,
+      }),
+    ).toThrow(/unqualified/i);
+
+    const search = vi.fn();
+    const res = await investigateLbHealth(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "f5_icontrol" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(res.verdictStatus).toBe("not_covered");
+    expect(res.coverageStatus).toBe("not_covered");
+    expect(res.bannerState).toBe("unavailable");
+    expect(res.bannerReason).toContain("unqualified");
+    expect(res.outcomes[0]?.state).toBe("unavailable");
+  });
+
+  it("builds bounded NGINX SPL without uri_query/cookie and splits upstream 5xx (target) vs NGINX 5xx/WAF (edge balancer)", () => {
+    const spl = buildLbHealthSearch({
+      index: "lb_logs",
+      target: "nginx",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="nginx:plus:access"');
+    expect(spl).toContain('sourcetype="nginx:app:protect"');
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+    for (const sensitive of [
+      "uri_query",
+      "cookie",
+      "http_url",
+      "http_uri",
+      "http_user_agent",
+      "authorization",
+      "form_data",
+    ]) {
+      expect(spl).not.toContain(sensitive);
+    }
+    for (const f of FORBIDDEN_SENSITIVE_FIELDS) {
+      expect(spl).not.toMatch(new RegExp(`\\b${f}\\b`));
+    }
+
+    // Upstream 502 -> target error
+    const upstreamErr = normalizeLbHealthRow({
+      _time: EARLIEST + 10,
+      host: "nginx-edge-01",
+      sourcetype: "nginx:plus:access",
+      vip: "203.0.113.100",
+      pool: "orders_upstream",
+      upstream: "10.40.5.12:8080",
+      nginx_status: 502,
+      upstream_status: 502,
+      upstream_response_time: 0.42,
+    })!;
+    expect(upstreamErr.family).toBe("nginx");
+    expect(upstreamErr.errorSide).toBe("target");
+    expect(upstreamErr.latencyMs).toBeCloseTo(420);
+    expect(upstreamErr.schemaQualified).toBe(false);
+
+    // NGINX itself 503 ("no live upstreams") without upstream 5xx -> balancer error
+    const nginxSelfErr = normalizeLbHealthRow({
+      _time: EARLIEST + 20,
+      host: "nginx-edge-01",
+      sourcetype: "nginx:plus:error",
+      vip: "203.0.113.100",
+      pool: "orders_upstream",
+      nginx_status: 503,
+      error_reason: "no live upstreams",
+    })!;
+    expect(nginxSelfErr.errorSide).toBe("balancer");
+
+    // Status-less NGINX row -> hasHealthTelemetry: false -> not_covered
+    const statusless = normalizeLbHealthRow({
+      _time: EARLIEST + 25,
+      host: "nginx-edge-01",
+      sourcetype: "nginx:access",
+      vip: "203.0.113.100",
+      pool: "orders_upstream",
+    })!;
+    expect(statusless.hasHealthTelemetry).toBe(false);
+    const ncAnalysis = buildLbHealthAnalysis({
+      events: [{ event: statusless, indexName: "lb_logs" }],
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-ngx", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(ncAnalysis.verdictStatus).toBe("not_covered");
+
+    // Fixture check
+    const lines = readFileSync(
+      "fixtures/protocols/lb_health/nginx_access.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "nginx")!,
+        indexName: "lb_logs",
+      }));
+    expect(lines.every((x) => Boolean(x.event))).toBe(true);
+    const result = buildLbHealthAnalysis({
+      events: lines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-ngx", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.kpis[1].value).toBe("2"); // NGINX 503 + App Protect reject
+    expect(result.kpis[2].value).toBe("1"); // upstream 502
+    expect(result.rows.every((r) => r.layer === "edge")).toBe(true);
+    expect(result.rows.every((r) => r.shortSourceLabel === "NGINX")).toBe(true);
+  });
+
+  it("builds bounded Cloudflare SPL without URI query/cookies and splits WAF block vs origin 502/524 timeout", () => {
+    const spl = buildLbHealthSearch({
+      index: "edge_logs",
+      target: "cloudflare",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="cloudflare:waf"');
+    expect(spl).toContain('sourcetype="cloudflare:json"');
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+    for (const sensitive of [
+      "uri_query",
+      "cookie",
+      "http_url",
+      "http_uri",
+      "ClientRequestURI",
+      "ClientRequestUserAgent",
+      "authorization",
+      "form_data",
+    ]) {
+      expect(spl).not.toContain(sensitive);
+    }
+
+    const lines = readFileSync(
+      "fixtures/protocols/lb_health/cloudflare_edge.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "cloudflare")!,
+        indexName: "edge_logs",
+      }));
+    expect(lines.every((x) => Boolean(x.event))).toBe(true);
+    const result = buildLbHealthAnalysis({
+      events: lines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-cf", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.kpis[1].value).toBe("1"); // WAF block
+    expect(result.kpis[2].value).toBe("2"); // origin 502 + origin 524 timeout
+    expect(result.verdict).toContain("edge WAF");
+    expect(
+      result.rows.some(
+        (r) => r.wafBlockCount === 1 && r.cdnColos.includes("SJC"),
+      ),
+    ).toBe(true);
+    expect(result.rows.every((r) => r.layer === "edge")).toBe(true);
+    expect(result.rows.every((r) => r.shortSourceLabel === "Cloudflare")).toBe(
+      true,
+    );
+  });
+
+  it("uses extracted CiscoSecurityCloud MCD sourcetypes, labels edge blocks as MCD (never F5), and splits internal 5xx", () => {
+    const spl = buildLbHealthSearch({
+      index: "sec_logs",
+      target: "cisco_mcd",
+      maxRows: 64,
+    });
+    expect(spl).toContain('sourcetype="cisco:multicloud:defense:waf"');
+    expect(spl).toContain(
+      'sourcetype="cisco:multicloud:defense:session_summary"',
+    );
+    expect(spl).toContain('sourcetype="cisco:multicloud:defense:tls_error"');
+    expect(spl).toContain("| head 65");
+    assertNoForbiddenFieldsInSpl("lb_health", spl);
+    for (const sensitive of [
+      "uri_query",
+      "cookie",
+      "uriString",
+      "userAgent",
+      "accountName",
+      "http_referrer",
+      "http_xff",
+    ]) {
+      expect(spl).not.toContain(sensitive);
+    }
+
+    const lines = readFileSync(
+      "fixtures/protocols/lb_health/cisco_mcd.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => ({
+        event: normalizeLbHealthRow(JSON.parse(l), "cisco_mcd")!,
+        indexName: "sec_logs",
+      }));
+    expect(lines.every((x) => Boolean(x.event))).toBe(true);
+    const result = buildLbHealthAnalysis({
+      events: lines,
+      thresholds: resolveLbHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        { source: "protocol_lb_health", profile: "lb-mcd", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.kpis[1].value).toBe("2"); // WAF DENY + tls_error DENY
+    expect(result.kpis[2].value).toBe("1"); // internal backend 503 on ALLOW
+    expect(result.verdict).toContain("MCD");
+    expect(result.verdict).not.toContain("F5");
+    expect(result.rows.every((r) => r.schemaQualified)).toBe(true);
+    expect(
+      result.rows.every((r) => r.shortSourceLabel === "Multicloud Defense"),
+    ).toBe(true);
+    expect(result.rows.every((r) => r.layer === "edge")).toBe(true);
+  });
+
+  it("dispatches nginx, cloudflare, and cisco_mcd under sourceKind=auto", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    await investigateLbHealth(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    const queries = search.mock.calls.map(
+      (c) => (c[0] as { search: string }).search,
+    );
+    expect(
+      queries.some((q) => q.includes('sourcetype="nginx:plus:access"')),
+    ).toBe(true);
+    expect(queries.some((q) => q.includes('sourcetype="cloudflare:waf"'))).toBe(
+      true,
+    );
+    expect(
+      queries.some((q) =>
+        q.includes('sourcetype="cisco:multicloud:defense:waf"'),
+      ),
+    ).toBe(true);
+    expect(
+      queries.some((q) => q.includes('sourcetype="f5:bigip:ltm:http:irule"')),
+    ).toBe(true);
+  });
 });

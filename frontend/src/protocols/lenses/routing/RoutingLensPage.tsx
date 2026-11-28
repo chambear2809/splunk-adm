@@ -8,6 +8,7 @@ import type {
 } from "../../shared/contract";
 import { collectFilterSuggestions } from "../../shared/filterSpl";
 import { formatCount, formatUtcTimestamp } from "../../shared/format";
+import { selectActiveProfiles } from "../../shared/runner";
 import {
   AdjacencyOverlay,
   CopyableIp,
@@ -21,8 +22,10 @@ import {
 import {
   buildRoutingRawEventsUrl,
   investigateRouting,
+  resolveRoutingThresholds,
   type RoutingInvestigationResult,
   type RoutingPeerRow,
+  type RoutingSourceCoverage,
 } from "./adapter";
 
 export interface RoutingLensPageProps extends ProtocolLensComponentProps {
@@ -53,8 +56,30 @@ function formatAsnSummary(peerAsn?: number, localAsn?: number): string {
     return `Peer AS ${peerAsn} · Local AS ${localAsn}`;
   }
   if (peerAsn !== undefined) return `Peer AS ${peerAsn}`;
-  if (localAsn !== undefined) return `Local AS ${localAsn}`;
+  if (localAsn !== undefined)
+    return `Peer AS Not covered · Local AS ${localAsn}`;
   return "Not covered";
+}
+
+function formatSourceCoverage(sourceCoverage: RoutingSourceCoverage): string {
+  switch (sourceCoverage) {
+    case "dme_only":
+      return "DME";
+    case "syslog_only":
+      return "Syslog";
+    case "syslog_and_dme":
+      return "Syslog + DME";
+    case "sc4snmp_metrics":
+      return "SC4SNMP";
+    case "sc4snmp_traps":
+      return "SNMP trap";
+    case "multi_vendor_syslog":
+      return "Multi-vendor";
+    case "sflow_bgp":
+      return "sFlow BGP";
+    case "mixed":
+      return "Mixed";
+  }
 }
 
 function safeRawEventsUrl(options: {
@@ -161,11 +186,21 @@ export function RoutingLensPage({
 
   const scopedProfiles = useMemo(
     () =>
-      configuration.profiles.filter(
-        (p) => p.lens === "routing" && p.scope === scope,
+      selectActiveProfiles(
+        configuration.profiles,
+        "routing",
+        scope,
+        earliest,
+        latest,
       ),
-    [configuration.profiles, scope],
+    [configuration.profiles, scope, earliest, latest],
   );
+
+  const isMetricsOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every(
+      (p) => resolveRoutingThresholds(p).sourceKind === "sc4snmp_metrics",
+    );
 
   const selectedRow = useMemo(
     () =>
@@ -202,6 +237,7 @@ export function RoutingLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -257,8 +293,10 @@ export function RoutingLensPage({
     setBusy(false);
   };
 
-  const hasAnyPrefixes = Boolean(
-    result?.rows.some((r) => r.prefixesReceived !== undefined),
+  const hasRows = Boolean(result?.rows.length);
+  const allSflowOnly = Boolean(
+    result?.rows.length &&
+    result.rows.every((r) => r.sourceCoverage === "sflow_bgp"),
   );
 
   const columns: ProtocolTableColumn<RoutingPeerRow>[] = [
@@ -275,30 +313,51 @@ export function RoutingLensPage({
     {
       key: "protocol",
       header: "Protocol",
-      render: (r) => <span className="pl-mono">{r.protocol}</span>,
+      render: (r) => (
+        <span className="pl-mono">
+          {r.vrf !== "default" ? `${r.protocol} · ${r.vrf}` : r.protocol}
+        </span>
+      ),
     },
     {
-      key: "vrf",
-      header: "VRF",
-      render: (r) => <span className="pl-mono">{r.vrf}</span>,
+      key: "source",
+      header: "Source",
+      render: (r) => (
+        <span className="pl-mono">
+          {formatSourceCoverage(r.sourceCoverage)}
+        </span>
+      ),
     },
     {
       key: "state",
       header: "State",
       render: (r) => (
         <StatusChip
-          status={r.isDown ? "attention" : "ok"}
+          status={r.stateStatus ?? (r.isDown ? "attention" : "ok")}
           label={r.currentState}
+          title={
+            r.sourceCoverage === "sflow_bgp"
+              ? "sFlow provides AS-path context only; BGP session health is Not covered"
+              : undefined
+          }
         />
       ),
     },
-    {
-      key: "flaps",
-      header: "Flaps",
-      align: "right",
-      render: (r) => formatCount(r.flapCount),
-    },
-    ...(hasAnyPrefixes
+    allSflowOnly
+      ? {
+          key: "as_path",
+          header: "AS Path",
+          render: (r) => (
+            <span className="pl-mono">{r.asPath ?? "Not covered"}</span>
+          ),
+        }
+      : {
+          key: "flaps",
+          header: "Flaps",
+          align: "right",
+          render: (r) => formatCount(r.flapCount),
+        },
+    ...(hasRows
       ? [
           {
             key: "prefixes",
@@ -398,9 +457,10 @@ export function RoutingLensPage({
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   return (
     <ProtocolLensLayout
@@ -409,6 +469,7 @@ export function RoutingLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -507,6 +568,10 @@ export function RoutingLensPage({
             <dd>
               <StatusChip status={selectedRow.status} />
             </dd>
+            <dt>Source</dt>
+            <dd className="pl-mono">
+              {formatSourceCoverage(selectedRow.sourceCoverage)}
+            </dd>
             <dt>Device</dt>
             <dd className="pl-mono">{selectedRow.device}</dd>
             <dt>Peer IP</dt>
@@ -534,6 +599,34 @@ export function RoutingLensPage({
                 ? formatCount(selectedRow.prefixesReceived)
                 : "Not covered"}
             </dd>
+            {selectedRow.asPath ? (
+              <>
+                <dt>AS path</dt>
+                <dd className="pl-mono">{selectedRow.asPath}</dd>
+              </>
+            ) : null}
+            {selectedRow.nextHopAddress ? (
+              <>
+                <dt>Next hop</dt>
+                <dd>
+                  <CopyableIp
+                    value={selectedRow.nextHopAddress}
+                    label="next hop"
+                  />
+                </dd>
+              </>
+            ) : null}
+            {selectedRow.sflowBytes !== undefined ? (
+              <>
+                <dt>Sampled bytes</dt>
+                <dd className="pl-mono">
+                  {formatCount(selectedRow.sflowBytes)} B
+                  {selectedRow.sflowPackets !== undefined
+                    ? ` (${formatCount(selectedRow.sflowPackets)} pkts)`
+                    : ""}
+                </dd>
+              </>
+            ) : null}
             {selectedRow.iface ? (
               <>
                 <dt>Interface</dt>
@@ -645,7 +738,23 @@ export function RoutingLensPage({
         setBusy(false);
         setMissingCell(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = selectActiveProfiles(
+          configuration.profiles,
+          "routing",
+          nextScope,
+          earliest,
+          latest,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every(
+            (p) => resolveRoutingThresholds(p).sourceKind === "sc4snmp_metrics",
+          );
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

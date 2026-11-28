@@ -1,5 +1,5 @@
 import { validateIndexName } from "../data/deploymentHealth";
-import { isObject } from "../data/evidence";
+import { isObject, LEADING_COLON_IPV6 } from "../data/evidence";
 import {
   MAX_METRICS_WINDOW_SECONDS,
   MAX_PROFILES,
@@ -17,7 +17,7 @@ import {
 } from "./shared/contract";
 
 const SELECTOR = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
-const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,191}$/;
+const ITEM_ID = /^[A-Za-z0-9:][A-Za-z0-9._:/@[\]-]{0,191}$/;
 /** Must stay within the `literal()` SPL quoting charset used by filterSpl. */
 const FILTER_VALUE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
 const IFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/;
@@ -146,7 +146,13 @@ export function validateProtocolFilter(
     if (raw === undefined || raw === "") continue;
     const trimmed = typeof raw === "string" ? raw.trim() : raw;
     if (trimmed === "") continue;
-    if (typeof trimmed !== "string" || !FILTER_VALUE.test(trimmed))
+    if (
+      typeof trimmed !== "string" ||
+      !(
+        FILTER_VALUE.test(trimmed) ||
+        (trimmed.length <= 128 && LEADING_COLON_IPV6.test(trimmed))
+      )
+    )
       throw new Error(`Invalid protocol ${key} filter.`);
     filter[key] = trimmed;
   }
@@ -362,6 +368,17 @@ export function parseProtocolProfile(
     throw new Error("Invalid protocol source selectors or validity interval.");
   if (extra !== undefined && !isObject(extra))
     throw new Error("Protocol profile extra configuration must be an object.");
+  const { dmeLookbackDays } = value;
+  if (
+    dmeLookbackDays !== undefined &&
+    (typeof dmeLookbackDays !== "number" ||
+      !Number.isInteger(dmeLookbackDays) ||
+      dmeLookbackDays < 1 ||
+      dmeLookbackDays > 365)
+  )
+    throw new Error(
+      `Protocol profile "${id}" dmeLookbackDays must be an integer from 1 to 365.`,
+    );
   const base: Omit<BaseProtocolProfile, "extra"> = {
     id,
     source: expectedSource,
@@ -371,6 +388,7 @@ export function parseProtocolProfile(
     observer,
     validFrom,
     validUntil,
+    ...(dmeLookbackDays !== undefined ? { dmeLookbackDays } : {}),
   };
   const validator = validators[lens];
   let validatedExtra: Record<string, unknown> | undefined;
@@ -427,6 +445,35 @@ function validityOverlaps(
   return left.validFrom < right.validUntil && right.validFrom < left.validUntil;
 }
 
+function explicitSourcetypes(profile: BaseProtocolProfile): Set<string> {
+  const { sourcetype, sourcetypes } = profile.extra ?? {};
+  const values = [
+    ...(typeof sourcetype === "string" ? [sourcetype] : []),
+    ...(Array.isArray(sourcetypes) ? sourcetypes : []),
+  ];
+  return new Set(
+    values.filter((v) => typeof v === "string").map((v) => v.toLowerCase()),
+  );
+}
+
+/** Selections that can return at least one common event on a shared index. */
+function selectorsOverlap(
+  left: BaseProtocolProfile,
+  right: BaseProtocolProfile,
+): boolean {
+  if (profileSourceSelector(left) === profileSourceSelector(right)) return true;
+  if (selectsEverything(left) || selectsEverything(right)) return true;
+  const l = left.extra ?? {};
+  const r = right.extra ?? {};
+  if (
+    JSON.stringify([l.sourceKind ?? null, l.sources ?? null]) !==
+    JSON.stringify([r.sourceKind ?? null, r.sources ?? null])
+  )
+    return false;
+  const rightTypes = explicitSourcetypes(right);
+  return [...explicitSourcetypes(left)].some((st) => rightTypes.has(st));
+}
+
 /** Same index and overlapping event selection: searches return the same events. */
 function profilesReadSameEvents(
   left: BaseProtocolProfile,
@@ -436,9 +483,26 @@ function profilesReadSameEvents(
     left.lens === right.lens &&
     left.index === right.index &&
     validityOverlaps(left, right) &&
-    (profileSourceSelector(left) === profileSourceSelector(right) ||
-      selectsEverything(left) ||
-      selectsEverything(right))
+    selectorsOverlap(left, right)
+  );
+}
+
+/**
+ * Overlapping successor (starts and ends later) with the identical index and
+ * source selector, so either profile returns exactly the same events.
+ */
+export function isRotationPair(
+  left: BaseProtocolProfile,
+  right: BaseProtocolProfile,
+): boolean {
+  return (
+    left.lens === right.lens &&
+    left.scope === right.scope &&
+    left.index === right.index &&
+    profileSourceSelector(left) === profileSourceSelector(right) &&
+    left.validFrom !== right.validFrom &&
+    left.validUntil !== right.validUntil &&
+    left.validFrom < right.validFrom === left.validUntil < right.validUntil
   );
 }
 
@@ -453,6 +517,8 @@ function profileConflicts(
   )
     return true;
   if (!validityOverlaps(left, right)) return false;
+  // The runner keeps only the newest of a rotation pair, so it never searches twice.
+  if (isRotationPair(left, right)) return false;
   if (
     left.lens === right.lens &&
     left.scope === right.scope &&
@@ -460,14 +526,9 @@ function profileConflicts(
     left.index === right.index
   )
     return true;
-  // Observer is not a search predicate, so two observers with an identical
-  // selector on one index in one scope would run the same search twice.
-  return (
-    left.lens === right.lens &&
-    left.scope === right.scope &&
-    left.index === right.index &&
-    profileSourceSelector(left) === profileSourceSelector(right)
-  );
+  // Observer is not a search predicate, so two profiles whose selections
+  // overlap on one index in one scope would count the shared events twice.
+  return left.scope === right.scope && profilesReadSameEvents(left, right);
 }
 
 function annotateSharedIndexScopes(

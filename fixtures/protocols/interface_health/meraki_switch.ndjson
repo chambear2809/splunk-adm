@@ -1,0 +1,4 @@
+{"_time":1800000060,"sourcetype":"meraki:switchportsbyswitch","host":"ms390-branch-01","deviceSerial":"Q2HP-0001-0001","switchSerial":"Q2HP-0001-0001","portId":"1","enabled":true,"oper_state":"up","speedMbps":1000,"usage":18.4}
+{"_time":1800000090,"sourcetype":"meraki:switchportsbyswitch","host":"ms390-branch-01","deviceSerial":"Q2HP-0001-0001","switchSerial":"Q2HP-0001-0001","portId":"2","enabled":true,"oper_state":"down","speedMbps":1000}
+{"_time":1800000120,"sourcetype":"meraki:wirelessdevicesethernetstatuses","host":"mr46-floor2-01","serial":"Q2MD-0002-0002","ports":[{"name":"LAN1","linkNegotiation":{"speed":2500,"duplex":"full"},"poe":{"standard":"802.3at"}}]}
+{"_time":1800000150,"sourcetype":"meraki:switchportsoverview","organizationId":"org-12345","counts":{"total":48,"byStatus":{"active":{"total":46},"inactive":{"total":2}}}}

@@ -247,6 +247,15 @@ does not substitute for indexed receipt. Neither proves collector/API permission
 checkpoint progress or uninterrupted collection. Those checks remain unknown
 unless independently verified. Health is not production qualification.
 
+**Clock-sync hygiene (PTP/NTP/chrony)** is separate from event-timestamp skew.
+Admin → Data health shows a static callout that links to the `mgmt_plane` lens
+(`sourceKind: "clock_sync"`). Offset, grandmaster unlock, and unreachable NTP
+peers are timing hygiene against Atlas's 1s `adm_handoff_window`, never a host
+outage. Experimental PTP and OTel `cisco_os` / `gnmi` / OBI / `k8s_events`
+receivers stay **UNQUALIFIED** until live readback; protocol lenses fail closed
+as **Not covered** rather than inventing searches. Alpha receiver health is not
+a Data Health outage row.
+
 **Admin → Data health** accepts `earliest`/`latest` (epoch or relative) in the
 URL and from its time picker. A `latest` before now evaluates the page **as of
 that instant**: every probe is dispatched with the search `now` set to it, so

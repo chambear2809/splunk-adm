@@ -1,0 +1,3 @@
+{"host":"leaf-101.dc1","interface":"Ethernet1/1","queue_name":"EF-queue","qos_queue":"q6","oc_qos_queue_drops":18}
+{"host":"leaf-101.dc1","interface":"Ethernet1/2","queue_name":"BE-queue","qos_queue":"q0","oc_qos_queue_drops":0}
+{"host":"leaf-102.dc1","interface":"Ethernet1/1","queue_name":"AF31-queue","qos_queue":"q3","oc_qos_queue_drops":0}

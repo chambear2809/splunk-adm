@@ -1,5 +1,16 @@
+export const ENDPOINT_MOBILITY_SOURCE_KINDS = [
+  "stream_arp",
+  "nd_endpoints",
+  "aci_fvcep",
+  "dme",
+  "syslog",
+  "auto",
+  "ipv6_ndp",
+  "sc4snmp_ndp",
+] as const;
+
 export type EndpointMobilitySourceKind =
-  "stream_arp" | "nd_endpoints" | "aci_fvcep" | "dme" | "syslog" | "auto";
+  (typeof ENDPOINT_MOBILITY_SOURCE_KINDS)[number];
 
 export interface EndpointMobilityExtraConfig {
   sourceKind?: EndpointMobilitySourceKind;
@@ -26,14 +37,7 @@ export const DEFAULT_ENDPOINT_MOBILITY_THRESHOLDS: ResolvedEndpointMobilityThres
     anomalyScoreWarn: 50,
   };
 
-const ALLOWED_SOURCE_KINDS = new Set<string>([
-  "stream_arp",
-  "nd_endpoints",
-  "aci_fvcep",
-  "dme",
-  "syslog",
-  "auto",
-]);
+const ALLOWED_SOURCE_KINDS = new Set<string>(ENDPOINT_MOBILITY_SOURCE_KINDS);
 
 const ALLOWED_EXTRA_KEYS = new Set<string>([
   "sourceKind",
@@ -85,7 +89,7 @@ export function validateEndpointMobilityExtra(
       !ALLOWED_SOURCE_KINDS.has(extra.sourceKind)
     ) {
       throw new Error(
-        'endpoint_mobility extra.sourceKind must be "stream_arp", "nd_endpoints", "aci_fvcep", "dme", "syslog", or "auto".',
+        'endpoint_mobility extra.sourceKind must be "stream_arp", "nd_endpoints", "aci_fvcep", "dme", "syslog", "auto", "ipv6_ndp", or "sc4snmp_ndp".',
       );
     }
     out.sourceKind = extra.sourceKind;

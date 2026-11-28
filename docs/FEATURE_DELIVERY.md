@@ -1967,3 +1967,21 @@ and `native_custody_retirement_20261119` in `FEATURE_QUALIFICATION.json`.
 Application runtime bytes and disabled defaults are unchanged. Source
 completeness, operational restore and production readiness remain unqualified;
 Cloud/SHC persistence remains unsupported.
+
+## Network ecosystem expansion (Waves 0–4) — 2026-11-28
+
+Software in this checkout expands Protocols from 13 to **20** independent
+optional IIFE lenses (`<= 64 KiB` gzip), adds dual-shape `| mstats` via
+`metricsRunner.ts`, fail-closed multi-vendor TA `sourceKind`s, and opt-in OTel
+`cisco_os` / `gnmi` / `k8s_events` / Prometheus FRR/CoreDNS / `clock_sync`
+paths that report **Not covered** until live readback. OBI eBPF stays disabled
+(`evaluateObiClusterOptIn` default false) and is not imported into `atlas.js`.
+Admin → Data health clock-sync hygiene is a static callout so `admin.js` stays
+under 48 KiB gzip.
+
+This is local software + synthetic fixture + Playwright hub evidence. It is
+**not** live PseudoCo qualification, production OTel collector qualification,
+or a change to FEATURE_QUALIFICATION installed-host status. See
+[protocol workbenches](operators/README.md#protocol-analysis-workbenches),
+[SUPPORT_MATRIX](operators/SUPPORT_MATRIX.md), and
+[otel-network-collectors](operators/otel-network-collectors.md).

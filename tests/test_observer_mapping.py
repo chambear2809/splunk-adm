@@ -320,6 +320,30 @@ class ObserverMappingTests(unittest.TestCase):
             # Duplicate check must use single-key point get, never a full scan.
             self.assertEqual(calls, [("insert", doc["_key"]), ("get", doc["_key"])])
 
+    def test_transit_resource_id_accepts_azure_resource_paths(self):
+        azure_id = (
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/"
+            "rg-atlas/providers/Microsoft.Network/expressRouteCircuits/atlas-er"
+        )
+        document = validate_mapping(
+            {
+                "observer_kind": "cloud_transit",
+                "observer": "azure-er-eastus2",
+                "scope": "dc1",
+                "transit_resource_id": azure_id,
+            }
+        )
+        self.assertEqual(document["transit_resource_id"], azure_id)
+        with self.assertRaises(Invalid):
+            validate_mapping(
+                {
+                    "observer_kind": "cloud_transit",
+                    "observer": "azure-er-eastus2",
+                    "scope": "dc1",
+                    "transit_resource_id": "//evil.example/id",
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

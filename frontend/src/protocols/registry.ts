@@ -21,6 +21,13 @@ import { validateAppTransactionsExtra } from "./lenses/app_transactions/validate
 import { validateStateEventsExtra } from "./lenses/state_events/validate";
 import { validateMgmtPlaneExtra } from "./lenses/mgmt_plane/validate";
 import { validateLbHealthExtra } from "./lenses/lb_health/validate";
+import { validateWanTunnelsExtra } from "./lenses/wan_tunnels/validate";
+import { validateFabricCongestionExtra } from "./lenses/fabric_congestion/validate";
+import { validateOpticsHardwareExtra } from "./lenses/optics_hardware/validate";
+import { validateNetworkAccessExtra } from "./lenses/network_access/validate";
+import { validateRemoteSaseExtra } from "./lenses/remote_sase/validate";
+import { validateWirelessRfExtra } from "./lenses/wireless_rf/validate";
+import { validateEvpnOverlayExtra } from "./lenses/evpn_overlay/validate";
 
 /**
  * Builds Splunk-aware lazy loaders for a lens.
@@ -66,7 +73,7 @@ function makeDevLensLoaders(
 }
 
 /**
- * Central registry of all 13 protocol workbenches.
+ * Central registry of all 20 protocol workbenches.
  * Wave 0 populates metadata and validators; Waves 1–4 add lens implementations
  * and per-lens optional bundles (`pages/protocol-<lens>.js`).
  */
@@ -484,6 +491,225 @@ export const PROTOCOL_LENSES: readonly ProtocolLensRegistration[] = [
               await import("./lenses/lb_health/adapter");
             return (client, request, configuration, signal) =>
               summarizeLbHealth(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "wan_tunnels",
+    source: sourceForLens("wan_tunnels"),
+    title: "WAN Tunnels & SD-WAN SLA",
+    shortTitle: "WAN Tunnels",
+    category: "transport",
+    summary:
+      "Tunnel loss, latency, jitter, and flaps across Catalyst SD-WAN, Meraki, PAN VPN, and FortiGate SD-WAN.",
+    sources: [
+      "cisco:sdwan:tunnelhealth",
+      "meraki:devicesuplinkslossandlatency",
+      "pan:system",
+    ],
+    streamIds: [],
+    operatorDoc: "protocol-wan-tunnels.md",
+    validateExtra: validateWanTunnelsExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("wan_tunnels")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/wan_tunnels/WanTunnelsLensPage"))
+              .WanTunnelsLensPage,
+          async () => {
+            const { summarizeWanTunnels } =
+              await import("./lenses/wan_tunnels/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeWanTunnels(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "fabric_congestion",
+    source: sourceForLens("fabric_congestion"),
+    title: "Fabric Congestion & PFC/ECN",
+    shortTitle: "Fabric Congestion",
+    category: "fabric_qos",
+    summary:
+      "PFC, ECN, and buffer-to-buffer pressure across Nexus Dashboard, MSO, Hyperfabric, and MDS.",
+    sources: [
+      "cisco:dc:nd:congestion",
+      "cisco:dc:nd:anomalies",
+      "cisco:dc:nd:mso",
+    ],
+    streamIds: [],
+    operatorDoc: "protocol-fabric-congestion.md",
+    validateExtra: validateFabricCongestionExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("fabric_congestion")
+      : makeDevLensLoaders(
+          async () =>
+            (
+              await import("./lenses/fabric_congestion/FabricCongestionLensPage")
+            ).FabricCongestionLensPage,
+          async () => {
+            const { summarizeFabricCongestion } =
+              await import("./lenses/fabric_congestion/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeFabricCongestion(
+                client,
+                request,
+                configuration,
+                signal,
+                {
+                  profileValidators: registeredProfileValidators(),
+                },
+              );
+          },
+        )),
+  },
+  {
+    id: "optics_hardware",
+    source: sourceForLens("optics_hardware"),
+    title: "Optics & Chassis Hardware",
+    shortTitle: "Optics Hardware",
+    category: "fabric_qos",
+    summary:
+      "Optical DOM, PSU, and chassis sensors from SC4SNMP, Meraki transceivers, and Catalyst health.",
+    sources: [
+      "sc4snmp:metric",
+      "meraki:portstransceiversreadingshistorybyswitch",
+      "cisco:dnac:devicehealth",
+    ],
+    streamIds: [],
+    operatorDoc: "protocol-optics-hardware.md",
+    validateExtra: validateOpticsHardwareExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("optics_hardware")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/optics_hardware/OpticsHardwareLensPage"))
+              .OpticsHardwareLensPage,
+          async () => {
+            const { summarizeOpticsHardware } =
+              await import("./lenses/optics_hardware/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeOpticsHardware(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "network_access",
+    source: sourceForLens("network_access"),
+    title: "802.1X / NAC Access",
+    shortTitle: "Network Access",
+    category: "control_plane",
+    summary:
+      "802.1X, MAB, and RADIUS failures by NAS and reason. Identity stays in single-row expansion.",
+    sources: ["cisco:ise:syslog", "cisco:ise:monitoring"],
+    streamIds: [],
+    operatorDoc: "protocol-network-access.md",
+    validateExtra: validateNetworkAccessExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("network_access")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/network_access/NetworkAccessLensPage"))
+              .NetworkAccessLensPage,
+          async () => {
+            const { summarizeNetworkAccess } =
+              await import("./lenses/network_access/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeNetworkAccess(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "remote_sase",
+    source: sourceForLens("remote_sase"),
+    title: "Remote Access & SASE",
+    shortTitle: "Remote / SASE",
+    category: "transport",
+    summary:
+      "SASE policy blocks, VPN gateway flaps, and NVM process-to-flow context. User identity stays in expansion.",
+    sources: ["cisco:nvm:flowdata:v2", "cisco:asa", "pan:globalprotect"],
+    streamIds: [],
+    operatorDoc: "protocol-remote-sase.md",
+    validateExtra: validateRemoteSaseExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("remote_sase")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/remote_sase/RemoteSaseLensPage"))
+              .RemoteSaseLensPage,
+          async () => {
+            const { summarizeRemoteSase } =
+              await import("./lenses/remote_sase/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeRemoteSase(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "wireless_rf",
+    source: sourceForLens("wireless_rf"),
+    title: "Wireless RF Health",
+    shortTitle: "Wireless RF",
+    category: "fabric_qos",
+    summary:
+      "AP packet loss, SNR, rogues, and client health from Meraki, Catalyst Center, and 9800 WLC syslog.",
+    sources: [
+      "meraki:wirelessdevicespacketlossbydevice",
+      "cisco:dnac:clienthealth",
+      "cisco:ios",
+    ],
+    streamIds: [],
+    operatorDoc: "protocol-wireless-rf.md",
+    validateExtra: validateWirelessRfExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("wireless_rf")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/wireless_rf/WirelessRfLensPage"))
+              .WirelessRfLensPage,
+          async () => {
+            const { summarizeWirelessRf } =
+              await import("./lenses/wireless_rf/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeWirelessRf(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "evpn_overlay",
+    source: sourceForLens("evpn_overlay"),
+    title: "EVPN Overlay",
+    shortTitle: "EVPN",
+    category: "control_plane",
+    summary:
+      "VXLAN NVE peers, VNI bindings, and BGP EVPN route scale from streaming MDT.",
+    sources: ["otel:yang_grpc", "otel:gnmi"],
+    streamIds: [],
+    operatorDoc: "protocol-evpn-overlay.md",
+    validateExtra: validateEvpnOverlayExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("evpn_overlay")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/evpn_overlay/EvpnOverlayLensPage"))
+              .EvpnOverlayLensPage,
+          async () => {
+            const { summarizeEvpnOverlay } =
+              await import("./lenses/evpn_overlay/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeEvpnOverlay(client, request, configuration, signal, {
                 profileValidators: registeredProfileValidators(),
               });
           },

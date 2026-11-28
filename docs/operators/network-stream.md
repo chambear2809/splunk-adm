@@ -17,6 +17,8 @@ Receives NetFlow v9 / IPFIX on the **heavy forwarder** and indexes it as `stream
 | ESXi host via VDS IPFIX | `vmware_vds_ipfix` | Required |
 | Generic NetFlow without domain | `standard_netflow` | Must be absent |
 | Catalyst / SD-WAN / Meraki MS390 | see [cisco-enterprise-networking](cisco-enterprise-networking.md) | Required |
+| VMware NSX DFW IPFIX (`stream:netflow`) | `vmware_nsx_ipfix` | Required when used; NSX TA 6805 proprietary fields stay unqualified |
+| Splunk Stream sFlow (`stream:sflow`) | `sflow_switch` | Sampled; never summed with NetFlow or Hubble. See [sflow-evidence](sflow-evidence.md) |
 
 ## Native NX-OS observations in Live Trace
 

@@ -17,6 +17,8 @@ Every result starts **pending** or **blocked**. Execution outcomes distinguish `
 | scenario | 13 |
 | environment | 2 |
 
+Protocol workbenches (20 independent optional IIFE lenses, including `evpn_overlay`) are software-implemented in this checkout. Synthetic fixture and Playwright hub evidence is recorded under `network_ecosystem_expansion_20261128` in [FEATURE_QUALIFICATION.json](../FEATURE_QUALIFICATION.json). Splunk lab and PseudoCo live readback remain unverified; opt-in OTel `sourceKind`s fail closed as **Not covered**. That ledger is not a row in this historical matrix.
+
 The eight actual routes include Applications, Map, Endpoints, Data Health, Setup, Help, Device and Impact. `explore` and `admin` are aliases; `dependency_map` is a legacy path. The six newer feature families are incident comparisons, maintenance, dependency drift, cases, business ownership and connected journeys. Their live-source and deployment limits are explicitly retained in the matrix. Every saved-search stanza and KV collection found in the app defaults has its own row; each scheduled search ships disabled. Optional processors and source integrations need their own real-runtime qualification.
 
 The matrix does not replace the detailed contracts in [feature delivery](../FEATURE_DELIVERY.md), [data layer](../DATA_LAYER.md), [deployment health](../DEPLOYMENT_HEALTH.md), [security](../SECURITY.md), [upgrades](../UPGRADES.md), [recovery](../RECOVERY.md), [optional integrations](../OPTIONAL_INTEGRATIONS_QUALIFICATION.md), or the standalone, V2 and distributed final qualification records. A source receipt, synthetic test, historical pass or successful package inspection is not proof of complete source coverage, current authorization, safe failover, or deployment readiness.

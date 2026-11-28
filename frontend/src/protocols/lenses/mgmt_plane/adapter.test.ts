@@ -14,8 +14,21 @@ import type {
 import {
   FORBIDDEN_SENSITIVE_FIELDS,
   assertNoForbiddenFieldsInSpl,
+  isFieldAllowedForLens,
 } from "../../shared/fields";
+import { METRIC_NAME_RE } from "../../shared/metricsRunner";
 import {
+  ATLAS_HANDOFF_WINDOW_MS,
+  OTEL_CHRONY_DIMENSIONS,
+  OTEL_CHRONY_METRICS,
+  OTEL_NTP_DIMENSIONS,
+  OTEL_NTP_METRICS,
+  OTEL_PTP_DIMENSIONS,
+  OTEL_PTP_METRICS,
+  assertClockSyncMetricsAllowlisted,
+  buildClockSkewSummary,
+  buildClockSyncSummaryOptions,
+  buildClockSyncSummarySpl,
   buildMgmtFtpSearch,
   buildMgmtNetflowSearch,
   buildMgmtPlaneAnalysis,
@@ -23,9 +36,11 @@ import {
   buildMgmtSnmpSearch,
   buildMgmtSyslogSearch,
   classifySnmpVersion,
+  extractClockSkewSummary,
   investigateMgmtPlane,
   isSnmpSetOperation,
   makeMgmtPlaneRowId,
+  normalizeClockSyncRow,
   normalizeMgmtPlaneRow,
   resolveMgmtPlaneThresholds,
   shortenDeviceLabel,
@@ -114,9 +129,20 @@ describe("validateMgmtPlaneExtra (fail-closed profile validation)", () => {
     expect(resolveMgmtPlaneThresholds(profiles[0])).toEqual({
       sourceKind: "auto",
       receiptGapMinutes: 20,
+      clockSkewWarnMs: 500,
       flagSnmpV2c: true,
       flagHttpPort80: false,
       mgmtIps: [],
+    });
+
+    expect(
+      validateMgmtPlaneExtra({
+        sourceKind: "clock_sync",
+        clockSkewWarnMs: 250,
+      }),
+    ).toEqual({
+      sourceKind: "clock_sync",
+      clockSkewWarnMs: 250,
     });
   });
 
@@ -136,6 +162,18 @@ describe("validateMgmtPlaneExtra (fail-closed profile validation)", () => {
     expect(() => validateMgmtPlaneExtra({ receiptGapMinutes: 15.5 })).toThrow(
       /5 and 1440/,
     );
+    expect(() => validateMgmtPlaneExtra({ clockSkewWarnMs: 0 })).toThrow(
+      /1 and 60000/,
+    );
+    expect(() => validateMgmtPlaneExtra({ clockSkewWarnMs: 60001 })).toThrow(
+      /1 and 60000/,
+    );
+    expect(() => validateMgmtPlaneExtra({ clockSkewWarnMs: 12.5 })).toThrow(
+      /1 and 60000/,
+    );
+    expect(() =>
+      validateMgmtPlaneExtra({ clockSkewWarnMs: "500" as never }),
+    ).toThrow(/1 and 60000/);
     expect(() =>
       validateMgmtPlaneExtra({ flagSnmpV2c: "true" as never }),
     ).toThrow(/flagSnmpV2c/);
@@ -977,5 +1015,351 @@ describe("investigateMgmtPlane & summarizeMgmtPlane", () => {
       "AUTHPRIV",
     );
     expect("%SSH-5-SSH2_USERAUTH: user".match(sc4sRex)?.[1]).toBe("SSH");
+  });
+});
+
+describe("OTel PTP/NTP/chrony clock-sync hygiene", () => {
+  it("builds allowlisted, wildcard-free | mstats queries for PTP, NTP, and chrony", () => {
+    expect(() =>
+      assertClockSyncMetricsAllowlisted({
+        metrics: OTEL_PTP_METRICS,
+        dimensions: OTEL_PTP_DIMENSIONS,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertClockSyncMetricsAllowlisted({
+        metrics: OTEL_NTP_METRICS,
+        dimensions: OTEL_NTP_DIMENSIONS,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertClockSyncMetricsAllowlisted({
+        metrics: OTEL_CHRONY_METRICS,
+        dimensions: OTEL_CHRONY_DIMENSIONS,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertClockSyncMetricsAllowlisted({
+        metrics: [{ agg: "latest", metric: "ptp.*", alias: "offset_ns" }],
+        dimensions: OTEL_PTP_DIMENSIONS,
+      }),
+    ).toThrow(/wildcard/i);
+
+    expect(() =>
+      assertClockSyncMetricsAllowlisted({
+        metrics: OTEL_PTP_METRICS,
+        dimensions: ["host", "community"],
+      }),
+    ).toThrow(/not allowlisted/);
+
+    for (const m of [
+      ...OTEL_PTP_METRICS,
+      ...OTEL_NTP_METRICS,
+      ...OTEL_CHRONY_METRICS,
+    ]) {
+      expect(METRIC_NAME_RE.test(m.metric)).toBe(true);
+      expect(m.metric).not.toContain("*");
+      expect(isFieldAllowedForLens("mgmt_plane", m.alias)).toBe(true);
+    }
+    for (const d of [
+      ...OTEL_PTP_DIMENSIONS,
+      ...OTEL_NTP_DIMENSIONS,
+      ...OTEL_CHRONY_DIMENSIONS,
+    ]) {
+      expect(isFieldAllowedForLens("mgmt_plane", d)).toBe(true);
+    }
+
+    const clockProfile = makeProfile({
+      id: "mgmt-clock",
+      index: "otel_metrics",
+      extra: { sourceKind: "clock_sync" },
+    });
+
+    for (const protocol of ["ptp", "ntp", "chrony"] as const) {
+      const opts = buildClockSyncSummaryOptions(protocol, {
+        profile: clockProfile,
+        earliest: EARLIEST,
+        latest: NOW,
+        filter: { device: "leaf-sw-01" },
+        maxRows: 256,
+      });
+      expect(opts.profile.index).toBe("otel_metrics");
+      expect(opts.maxRows).toBe(256);
+
+      const spl = buildClockSyncSummarySpl(protocol, {
+        index: "otel_metrics",
+        earliest: EARLIEST,
+        latest: NOW,
+        filter: { device: "leaf-sw-01" },
+        maxRows: 256,
+      });
+      expect(spl.startsWith("| mstats ")).toBe(true);
+      expect(spl).not.toContain("*");
+      expect(spl).toContain('host="leaf-sw-01"');
+      expect(() =>
+        assertNoForbiddenFieldsInSpl("mgmt_plane", spl),
+      ).not.toThrow();
+      for (const bad of FORBIDDEN_SENSITIVE_FIELDS) {
+        expect(spl.toLowerCase()).not.toMatch(new RegExp(`\\b${bad}\\b`));
+      }
+    }
+
+    const ptpRawUrl = decodeURIComponent(
+      buildMgmtPlaneRawEventsUrl({
+        index: "otel_metrics",
+        sourcetypes: ["otel:ptp"],
+        sourceManager: "00:1b:21:ff:fe:12:34:56",
+        targetDevice: "spine-sw-01",
+        earliest: EARLIEST,
+        latest: NOW,
+      }),
+    ).replace(/\+/g, " ");
+    expect(ptpRawUrl).toContain("| mstats ");
+    expect(ptpRawUrl).toContain('host="spine-sw-01"');
+    expect(ptpRawUrl).not.toContain("_raw");
+  });
+
+  it("keeps auto isolated from clock_sync and skips | mstats until clock-sync schema is qualified", async () => {
+    const autoSearch = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    await investigateMgmtPlane(
+      { search: autoSearch },
+      makeRequest(),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    for (const call of autoSearch.mock.calls) {
+      expect(String(call[0].search)).not.toContain("| mstats");
+      expect(String(call[0].search)).not.toContain("ptp.");
+      expect(String(call[0].search)).not.toContain("chrony.");
+    }
+
+    const clockSearch = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+    const clockRes = await investigateMgmtPlane(
+      { search: clockSearch },
+      makeRequest({ windowMode: "metrics" }),
+      makeConfig([
+        makeProfile({
+          id: "mgmt-clock",
+          index: "otel_metrics",
+          extra: { sourceKind: "clock_sync", clockSkewWarnMs: 500 },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(clockSearch).not.toHaveBeenCalled();
+    expect(clockRes.clockSyncConfigured).toBe(true);
+    expect(clockRes.clockSkew?.hostCount).toBe(0);
+    expect(clockRes.verdictStatus).toBe("not_covered");
+    expect(clockRes.clockSkew?.status).toBe("not_covered");
+    expect(clockRes.verdict).toMatch(/not covered until its schema/i);
+    expect(clockRes.outcomes[0]?.state).toBe("unavailable");
+    expect(clockRes.outcomes[0]?.detail).toMatch(
+      /not covered until its schema/i,
+    );
+  });
+
+  it("detects PTP grandmaster unlock/failover and chrony drift exceeding clockSkewWarnMs without claiming device down", () => {
+    const fixtureLines = readFileSync(
+      "fixtures/protocols/mgmt_plane/otel_clock_sync_metrics.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    const events = fixtureLines.map((row) => {
+      const st = String(row.sourcetype);
+      const protocol =
+        st === "otel:ntp" ? "ntp" : st === "otel:chrony" ? "chrony" : "ptp";
+      return {
+        event: normalizeClockSyncRow(row, protocol)!,
+        indexName: "otel_metrics",
+      };
+    });
+
+    const result = buildMgmtPlaneAnalysis({
+      events,
+      thresholds: resolveMgmtPlaneThresholds(
+        makeProfile({
+          index: "otel_metrics",
+          extra: { sourceKind: "clock_sync", clockSkewWarnMs: 500 },
+        }),
+      ),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_mgmt_plane",
+          profile: "mgmt-clock",
+          state: "complete",
+        },
+      ],
+      capped: false,
+      clockSyncConfigured: true,
+    });
+
+    expect(result.verdictStatus).toBe("attention");
+    expect(result.kpis.length).toBeLessThanOrEqual(4);
+    expect(result.kpis.map((k) => k.id)).toEqual([
+      "findings",
+      "clock-skew-hosts",
+      "ptp-unlocked",
+      "max-clock-skew",
+    ]);
+
+    // PTP GM unlock on spine-sw-01
+    const unlockedPtp = result.rows.find(
+      (r) => r.targetDevice === "spine-sw-01",
+    )!;
+    expect(unlockedPtp.attention).toBe(true);
+    expect(unlockedPtp.isExperimentalPtp).toBe(true);
+    expect(unlockedPtp.findingLabel).toBe("PTP GM unlock");
+    expect(unlockedPtp.ptpState).toBe("UNLOCKED");
+    expect(unlockedPtp.clockClass).toBe(248);
+    expect(unlockedPtp.pathDelayNs).toBe(42000);
+    expect(
+      unlockedPtp.reasons.some((reason) => reason.includes("UNLOCKED")),
+    ).toBe(true);
+
+    // PTP GM failover on leaf-sw-02 (two distinct grandmasters observed)
+    const failoverPtp = result.rows.find(
+      (r) => r.targetDevice === "leaf-sw-02",
+    )!;
+    expect(failoverPtp.attention).toBe(true);
+    expect(failoverPtp.isExperimentalPtp).toBe(true);
+    expect(failoverPtp.findingLabel).toBe("PTP GM failover");
+    expect(
+      failoverPtp.reasons.some((reason) => reason.includes("failover")),
+    ).toBe(true);
+
+    // Chrony drift exceeding clockSkewWarnMs (680 ms >= 500 ms) on app-node-01
+    const chronyDrift = result.rows.find(
+      (r) => r.targetDevice === "app-node-01",
+    )!;
+    expect(chronyDrift.attention).toBe(true);
+    expect(chronyDrift.isExperimentalPtp).toBe(false);
+    expect(chronyDrift.threatensHandoffWindow).toBe(true);
+    expect(chronyDrift.findingLabel).toBe("Chrony clock skew");
+    expect(
+      chronyDrift.reasons.some((reason) =>
+        reason.includes("adm_handoff_window"),
+      ),
+    ).toBe(true);
+
+    // Chrony unreachable (stratum=16, chrony_reach=0, drift=1450ms >= 1000ms) on app-node-02
+    const chronyUnreach = result.rows.find(
+      (r) => r.targetDevice === "app-node-02",
+    )!;
+    expect(chronyUnreach.attention).toBe(true);
+    expect(chronyUnreach.threatensHandoffWindow).toBe(true);
+    expect(chronyUnreach.chronyReach).toBe(0);
+    expect(chronyUnreach.stratum).toBe(16);
+    expect(
+      chronyUnreach.reasons.some((reason) =>
+        reason.includes(
+          `1s adm_handoff_window (${ATLAS_HANDOFF_WINDOW_MS} ms)`,
+        ),
+      ),
+    ).toBe(true);
+
+    // Healthy PTP (leaf-sw-01) and healthy NTP (mgmt-bastion-01)
+    const healthyPtp = result.rows.find(
+      (r) => r.targetDevice === "leaf-sw-01",
+    )!;
+    expect(healthyPtp.status).toBe("ok");
+    expect(healthyPtp.attention).toBe(false);
+    expect(healthyPtp.isExperimentalPtp).toBe(true);
+
+    const healthyNtp = result.rows.find(
+      (r) => r.targetDevice === "mgmt-bastion-01",
+    )!;
+    expect(healthyNtp.status).toBe("ok");
+    expect(healthyNtp.attention).toBe(false);
+
+    // Clean separation from "device down"
+    expect(result.verdict.toLowerCase()).not.toContain("device down");
+    for (const row of result.rows) {
+      expect(row.findingLabel.toLowerCase()).not.toContain("device down");
+      expect(row.remediationNote.toLowerCase()).not.toContain("device down");
+      for (const reason of row.reasons) {
+        expect(reason.toLowerCase()).not.toContain("device down");
+      }
+    }
+
+    // ClockSkewSummary export shape
+    expect(result.clockSkew).toBeDefined();
+    expect(result.clockSkew?.status).toBe("attention");
+    expect(result.clockSkew?.hostCount).toBe(6);
+    expect(result.clockSkew?.skewedHostCount).toBe(2);
+    expect(result.clockSkew?.ptpUnlockedCount).toBe(2);
+    expect(result.clockSkew?.maxAbsOffsetMs).toBe(1450);
+    expect(result.clockSkew?.hasExperimentalPtp).toBe(true);
+    expect(result.clockSkew?.handoffWindowMs).toBe(ATLAS_HANDOFF_WINDOW_MS);
+    expect(result.clockSkew?.warnThresholdMs).toBe(500);
+    expect(result.clockSkew?.summary.toLowerCase()).not.toContain(
+      "device down",
+    );
+    expect(extractClockSkewSummary(result)).toEqual(result.clockSkew);
+    expect(
+      extractClockSkewSummary({
+        ...result,
+        rows: [],
+        clockSkew: undefined,
+        clockSyncConfigured: false,
+      }).status,
+    ).toBe("not_covered");
+    expect(
+      extractClockSkewSummary({
+        ...result,
+        clockSkew: undefined,
+      }).skewedHostCount,
+    ).toBe(2);
+    expect(
+      buildClockSkewSummary({
+        events: events.map((e) => e.event as never),
+        thresholds: resolveMgmtPlaneThresholds(
+          makeProfile({
+            index: "otel_metrics",
+            extra: { sourceKind: "clock_sync", clockSkewWarnMs: 500 },
+          }),
+        ),
+        checkedAt: NOW,
+      }).hosts[0].host,
+    ).toBe("app-node-02");
+  });
+
+  it("strips forbidden sensitive fields from clock-sync rows", () => {
+    const row = normalizeMgmtPlaneRow(
+      {
+        _time: EARLIEST + 60,
+        host: "leaf-sw-01",
+        sourcetype: "otel:ptp",
+        grandmaster: "00:1b:21:ff:fe:12:34:56",
+        ptp_state: "SLAVE",
+        clock_class: 6,
+        offset_ns: 420,
+        path_delay_ns: 1850,
+        community: "public",
+        login: "admin",
+        password: "secret",
+        _raw: "raw-secret",
+      },
+      "otel:ptp",
+    );
+    expect(row).toBeDefined();
+    expect(JSON.stringify(row)).not.toContain("public");
+    expect(JSON.stringify(row)).not.toContain("secret");
+    expect(JSON.stringify(row)).not.toContain("raw-secret");
   });
 });

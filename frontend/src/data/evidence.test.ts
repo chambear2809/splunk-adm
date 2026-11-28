@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  literal,
   normalizeIp,
   validateSelection,
   validateWindow,
@@ -146,5 +147,24 @@ describe("evidence contracts and completion", () => {
     expect(() => parseDnsEnvelope([meta(0), meta(0)])).toThrow();
     expect(() => parseDnsEnvelope([meta(2)])).toThrow();
     expect(() => parseDnsEnvelope([{ ...meta(0), input_count: "" }])).toThrow();
+  });
+});
+
+describe("literal SPL selector", () => {
+  it("accepts strict leading-:: IPv6 and still rejects injection shapes", () => {
+    for (const ok of ["::1", "::ffff:10.1.2.3", "::a:b:c", "10.0.0.1"]) {
+      expect(literal(ok)).toBe(ok);
+    }
+    for (const bad of [
+      "::",
+      ":::1",
+      "::1 OR index=*",
+      '::1"',
+      "::ffff:10.1.2.3/24|",
+      ":leaf",
+      "-x",
+    ]) {
+      expect(() => literal(bad)).toThrow();
+    }
   });
 });

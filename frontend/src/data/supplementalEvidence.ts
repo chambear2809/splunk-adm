@@ -218,7 +218,9 @@ export async function loadSupplementalEvidence<T>(
     base.sourceScanCapped = envelope.sourceScanCapped;
     base.sourceScanInvalidCount = envelope.sourceScanInvalidCount;
     if (envelope.sourceScanCapped)
-      throw new Error("The source-wide history scan exceeded its row cap.");
+      throw new Error(
+        "The source scan exceeded its row cap, so results are incomplete.",
+      );
     if (envelope.sourceScanInvalidCount)
       throw new Error(
         "The source-wide history scan contained invalid revision identity.",

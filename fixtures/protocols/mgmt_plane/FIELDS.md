@@ -64,3 +64,36 @@ All fields in `fixtures/protocols/mgmt_plane/` are grounded in:
 | `category`, `facility` | Syslog facility/category | Non-auth operational facility (`ETHPORT`, `BGP`, `OSPF`, `ACI`); AAA/auth categories excluded |
 
 **Excluded sensitive fields (never selected or present in fixtures):** `_raw`, `syslog_msg`, AAA/auth categories (`AUTH`, `AUTHPRIV`, `AAA`, `DAEMON`, `VSHD`, `SEC_LOGIN`, `SSH`).
+
+## `otel_clock_sync_metrics.ndjson` (`otel:ptp`, `otel:ntp`, `otel:chrony`) — UNQUALIFIED / Not Live-Verified
+
+Synthetic `| mstats` metric-summary fixtures modeled after `splunk-otel-collector` `v0.163.1+` clock-sync receivers. **Status: UNQUALIFIED / not live-verified** — exact metric and dimension names below are staged assumptions and have not yet been verified against a live `splunk-otel-collector` v0.163.1+ metrics index.
+
+### `otel:ptp` (Experimental PTP)
+
+| Metric / Dimension | `| mstats` Alias / BY Field | Meaning in `mgmt_plane` | Live Verification |
+| --- | --- | --- | --- |
+| `ptp.offset` | `latest(ptp.offset) AS offset_ns` | Signed clock offset from grandmaster in nanoseconds | **UNQUALIFIED** (not live-verified) |
+| `ptp.path_delay` | `latest(ptp.path_delay) AS path_delay_ns` | Mean path delay in nanoseconds | **UNQUALIFIED** (not live-verified) |
+| `ptp.clock_class` | `latest(ptp.clock_class) AS clock_class` | IEEE 1588 clockClass (<= 135 locked; 248/255 degraded) | **UNQUALIFIED** (not live-verified) |
+| `host`, `grandmaster`, `ptp_state` | `BY host grandmaster ptp_state span=60s` | Host, active grandmaster ID, and port/servo lock state (`SLAVE`/`LOCKED` vs `UNLOCKED`/`HOLDOVER`/`FAULTY`) | **UNQUALIFIED** (not live-verified) |
+
+### `otel:ntp`
+
+| Metric / Dimension | `| mstats` Alias / BY Field | Meaning in `mgmt_plane` | Live Verification |
+| --- | --- | --- | --- |
+| `ntp.offset` | `latest(ntp.offset) AS drift_ms` | Clock offset/drift in milliseconds | **UNQUALIFIED** (not live-verified) |
+| `ntp.stratum` | `latest(ntp.stratum) AS stratum` | NTP stratum (`1–15` synchronized; `16` unsynchronized) | **UNQUALIFIED** (not live-verified) |
+| `host`, `ntp_source` | `BY host ntp_source span=60s` | Host and selected NTP peer/server | **UNQUALIFIED** (not live-verified) |
+
+### `otel:chrony`
+
+| Metric / Dimension | `| mstats` Alias / BY Field | Meaning in `mgmt_plane` | Live Verification |
+| --- | --- | --- | --- |
+| `chrony.offset` | `latest(chrony.offset) AS drift_ms` | Clock offset/drift in milliseconds | **UNQUALIFIED** (not live-verified) |
+| `chrony.stratum` | `latest(chrony.stratum) AS stratum` | Chrony stratum (`1–15` synchronized; `16` unsynchronized) | **UNQUALIFIED** (not live-verified) |
+| `chrony.reach` | `latest(chrony.reach) AS chrony_reach` | Chrony octal/bitmask reachability (`0` = peer unreachable) | **UNQUALIFIED** (not live-verified) |
+| `host`, `ntp_source` | `BY host ntp_source span=60s` | Host and selected chrony source | **UNQUALIFIED** (not live-verified) |
+
+**Excluded sensitive fields (never selected or present in fixtures):** `_raw`, `community`, `login`, `password`, `passwd`, `authorization`, `value_raw`, `varbind_list`, `payload`.
+

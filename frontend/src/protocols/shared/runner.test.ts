@@ -8,9 +8,31 @@ import {
   buildDmeDispatchBounds,
   buildDmeWindowPredicate,
   qualifyVerdictForDegradedSources,
+  resetIndexVisibilityCache,
   runBoundedProtocolSearch,
   selectActiveProfiles,
 } from "./runner";
+import { queuedSearchSignal } from "./searchDeadline";
+
+describe("queuedSearchSignal", () => {
+  it("aborts only while the job is still queued", () => {
+    vi.useFakeTimers();
+    try {
+      const queued = queuedSearchSignal(new AbortController().signal, 1000);
+      vi.advanceTimersByTime(1001);
+      expect(queued.signal.aborted).toBe(true);
+      expect(queued.queueTimedOut()).toBe(true);
+
+      const started = queuedSearchSignal(new AbortController().signal, 1000);
+      started.onLifecycle({ state: "creating" });
+      vi.advanceTimersByTime(60000);
+      expect(started.signal.aborted).toBe(false);
+      expect(started.queueTimedOut()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("qualifyVerdictForDegradedSources", () => {
   it("downgrades only healthy verdicts when a source is degraded", () => {
@@ -40,6 +62,28 @@ describe("qualifyVerdictForDegradedSources", () => {
       qualifyVerdictForDegradedSources("Not covered.", "not_covered", true)
         .verdictStatus,
     ).toBe("not_covered");
+  });
+
+  it("flags healthy verdicts drawn from an index shared with another scope", () => {
+    expect(
+      qualifyVerdictForDegradedSources(
+        "4 of 4 sessions healthy.",
+        "ok",
+        false,
+        [
+          {
+            source: "protocol_routing",
+            profile: "rt-dc1",
+            state: "complete",
+            sharedIndexScopes: ["dc2"],
+          },
+        ],
+      ),
+    ).toEqual({
+      verdict:
+        "4 of 4 sessions healthy, but the index is shared with scope dc2, so results can include its events.",
+      verdictStatus: "attention",
+    });
   });
 });
 
@@ -83,6 +127,55 @@ describe("runBoundedProtocolSearch", () => {
         maxRows: 256,
       }),
     );
+  });
+
+  it("reports zero rows from an index the role cannot search as blocked, not complete", async () => {
+    resetIndexVisibilityCache();
+    const search = vi.fn(async (request: { search: string }) => ({
+      rows: request.search.startsWith("| eventcount") ? [] : [],
+      warnings: [],
+      errors: [],
+    }));
+    const client: SearchClient = { search, verifiesIndexVisibility: true };
+    const result = await runBoundedProtocolSearch(client, {
+      lens: "tcp_tls",
+      profile: { ...PROFILE, index: "hidden_idx" },
+      spl: "search index=hidden_idx sourcetype=stream:tcp | fields _time src_ip dest_ip",
+      earliest: NOW - 900,
+      latest: NOW - 60,
+      signal: new AbortController().signal,
+    });
+    expect(search.mock.calls[1][0].search).toBe(
+      "| eventcount summarize=false index=hidden_idx | head 1",
+    );
+    expect(result.outcome.state).toBe("blocked");
+    expect(result.outcome.detail).toMatch(/not visible to your role/);
+  });
+
+  it("keeps zero rows complete for a visible empty index and probes it once", async () => {
+    resetIndexVisibilityCache();
+    const search = vi.fn(async (request: { search: string }) => ({
+      rows: request.search.startsWith("| eventcount")
+        ? [{ index: "empty_idx", count: "0" }]
+        : [],
+      warnings: [],
+      errors: [],
+    }));
+    const client: SearchClient = { search, verifiesIndexVisibility: true };
+    const run = () =>
+      runBoundedProtocolSearch(client, {
+        lens: "tcp_tls",
+        profile: { ...PROFILE, index: "empty_idx" },
+        spl: "search index=empty_idx sourcetype=stream:tcp | fields _time src_ip dest_ip",
+        earliest: NOW - 900,
+        latest: NOW - 60,
+        signal: new AbortController().signal,
+      });
+    expect((await run()).outcome.state).toBe("complete");
+    expect((await run()).outcome.state).toBe("complete");
+    expect(
+      search.mock.calls.filter(([r]) => r.search.startsWith("| eventcount")),
+    ).toHaveLength(1);
   });
 
   it("reports truncated/capped results as partial and projects rows strictly to lens allowlist", async () => {
@@ -227,6 +320,38 @@ describe("runBoundedProtocolSearch", () => {
         NOW - 60,
       ).map((p) => p.id),
     ).toEqual(["tcp-new"]);
+
+    // Overlapping rotation on the same events: only the newest one is searched.
+    const outgoing = { ...expired, validUntil: NOW + 600 };
+    expect(
+      selectActiveProfiles(
+        [outgoing, active],
+        "tcp_tls",
+        "lab:dc1",
+        NOW - 900,
+        NOW - 60,
+      ).map((p) => p.id),
+    ).toEqual(["tcp-new"]);
+    const otherIndex = { ...outgoing, id: "tcp-other", index: "netflow_b" };
+    expect(
+      selectActiveProfiles(
+        [otherIndex, active],
+        "tcp_tls",
+        "lab:dc1",
+        NOW - 900,
+        NOW - 60,
+      )
+        .map((p) => p.id)
+        .sort(),
+    ).toEqual(["tcp-new", "tcp-other"]);
+
+    expect(
+      buildDmeDispatchBounds(
+        { ...recentProfile, dmeLookbackDays: 14 },
+        NOW - 900,
+        NOW - 60,
+      ).dispatchEarliest,
+    ).toBe(String(NOW - 900 - 14 * 86400));
   });
 
   it("rejects event searches wider than MAX_WINDOW_SECONDS so metrics windows cannot leak", async () => {

@@ -1,0 +1,6 @@
+{"_time":1764247100,"host":"pa-fw-01.dc1.local","sourcetype":"pan:config","subtype":"config","seqno":"75230091"}
+{"_time":1764248460,"host":"snow-ta-01.dc1.local","sourcetype":"snow:change_request","number":"CHG0030001","state":"3","dv_state":"Closed","start_date":"2025-11-27 12:30:00","end_date":"2025-11-27 13:15:00","work_start":"2025-11-27 12:35:00","work_end":"2025-11-27 12:55:00"}
+{"_time":1764249000,"host":"snow-ta-01.dc1.local","sourcetype":"snow:change_request","number":"CHG0030099","state":"-2","dv_state":"Scheduled","start_date":"2025-11-27 14:00:00","end_date":"2025-11-27 15:00:00","work_start":"","work_end":""}
+{"_time":1764247080,"host":"apic-01.dc1.local","apic_host":"apic-01.dc1.local","sourcetype":"cisco:dc:aci:class","component":"aaaModLR","txId":"tx-448102","code":"E4208100","affected":"topology/pod-1/node-201/sys"}
+{"_time":1764247260,"host":"cat-center-01.dc1.local","sourcetype":"cisco:dnac:audit:logs","instanceId":"dnac-inst-90012","type":"CONFIGURATION"}
+{"_time":1764247320,"host":"vmanage-01.dc1.local","sourcetype":"cisco:sdwan:audit:logs","logid":"9c3a7b50-1122-4455-8899-aabbccddeeff","domain":"template"}

@@ -1,10 +1,44 @@
 import { literal } from "../../data/evidence";
 import type { ProtocolFilter } from "./contract";
 
-function orFields(fields: readonly string[], rawValue: string): string {
-  const val = literal(rawValue, 128);
-  if (fields.length === 1) return `${fields[0]}="${val}"`;
-  return `(${fields.map((f) => `${f}="${val}"`).join(" OR ")})`;
+type ValueVariants = (value: string) => readonly string[];
+
+const IP_LITERAL = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)$/;
+
+function orFields(
+  fields: readonly string[],
+  rawValue: string,
+  variants?: ValueVariants,
+  routeDomainSuffix = false,
+): string {
+  const values = [...new Set([rawValue, ...(variants?.(rawValue) ?? [])])].map(
+    (v) => literal(v, 128),
+  );
+  const quoted = values.flatMap((v) =>
+    routeDomainSuffix && IP_LITERAL.test(v) ? [v, `${v}%*`] : [v],
+  );
+  const terms = fields.flatMap((f) => quoted.map((v) => `${f}="${v}"`));
+  if (terms.length === 1) return terms[0];
+  return `(${terms.join(" OR ")})`;
+}
+
+/**
+ * IPv4-mapped IPv6 spellings (`0:0:0:0:0:FFFF:0A2A:0014`, `0:0:0:0:0:ffff:a2a:14`)
+ * of a dotted IPv4 literal, for sources such as Nexus Dashboard flows that
+ * store IPv4 endpoints in mapped form. Returns [] for anything else.
+ */
+export function ipv4MappedVariants(value: string): string[] {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (!m) return [];
+  const octets = m.slice(1).map(Number);
+  if (octets.some((o) => o > 255)) return [];
+  const hi = (octets[0] << 8) | octets[1];
+  const lo = (octets[2] << 8) | octets[3];
+  const pad = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
+  return [
+    `0:0:0:0:0:FFFF:${pad(hi)}:${pad(lo)}`,
+    `0:0:0:0:0:ffff:${hi.toString(16)}:${lo.toString(16)}`,
+  ];
 }
 
 /**
@@ -17,24 +51,37 @@ export function buildFlowEndpointPredicates(options: {
   srcFields: readonly string[];
   dstFields: readonly string[];
   portFields?: readonly string[];
+  /** Extra spellings of an endpoint value, OR'd with the value itself. */
+  endpointVariants?: ValueVariants;
+  /** Also match IP endpoints carrying an F5 route-domain suffix (`ip%<id>`). */
+  routeDomainSuffix?: boolean;
 }): string[] {
-  const { filter, srcFields, dstFields, portFields } = options;
+  const {
+    filter,
+    srcFields,
+    dstFields,
+    portFields,
+    endpointVariants,
+    routeDomainSuffix,
+  } = options;
   if (!filter) return [];
   const predicates: string[] = [];
+  const endpoint = (fields: readonly string[], value: string) =>
+    orFields(fields, value, endpointVariants, routeDomainSuffix);
 
   if (filter.bidirectional) {
     if (filter.src && filter.dst) {
-      const fwd = `(${orFields(srcFields, filter.src)} AND ${orFields(dstFields, filter.dst)})`;
-      const rev = `(${orFields(srcFields, filter.dst)} AND ${orFields(dstFields, filter.src)})`;
+      const fwd = `(${endpoint(srcFields, filter.src)} AND ${endpoint(dstFields, filter.dst)})`;
+      const rev = `(${endpoint(srcFields, filter.dst)} AND ${endpoint(dstFields, filter.src)})`;
       predicates.push(`(${fwd} OR ${rev})`);
     } else if (filter.src || filter.dst) {
-      const endpoint = (filter.src ?? filter.dst)!;
+      const value = (filter.src ?? filter.dst)!;
       const allFields = [...new Set([...srcFields, ...dstFields])];
-      predicates.push(orFields(allFields, endpoint));
+      predicates.push(endpoint(allFields, value));
     }
   } else {
-    if (filter.src) predicates.push(orFields(srcFields, filter.src));
-    if (filter.dst) predicates.push(orFields(dstFields, filter.dst));
+    if (filter.src) predicates.push(endpoint(srcFields, filter.src));
+    if (filter.dst) predicates.push(endpoint(dstFields, filter.dst));
   }
 
   if (filter.port && portFields && portFields.length > 0) {

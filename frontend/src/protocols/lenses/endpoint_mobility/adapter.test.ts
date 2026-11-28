@@ -19,14 +19,20 @@ import { readProtocolConfiguration } from "../../shared/runner";
 import {
   MOBILITY_SYSLOG_CATEGORIES,
   buildEndpointMobilityAnalysis,
+  buildEndpointMobilityFocusFilter,
   buildEndpointMobilityRawEventsUrl,
   buildMobilityAciSearch,
   buildMobilityDmeSearch,
+  buildMobilityIpv6NdpSearch,
   buildMobilityNdEndpointsSearch,
+  buildMobilitySc4snmpNdpSummarySpl,
   buildMobilityStreamArpSearch,
+  buildMobilitySyslogRawTerms,
   buildMobilitySyslogSearch,
   classifyMobilitySyslogEvent,
+  expandEndpointMacVariants,
   investigateEndpointMobility,
+  isSynthesizedVpcSwitchName,
   normalizeEndpointMobilityRow,
   resolveEndpointMobilityThresholds,
   shortenDeviceLabel,
@@ -803,5 +809,997 @@ describe("investigateEndpointMobility & summarizeEndpointMobility (Estimate mode
     expect(res.verdict).toContain("no endpoint IPs reported");
     expect(res.verdict).toContain("ARP spikes");
     expect(res.verdict).toContain("not covered");
+  });
+});
+
+describe("buildEndpointMobilityFocusFilter (M2 pivot construction)", () => {
+  it("pivots on the conflict IP and omits device for duplicate-IP conflict groups", () => {
+    const events = [
+      {
+        event: normalizeEndpointMobilityRow(
+          {
+            _time: EARLIEST + 10,
+            host: "leaf-101",
+            sourcetype: "stream:arp",
+            sender_ip: "10.10.20.42",
+            sender_mac: "00:50:56:aa:00:01",
+            arp_opcode: 1,
+            vlan_id: 20,
+          },
+          0,
+        )!,
+        indexName: "netflow",
+      },
+      {
+        event: normalizeEndpointMobilityRow(
+          {
+            _time: EARLIEST + 20,
+            host: "leaf-101",
+            sourcetype: "stream:arp",
+            sender_ip: "10.10.20.42",
+            sender_mac: "00:50:56:aa:00:02",
+            arp_opcode: 2,
+            vlan_id: 20,
+          },
+          1,
+        )!,
+        indexName: "netflow",
+      },
+    ];
+    const analysis = buildEndpointMobilityAnalysis({
+      events,
+      thresholds: resolveEndpointMobilityThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["stream_arp"],
+    });
+    const dupRow = analysis.rows[0];
+    expect(dupRow.primaryMac).toBe("00:50:56:aa:00:01");
+    expect(dupRow.switches).toEqual(["leaf-101"]);
+
+    // Focusing one MAC or pinning device would drop the second MAC / other switches
+    expect(buildEndpointMobilityFocusFilter(dupRow)).toEqual({
+      src: "10.10.20.42",
+    });
+  });
+
+  it("omits device for MAC moves across leaves so prior leaves stay in scope", () => {
+    const events = [
+      {
+        event: normalizeEndpointMobilityRow(
+          {
+            _time: EARLIEST + 10,
+            host: "splunk-hf-01",
+            sourcetype: "cisco:dc:nd:endpoints",
+            mac: "00:50:56:aa:10:40",
+            ip: ["10.20.30.40"],
+            nodeName: "leaf-201",
+            displayInterface: ["eth1/5"],
+            encap: "vlan-1040",
+            modType: "creation",
+          },
+          0,
+        )!,
+        indexName: "cisco_dc",
+      },
+      {
+        event: normalizeEndpointMobilityRow(
+          {
+            _time: EARLIEST + 90,
+            host: "splunk-hf-01",
+            sourcetype: "cisco:dc:nd:endpoints",
+            mac: "00:50:56:aa:10:40",
+            ip: ["10.20.30.40"],
+            nodeName: "leaf-202",
+            displayInterface: ["eth1/8"],
+            encap: "vlan-1040",
+            modType: "move",
+          },
+          1,
+        )!,
+        indexName: "cisco_dc",
+      },
+    ];
+    const analysis = buildEndpointMobilityAnalysis({
+      events,
+      thresholds: resolveEndpointMobilityThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["nd_endpoints"],
+    });
+    const moveRow = analysis.rows[0];
+    expect(moveRow.switches).toEqual(["leaf-202", "leaf-201"]);
+    expect(moveRow.moveCount).toBeGreaterThanOrEqual(1);
+    expect(buildEndpointMobilityFocusFilter(moveRow)).toEqual({
+      src: "00:50:56:aa:10:40",
+    });
+  });
+
+  it("omits synthesized ACI vPC pair switch names like leaf-101-102 while keeping single real switches", () => {
+    expect(isSynthesizedVpcSwitchName("leaf-101-102")).toBe(true);
+    expect(isSynthesizedVpcSwitchName("leaf-101")).toBe(false);
+
+    const vpcEvent = normalizeEndpointMobilityRow(
+      {
+        _time: EARLIEST + 30,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:aci:stats",
+        component: "fvCEp",
+        dn: "uni/tn-shop/ap-orders/epg-db/cep-00:50:56:AA:40:10",
+        mac: "00:50:56:AA:40:10",
+        ip: "10.10.40.10",
+        tDn: "topology/pod-1/protpaths-101-102/pathep-[vpc-pg]",
+        encap: "vlan-1040",
+      },
+      0,
+    )!;
+    const singleLeafEvent = normalizeEndpointMobilityRow(
+      {
+        _time: EARLIEST + 40,
+        host: "splunk-hf-01",
+        sourcetype: "cisco:dc:aci:stats",
+        component: "fvCEp",
+        dn: "uni/tn-shop/ap-orders/epg-db/cep-00:50:56:AA:40:11",
+        mac: "00:50:56:AA:40:11",
+        ip: "10.10.40.11",
+        tDn: "topology/pod-1/paths-101/pathep-[eth1/1]",
+        encap: "vlan-1040",
+      },
+      1,
+    )!;
+
+    const analysis = buildEndpointMobilityAnalysis({
+      events: [
+        { event: vpcEvent, indexName: "cisco_dc" },
+        { event: singleLeafEvent, indexName: "cisco_dc" },
+      ],
+      thresholds: resolveEndpointMobilityThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["aci_fvcep"],
+    });
+    const vpcRow = analysis.rows.find(
+      (r) => r.primaryMac === "00:50:56:aa:40:10",
+    )!;
+    const singleRow = analysis.rows.find(
+      (r) => r.primaryMac === "00:50:56:aa:40:11",
+    )!;
+
+    expect(vpcRow.switches).toEqual(["leaf-101-102"]);
+    expect(buildEndpointMobilityFocusFilter(vpcRow)).toEqual({
+      src: "00:50:56:aa:40:10",
+    });
+    expect(buildEndpointMobilityFocusFilter(singleRow)).toEqual({
+      src: "00:50:56:aa:40:11",
+      device: "leaf-101",
+    });
+  });
+
+  it("handles unmatched port-flap rows safely without emitting space-containing src", () => {
+    const flapEvent = normalizeEndpointMobilityRow(
+      {
+        _time: EARLIEST + 50,
+        host: "leaf-202",
+        sourcetype: "cisco:ios",
+        interface: "Ethernet1/8",
+        syslog_msg:
+          "%ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/8 is down",
+      },
+      0,
+    )!;
+    const analysis = buildEndpointMobilityAnalysis({
+      events: [{ event: flapEvent, indexName: "cisco_dc" }],
+      thresholds: resolveEndpointMobilityThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["syslog"],
+    });
+    expect(buildEndpointMobilityFocusFilter(analysis.rows[0])).toEqual({
+      device: "leaf-202",
+    });
+  });
+});
+
+describe("buildMobilitySyslogRawTerms & syslog pre-head endpoint filtering (M6)", () => {
+  it("expands MACs into colon, hyphen, and Cisco dotted lowercase notations before | head", () => {
+    expect(buildMobilitySyslogRawTerms({ src: "00:50:56:AA:10:40" })).toEqual([
+      "00:50:56:AA:10:40",
+      "00:50:56:aa:10:40",
+      "00-50-56-aa-10-40",
+      "0050.56aa.1040",
+    ]);
+    expect(buildMobilitySyslogRawTerms({ src: "0050.56aa.1040" })).toEqual([
+      "0050.56aa.1040",
+      "00:50:56:aa:10:40",
+      "00-50-56-aa-10-40",
+    ]);
+    expect(buildMobilitySyslogRawTerms({ src: "10.10.20.42" })).toEqual([
+      "10.10.20.42",
+    ]);
+
+    const spl = buildMobilitySyslogSearch({
+      index: "cisco_dc",
+      rawTerms: buildMobilitySyslogRawTerms({ src: "00:50:56:aa:10:40" }),
+      maxRows: 256,
+    });
+    expect(spl).toContain(
+      '("00:50:56:aa:10:40" OR "00-50-56-aa-10-40" OR "0050.56aa.1040")',
+    );
+    expect(spl.indexOf('"0050.56aa.1040"')).toBeLessThan(
+      spl.indexOf("| head 257"),
+    );
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("endpoint_mobility", spl),
+    ).not.toThrow();
+  });
+
+  it("passes rawTerms before | head in investigateEndpointMobility syslog branch and keeps client-side check", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: EARLIEST + 30,
+          host: "leaf-202",
+          sourcetype: "cisco:ios",
+          syslog_msg:
+            "%L2FM-4-L2FM_MAC_MOVE: Mac 0050.56aa.1040 in vlan 1040 has moved from Eth1/5 to Eth1/8",
+        },
+        {
+          _time: EARLIEST + 35,
+          host: "leaf-202",
+          sourcetype: "cisco:ios",
+          syslog_msg:
+            "%L2FM-4-L2FM_MAC_MOVE: Mac 0050.56aa.9999 in vlan 1040 has moved from Eth1/1 to Eth1/2",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const result = await investigateEndpointMobility(
+      { search },
+      makeRequest({ filter: { src: "00:50:56:aa:10:40" } }),
+      makeConfig([makeProfile({ extra: { sourceKind: "syslog" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    const spl = String(search.mock.calls[0][0].search);
+    expect(spl).toContain(
+      '("00:50:56:aa:10:40" OR "00-50-56-aa-10-40" OR "0050.56aa.1040")',
+    );
+    expect(spl.indexOf('"0050.56aa.1040"')).toBeLessThan(
+      spl.indexOf("| head 257"),
+    );
+    // Client-side matchesEntityFilter still excludes unrelated rows
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].primaryMac).toBe("00:50:56:aa:10:40");
+  });
+
+  it("matches Cisco dotted filter against colon-formatted syslog MACs in client-side check", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: EARLIEST + 40,
+          host: "leaf-101",
+          sourcetype: "cisco:dc:nexus9k:syslog",
+          category: "ARP",
+          severity_id: "3",
+          mnemonics: "DUP_V4_ADDR",
+          interface: "Ethernet1/11",
+          syslog_msg:
+            "Duplicate IP 10.10.20.42 on vlan 20 between 00:50:56:aa:00:01 and 00:50:56:aa:00:02",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const result = await investigateEndpointMobility(
+      { search },
+      makeRequest({ filter: { src: "0050.56aa.0002" } }),
+      makeConfig([makeProfile({ extra: { sourceKind: "syslog" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    const spl = String(search.mock.calls[0][0].search);
+    expect(spl).toContain(
+      '("0050.56aa.0002" OR "00:50:56:aa:00:02" OR "00-50-56-aa-00-02")',
+    );
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].macs).toContain("00:50:56:aa:00:02");
+  });
+});
+
+describe("Task 2D.3: IPv6 NDP, RA Guard, and SC4SNMP IP-MIB neighbor table", () => {
+  it("validates ipv6_ndp and sc4snmp_ndp sourceKinds and rejects unknown keys", () => {
+    expect(validateEndpointMobilityExtra({ sourceKind: "ipv6_ndp" })).toEqual({
+      sourceKind: "ipv6_ndp",
+    });
+    expect(
+      validateEndpointMobilityExtra({
+        sourceKind: "sc4snmp_ndp",
+        arpSpikeWarnCount: 10,
+      }),
+    ).toEqual({
+      sourceKind: "sc4snmp_ndp",
+      arpSpikeWarnCount: 10,
+    });
+    expect(() =>
+      validateEndpointMobilityExtra({
+        sourceKind: "ipv6_ndp",
+        unknownFlag: true,
+      }),
+    ).toThrow(/Unsupported endpoint_mobility/);
+  });
+
+  it("emits bounded allowlisted SPL for stream:icmp NDP and | mstats SPL for sc4snmp_ndp", () => {
+    const ndpSpl = buildMobilityIpv6NdpSearch({
+      index: "netflow",
+      filter: { src: "2001:db8:20::42", device: "leaf-201", vni: "10100" },
+      maxRows: 256,
+    });
+    expect(ndpSpl).toContain('sourcetype="stream:icmp"');
+    expect(ndpSpl).toContain("type IN (133, 134, 135, 136, 137)");
+    expect(ndpSpl.indexOf("| head 257")).toBeLessThan(
+      ndpSpl.indexOf("| eval "),
+    );
+    expect(ndpSpl.indexOf("| eval ")).toBeLessThan(ndpSpl.indexOf("| table "));
+    const tablePart = ndpSpl.slice(ndpSpl.indexOf("| table "));
+    expect(tablePart).toContain("ndp_type");
+    expect(tablePart).toContain("icmpv6_type");
+    expect(tablePart).toContain("ra_guard");
+    expect(tablePart).toContain("neighbor");
+    expect(tablePart).not.toMatch(/\btype_string\b/);
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("endpoint_mobility", ndpSpl),
+    ).not.toThrow();
+
+    const mstatsSpl = buildMobilitySc4snmpNdpSummarySpl({
+      index: "net_metrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      filter: { device: "leaf-101.dc1.example", iface: "Vlan20" },
+      maxRows: 256,
+    });
+    expect(mstatsSpl).toContain("| mstats");
+    expect(mstatsSpl).toContain(
+      'latest("sc4snmp.IP-MIB.ipNetToPhysicalType") AS ipNetToPhysicalType',
+    );
+    expect(mstatsSpl).toContain(
+      "BY host neighbor interface ipNetToPhysicalPhysAddress ipNetToPhysicalNetAddress",
+    );
+    expect(mstatsSpl).toContain("BY host neighbor interface");
+    expect(mstatsSpl).toContain("host=");
+    expect(mstatsSpl).toContain("interface=");
+  });
+
+  it("detects IPv6 NDP duplicate IPv6, RA Guard violation, ICMPv6 NS/NA spike, and isolates row IDs from ARP", () => {
+    const arpLines = readFileSync(
+      "fixtures/protocols/endpoint_mobility/stream_arp.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const ndpLines = readFileSync(
+      "fixtures/protocols/endpoint_mobility/ipv6_ndp.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    const events = [
+      ...arpLines.map((r, i) => ({
+        event: normalizeEndpointMobilityRow(r, i)!,
+        indexName: "netflow",
+      })),
+      ...ndpLines.map((r, i) => ({
+        event: normalizeEndpointMobilityRow(r, 100 + i)!,
+        indexName: "netflow",
+      })),
+    ];
+    expect(events.every((e) => Boolean(e.event))).toBe(true);
+
+    const analysis = buildEndpointMobilityAnalysis({
+      events,
+      thresholds: {
+        ...resolveEndpointMobilityThresholds(),
+        arpSpikeWarnCount: 5,
+      },
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_endpoint_mobility", state: "complete" }],
+      capped: false,
+      activeSourceKinds: ["stream_arp", "ipv6_ndp"],
+    });
+
+    const dupV6 = analysis.rows.find((r) => r.ips.includes("2001:db8:20::42"))!;
+    expect(dupV6).toBeDefined();
+    expect(dupV6.attention).toBe(true);
+    expect(dupV6.sourceKind).toBe("ipv6_ndp");
+    expect(dupV6.macs).toEqual(["00:50:56:bb:00:01", "00:50:56:bb:00:02"]);
+    expect(dupV6.reasons.join(" ")).toMatch(/Duplicate IPv6 2001:db8:20::42/);
+    expect(dupV6.id).toMatch(/^ndp_ip__/);
+
+    const raGuardRow = analysis.rows.find(
+      (r) => r.primaryMac === "00:50:56:bb:00:66",
+    )!;
+    expect(raGuardRow).toBeDefined();
+    expect(raGuardRow.attention).toBe(true);
+    expect(raGuardRow.raGuardViolationCount).toBe(1);
+    expect(
+      raGuardRow.reasons.some((r) => r.includes("RA Guard violation")),
+    ).toBe(true);
+
+    const ndpSpikeRow = analysis.rows.find(
+      (r) => r.primaryMac === "00:50:56:bb:00:55",
+    )!;
+    expect(ndpSpikeRow).toBeDefined();
+    expect(ndpSpikeRow.attention).toBe(true);
+    expect(ndpSpikeRow.ndpNsNaCount).toBe(5);
+    expect(
+      ndpSpikeRow.reasons.some((r) => r.includes("ICMPv6 NS/NA rate spike")),
+    ).toBe(true);
+
+    // Dual-stack steady MAC 02:00:0a:0a:14:0b produces distinct ARP vs NDP row IDs (never collides)
+    const dualMacRows = analysis.rows.filter(
+      (r) => r.primaryMac === "02:00:0a:0a:14:0b",
+    );
+    expect(dualMacRows).toHaveLength(2);
+    expect(new Set(dualMacRows.map((r) => r.id)).size).toBe(2);
+    expect(dualMacRows.map((r) => r.id).sort()).toEqual([
+      "mac__02:00:0a:0a:14:0b",
+      "ndp_mac__02:00:0a:0a:14:0b",
+    ]);
+
+    for (const row of analysis.rows) {
+      expect(row.id).toMatch(STRICT_ROW_ID_RE);
+      expect(row.id).not.toContain("->");
+      const parsed = parseProtocolLink(
+        new URLSearchParams({ p_lens: "endpoint_mobility", p_item: row.id }),
+      );
+      expect(parsed.item).toBe(row.id);
+    }
+  });
+
+  it("marks missing NDP fields as Not covered and never claims no IPv6 endpoints", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          _time: EARLIEST + 20,
+          host: "stream-fwd-01",
+          sourcetype: "stream:icmp",
+          src_ip: "2001:db8:20::10",
+          src_mac: "00:50:56:bb:00:10",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const result = await investigateEndpointMobility(
+      { search },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "ipv6_ndp" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(result.verdictStatus).toBe("not_covered");
+    expect(result.coverageStatus).toBe("not_covered");
+    expect(result.coverageLabel).toBe("Not covered");
+    expect(result.verdict.toLowerCase()).not.toContain("no ipv6 endpoints");
+    expect(result.kpis.find((k) => k.id === "ndp-spikes")?.status).toBe(
+      "not_covered",
+    );
+    expect(result.kpis.find((k) => k.id === "ra-guard")?.status).toBe(
+      "not_covered",
+    );
+  });
+
+  it("treats sc4snmp_ndp IP-MIB neighbor table as context only (table presence != duplicate) and keeps it opt-in", async () => {
+    const sc4snmpLines = readFileSync(
+      "fixtures/protocols/endpoint_mobility/sc4snmp_ndp.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    // Even if two hosts report the same IP/MAC or same IP across metrics rows, table presence != duplicate
+    const sc4snmpSearch = vi.fn().mockResolvedValue({
+      rows: [
+        ...sc4snmpLines,
+        {
+          host: "leaf-102.dc1.example",
+          neighbor: "2001:db8:20::42",
+          interface: "Vlan20",
+          ipNetToPhysicalPhysAddress: "00:50:56:bb:00:02",
+          ipNetToPhysicalNetAddress: "2001:db8:20::42",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+
+    const sc4Result = await investigateEndpointMobility(
+      { search: sc4snmpSearch },
+      makeRequest({ windowMode: "metrics" }),
+      makeConfig([
+        makeProfile({
+          id: "mob-sc4snmp",
+          index: "net_metrics",
+          extra: { sourceKind: "sc4snmp_ndp" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(sc4snmpSearch).toHaveBeenCalledTimes(1);
+    expect(String(sc4snmpSearch.mock.calls[0][0].search)).toContain("| mstats");
+    expect(sc4Result.rows).toHaveLength(3);
+    expect(sc4Result.rows.every((r) => r.sourceKind === "sc4snmp_ndp")).toBe(
+      true,
+    );
+    expect(sc4Result.rows.every((r) => !r.attention && r.status === "ok")).toBe(
+      true,
+    );
+    expect(sc4Result.rows.every((r) => r.id.startsWith("sc4snmp_ndp__"))).toBe(
+      true,
+    );
+    expect(sc4Result.kpis.find((k) => k.id === "duplicate-ips")?.status).toBe(
+      "not_covered",
+    );
+
+    // auto runs stream_arp + ipv6_ndp + nd_endpoints + aci_fvcep + dme + syslog (6 searches), NEVER sc4snmp_ndp
+    const autoSearch = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateEndpointMobility(
+      { search: autoSearch },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+    const autoSpls = autoSearch.mock.calls.map((c) => String(c[0].search));
+    expect(autoSpls.some((s) => s.includes('sourcetype="stream:icmp"'))).toBe(
+      true,
+    );
+    expect(autoSpls.some((s) => s.includes("| mstats"))).toBe(false);
+  });
+
+  it("maps blocked ipv6_ndp search to blocked/unknown and rechecks config fingerprint", async () => {
+    const blockedRes = await investigateEndpointMobility(
+      {
+        search: vi.fn().mockRejectedValueOnce(new SearchAccessDeniedError()),
+      },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "ipv6_ndp" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(blockedRes.bannerState).toBe("blocked");
+    expect(blockedRes.verdictStatus).toBe("unknown");
+
+    const spy = vi
+      .spyOn(protocolConfigClient, "readProtocolProfileDocument")
+      .mockResolvedValue({
+        version: 1,
+        profiles: [makeProfile({ extra: { sourceKind: "ipv6_ndp" } })],
+      });
+    try {
+      const config = await readProtocolConfiguration({
+        endpoint_mobility: validateEndpointMobilityExtra,
+      });
+      const okRes = await investigateEndpointMobility(
+        {
+          search: vi.fn().mockResolvedValue({
+            rows: [
+              {
+                _time: EARLIEST + 10,
+                host: "leaf-201",
+                sourcetype: "stream:icmp",
+                src_ip: "fe80::66",
+                src_mac: "00:50:56:bb:00:66",
+                ndp_type: "RA",
+                icmpv6_type: 134,
+                ra_guard: "dropped",
+              },
+            ],
+            warnings: [],
+            errors: [],
+          }),
+        },
+        makeRequest(),
+        config,
+        new AbortController().signal,
+      );
+      expect(spy).toHaveBeenCalled();
+      expect(okRes.verdictStatus).toBe("attention");
+      expect(okRes.rows[0].sourceKind).toBe("ipv6_ndp");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("bidirectional p_bidir filtering & cross-source MAC notation expansion", () => {
+  it("keeps non-bidirectional SPL unchanged and emits both directions when bidirectional is true", () => {
+    // Non-bidirectional: src-only stays directional
+    const nonBidirArp = buildMobilityStreamArpSearch({
+      index: "netflow",
+      filter: { src: "10.10.20.42" },
+      maxRows: 256,
+    });
+    expect(nonBidirArp).toContain(
+      '(src_ip="10.10.20.42" OR sender_ip="10.10.20.42" OR src_mac="10.10.20.42" OR sender_mac="10.10.20.42")',
+    );
+    expect(nonBidirArp).not.toContain('dest_ip="10.10.20.42"');
+    expect(nonBidirArp).not.toContain('target_ip="10.10.20.42"');
+
+    // Bidirectional single endpoint: matches either direction before | head
+    const bidirSingleArp = buildMobilityStreamArpSearch({
+      index: "netflow",
+      filter: { src: "10.10.20.42", bidirectional: true },
+      maxRows: 256,
+    });
+    expect(bidirSingleArp).toContain('sender_ip="10.10.20.42"');
+    expect(bidirSingleArp).toContain('dest_ip="10.10.20.42"');
+    expect(bidirSingleArp).toContain('target_ip="10.10.20.42"');
+    expect(bidirSingleArp).toContain('dest_mac="10.10.20.42"');
+    expect(bidirSingleArp).toContain('target_mac="10.10.20.42"');
+    expect(bidirSingleArp.indexOf('target_mac="10.10.20.42"')).toBeLessThan(
+      bidirSingleArp.indexOf("| head 257"),
+    );
+
+    // Bidirectional pair: emits both (src->dst) and (dst->src) before | head
+    const bidirPairArp = buildMobilityStreamArpSearch({
+      index: "netflow",
+      filter: { src: "10.10.20.42", dst: "10.10.20.1", bidirectional: true },
+      maxRows: 256,
+    });
+    expect(bidirPairArp).toContain(") AND (");
+    expect(bidirPairArp).toContain(") OR (");
+    expect(bidirPairArp).toContain(
+      '(src_ip="10.10.20.42" OR sender_ip="10.10.20.42" OR src_mac="10.10.20.42" OR sender_mac="10.10.20.42") AND (dest_ip="10.10.20.1"',
+    );
+    expect(bidirPairArp).toContain(
+      '(src_ip="10.10.20.1" OR sender_ip="10.10.20.1" OR src_mac="10.10.20.1" OR sender_mac="10.10.20.1") AND (dest_ip="10.10.20.42"',
+    );
+    expect(bidirPairArp.indexOf('target_mac="10.10.20.42"')).toBeLessThan(
+      bidirPairArp.indexOf("| head 257"),
+    );
+
+    // IPv6 NDP: non-bidirectional vs bidirectional single & pair
+    const nonBidirNdp = buildMobilityIpv6NdpSearch({
+      index: "netflow",
+      filter: { src: "2001:db8:20::42" },
+      maxRows: 256,
+    });
+    expect(nonBidirNdp).toContain(
+      '(src_ip="2001:db8:20::42" OR src_mac="2001:db8:20::42" OR neighbor="2001:db8:20::42")',
+    );
+    expect(nonBidirNdp).not.toContain('dest_ip="2001:db8:20::42"');
+
+    const bidirNdp = buildMobilityIpv6NdpSearch({
+      index: "netflow",
+      filter: {
+        src: "2001:db8:20::42",
+        dst: "2001:db8:20::1",
+        bidirectional: true,
+      },
+      maxRows: 256,
+    });
+    expect(bidirNdp).toContain(
+      '(src_ip="2001:db8:20::42" OR src_mac="2001:db8:20::42" OR neighbor="2001:db8:20::42") AND (dest_ip="2001:db8:20::1"',
+    );
+    expect(bidirNdp).toContain(
+      '(src_ip="2001:db8:20::1" OR src_mac="2001:db8:20::1" OR neighbor="2001:db8:20::1") AND (dest_ip="2001:db8:20::42"',
+    );
+    expect(bidirNdp.indexOf('dest_mac="2001:db8:20::42"')).toBeLessThan(
+      bidirNdp.indexOf("| head 257"),
+    );
+
+    // ND endpoints, ACI fvCEp, NX-OS DME bidirectional pair & dst->endpointId
+    const bidirNd = buildMobilityNdEndpointsSearch({
+      index: "cisco_dc",
+      filter: { dst: "314201563", bidirectional: true },
+      maxRows: 256,
+    });
+    expect(bidirNd).toContain('endpointId="314201563"');
+
+    const bidirAci = buildMobilityAciSearch({
+      index: "cisco_dc",
+      filter: { src: "10.20.30.40", dst: "10.20.30.1", bidirectional: true },
+      maxRows: 256,
+    });
+    expect(bidirAci).toContain(
+      '(ip="10.20.30.40" OR addr="10.20.30.40" OR mac="10.20.30.40") AND (ip="10.20.30.1"',
+    );
+    expect(bidirAci).toContain(
+      '(ip="10.20.30.1" OR addr="10.20.30.1" OR mac="10.20.30.1") AND (ip="10.20.30.40"',
+    );
+
+    const bidirDme = buildMobilityDmeSearch({
+      index: "cisco_dc",
+      filter: { src: "10.10.30.10", dst: "10.10.30.1", bidirectional: true },
+      maxRows: 256,
+    });
+    expect(bidirDme).toContain(
+      '(mac="10.10.30.10" OR ip="10.10.30.10" OR addr="10.10.30.10") AND (mac="10.10.30.1"',
+    );
+    expect(bidirDme).toContain(
+      '(mac="10.10.30.1" OR ip="10.10.30.1" OR addr="10.10.30.1") AND (mac="10.10.30.10"',
+    );
+
+    for (const spl of [
+      nonBidirArp,
+      bidirSingleArp,
+      bidirPairArp,
+      nonBidirNdp,
+      bidirNdp,
+      bidirNd,
+      bidirAci,
+      bidirDme,
+    ]) {
+      expect(() =>
+        assertNoForbiddenFieldsInSpl("endpoint_mobility", spl),
+      ).not.toThrow();
+    }
+  });
+
+  it("includes both directions in raw-events drill-in URL only when bidirectional is true", () => {
+    const dirUrl = buildEndpointMobilityRawEventsUrl({
+      index: "netflow",
+      sourcetypes: ["stream:arp"],
+      macs: ["00:50:56:aa:10:40"],
+      ips: ["10.20.30.40"],
+      switches: ["leaf-201"],
+      earliest: EARLIEST,
+      latest: NOW,
+    });
+    const dirQuery = new URL(dirUrl, "https://splunk.local").searchParams.get(
+      "q",
+    )!;
+    expect(dirQuery).toContain('sender_mac="00:50:56:aa:10:40"');
+    expect(dirQuery).toContain('sender_ip="10.20.30.40"');
+    expect(dirQuery).not.toContain("dest_mac=");
+    expect(dirQuery).not.toContain("target_mac=");
+    expect(dirQuery).not.toContain("dest_ip=");
+    expect(dirQuery).not.toContain("target_ip=");
+
+    const bidirUrl = buildEndpointMobilityRawEventsUrl({
+      index: "netflow",
+      sourcetypes: ["stream:arp"],
+      macs: ["00:50:56:aa:10:40"],
+      ips: ["10.20.30.40"],
+      switches: ["leaf-201"],
+      earliest: EARLIEST,
+      latest: NOW,
+      bidirectional: true,
+    });
+    const bidirQuery = new URL(
+      bidirUrl,
+      "https://splunk.local",
+    ).searchParams.get("q")!;
+    expect(bidirQuery).toContain('dest_mac="00:50:56:aa:10:40"');
+    expect(bidirQuery).toContain('target_mac="00:50:56:aa:10:40"');
+    expect(bidirQuery).toContain('dest_ip="10.20.30.40"');
+    expect(bidirQuery).toContain('target_ip="10.20.30.40"');
+    expect(bidirQuery).toContain('mac="0050.56AA.1040"');
+  });
+
+  it("expands MAC notations (colon, hyphen, Cisco dotted, upper/lower) across all mobility sources without misclassifying IPv6", () => {
+    expect(expandEndpointMacVariants("0050.56aa.1040")).toEqual([
+      "00:50:56:aa:10:40",
+      "00:50:56:AA:10:40",
+      "00-50-56-aa-10-40",
+      "00-50-56-AA-10-40",
+      "0050.56aa.1040",
+      "0050.56AA.1040",
+    ]);
+    expect(expandEndpointMacVariants("10.10.20.42")).toEqual([]);
+    expect(expandEndpointMacVariants("::ffff:10.1.2.3")).toEqual([]);
+    expect(expandEndpointMacVariants("fe80::1234:5678")).toEqual([]);
+    expect(buildMobilitySyslogRawTerms({ src: "fe80::1234:5678" })).toEqual([
+      "fe80::1234:5678",
+    ]);
+
+    const expectedVariants = [
+      "00:50:56:aa:10:40",
+      "00:50:56:AA:10:40",
+      "00-50-56-aa-10-40",
+      "00-50-56-AA-10-40",
+      "0050.56aa.1040",
+      "0050.56AA.1040",
+    ];
+
+    for (const inputNotation of [
+      "00:50:56:aa:10:40",
+      "00:50:56:AA:10:40",
+      "00-50-56-aa-10-40",
+      "0050.56aa.1040",
+    ]) {
+      const builders = [
+        buildMobilityStreamArpSearch({
+          index: "netflow",
+          filter: { src: inputNotation },
+          maxRows: 256,
+        }),
+        buildMobilityIpv6NdpSearch({
+          index: "netflow",
+          filter: { src: inputNotation },
+          maxRows: 256,
+        }),
+        buildMobilityNdEndpointsSearch({
+          index: "cisco_dc",
+          filter: { src: inputNotation },
+          maxRows: 256,
+        }),
+        buildMobilityAciSearch({
+          index: "cisco_dc",
+          filter: { src: inputNotation },
+          maxRows: 256,
+        }),
+        buildMobilityDmeSearch({
+          index: "cisco_dc",
+          filter: { src: inputNotation },
+          maxRows: 256,
+        }),
+      ];
+
+      for (const spl of builders) {
+        const headIdx = spl.indexOf("| head 257");
+        expect(headIdx).toBeGreaterThan(-1);
+        for (const variant of expectedVariants) {
+          expect(spl).toContain(`"${variant}"`);
+          expect(spl.indexOf(`"${variant}"`)).toBeLessThan(headIdx);
+        }
+        expect(() =>
+          assertNoForbiddenFieldsInSpl("endpoint_mobility", spl),
+        ).not.toThrow();
+      }
+    }
+  });
+
+  it("supports LEADING_COLON_IPV6 and rejects injection attempts in directional, bidirectional, and MAC paths", () => {
+    for (const ipv6 of ["::ffff:10.1.2.3", "::1"]) {
+      const spls = [
+        buildMobilityStreamArpSearch({
+          index: "netflow",
+          filter: { src: ipv6, bidirectional: true },
+          maxRows: 256,
+        }),
+        buildMobilityIpv6NdpSearch({
+          index: "netflow",
+          filter: { src: ipv6, bidirectional: true },
+          maxRows: 256,
+        }),
+        buildMobilityNdEndpointsSearch({
+          index: "cisco_dc",
+          filter: { src: ipv6 },
+          maxRows: 256,
+        }),
+        buildMobilityAciSearch({
+          index: "cisco_dc",
+          filter: { src: ipv6 },
+          maxRows: 256,
+        }),
+        buildMobilityDmeSearch({
+          index: "cisco_dc",
+          filter: { src: ipv6 },
+          maxRows: 256,
+        }),
+      ];
+      for (const spl of spls) {
+        expect(spl).toContain(`"${ipv6}"`);
+      }
+      const url = buildEndpointMobilityRawEventsUrl({
+        index: "netflow",
+        sourcetypes: ["stream:icmp"],
+        macs: [],
+        ips: [ipv6],
+        switches: [],
+        earliest: EARLIEST,
+        latest: NOW,
+        bidirectional: true,
+      });
+      expect(
+        new URL(url, "https://splunk.local").searchParams.get("q"),
+      ).toContain(`dest_ip="${ipv6}"`);
+    }
+
+    for (const bad of [
+      '00:50:56:aa:10:40" OR "1"="1',
+      "bad mac!",
+      "10.0.0.1; | delete",
+    ]) {
+      expect(() =>
+        buildMobilityStreamArpSearch({
+          index: "netflow",
+          filter: { src: bad, bidirectional: true },
+          maxRows: 256,
+        }),
+      ).toThrow(/Invalid literal/);
+      expect(() =>
+        buildMobilityIpv6NdpSearch({
+          index: "netflow",
+          filter: { dst: bad, bidirectional: true },
+          maxRows: 256,
+        }),
+      ).toThrow(/Invalid literal/);
+      expect(() =>
+        buildMobilityNdEndpointsSearch({
+          index: "cisco_dc",
+          filter: { src: bad },
+          maxRows: 256,
+        }),
+      ).toThrow(/Invalid literal/);
+      expect(() =>
+        buildMobilityAciSearch({
+          index: "cisco_dc",
+          filter: { dst: bad },
+          maxRows: 256,
+        }),
+      ).toThrow(/Invalid literal/);
+      expect(() =>
+        buildMobilityDmeSearch({
+          index: "cisco_dc",
+          filter: { src: bad },
+          maxRows: 256,
+        }),
+      ).toThrow(/Invalid literal/);
+      expect(() => buildMobilitySyslogRawTerms({ src: bad })).toThrow(
+        /Invalid literal/,
+      );
+    }
+  });
+
+  it("dispatches bidirectional + MAC-expanded SPL across auto sources in investigateEndpointMobility", async () => {
+    const search = vi
+      .fn()
+      .mockResolvedValue({ rows: [], warnings: [], errors: [] });
+    await investigateEndpointMobility(
+      { search },
+      makeRequest({
+        filter: { src: "0050.56aa.1040", bidirectional: true },
+      }),
+      makeConfig([makeProfile({ extra: { sourceKind: "auto" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true, skipEstimateCheck: true },
+    );
+
+    const spls = search.mock.calls.map((c) => String(c[0].search));
+    const arpSpl = spls.find((s) => s.includes('sourcetype="stream:arp"'))!;
+    const ndpSpl = spls.find((s) => s.includes('sourcetype="stream:icmp"'))!;
+    const ndSpl = spls.find((s) =>
+      s.includes('sourcetype="cisco:dc:nd:endpoints"'),
+    )!;
+    const aciSpl = spls.find((s) => s.includes('component="fvCEp"'))!;
+    const dmeSpl = spls.find((s) =>
+      s.includes('sourcetype="cisco:dc:nexus9k:dme"'),
+    )!;
+    const syslogSpl = spls.find((s) => s.includes('sourcetype="cisco:ios"'))!;
+
+    expect(arpSpl).toContain('dest_mac="00:50:56:AA:10:40"');
+    expect(arpSpl).toContain('target_mac="00-50-56-aa-10-40"');
+    expect(ndpSpl).toContain('dest_mac="0050.56AA.1040"');
+    expect(ndSpl).toContain('mac="00:50:56:AA:10:40"');
+    expect(aciSpl).toContain('mac="00-50-56-AA-10-40"');
+    expect(dmeSpl).toContain('mac="0050.56aa.1040"');
+    expect(syslogSpl).toContain('"0050.56aa.1040"');
+    expect(syslogSpl).toContain('"00:50:56:aa:10:40"');
   });
 });

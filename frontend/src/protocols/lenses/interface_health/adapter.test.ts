@@ -16,13 +16,24 @@ import {
   assertNoForbiddenFieldsInSpl,
 } from "../../shared/fields";
 import {
+  buildInterfaceCatalystSearch,
   buildInterfaceDmeSearch,
   buildInterfaceHealthAnalysis,
+  buildInterfaceMerakiSwitchSearch,
   buildInterfaceRawEventsUrl,
+  buildInterfaceSc4snmpSummarySpl,
+  buildInterfaceSc4snmpTrendSpl,
+  buildInterfaceSflowPhySearch,
   buildInterfaceSyslogSearch,
+  computeIfMibUtilizationPct,
   investigateInterfaceHealth,
+  normalizeCatalystInterfaceRow,
   normalizeInterfaceDmeRow,
   normalizeInterfaceSyslogRow,
+  normalizeMerakiSwitchRow,
+  normalizeMerakiSwitchRows,
+  normalizeSc4snmpMetricRow,
+  normalizeSflowPhyRow,
   resolveInterfaceHealthThresholds,
   summarizeInterfaceHealth,
   validateInterfaceHealthExtra,
@@ -828,5 +839,468 @@ describe("investigateInterfaceHealth (runner, degraded coverage, stale config)",
     );
     expect(res.rows).toHaveLength(1);
     expect(res.rows[0].interface).toBe("Ethernet1/1");
+  });
+});
+
+describe("SC4SNMP metrics, Campus/Meraki/sFlow PHY, and unqualified Arista 1918", () => {
+  it("validates all new sourceKinds fail-closed", () => {
+    for (const kind of [
+      "dme",
+      "syslog",
+      "auto",
+      "sc4snmp_metrics",
+      "catalyst_interface",
+      "meraki_switch",
+      "arista_telemetry",
+      "sflow_phy",
+      "cisco_os",
+      "gnmi",
+    ] as const) {
+      expect(validateInterfaceHealthExtra({ sourceKind: kind })).toEqual({
+        sourceKind: kind,
+      });
+    }
+    expect(() =>
+      validateInterfaceHealthExtra({ sourceKind: "bad_kind" as any }),
+    ).toThrow(
+      /sc4snmp_metrics.*catalyst_interface.*meraki_switch.*arista_telemetry.*sflow_phy.*cisco_os.*gnmi/,
+    );
+  });
+
+  it("1. sc4snmp_metrics summary SPL omits span= and ranks before head", () => {
+    const spl = buildInterfaceSc4snmpSummarySpl({
+      index: "netmetrics",
+      earliest: EARLIEST,
+      latest: NOW,
+      maxRows: 256,
+    });
+    expect(spl).toContain("| mstats ");
+    expect(spl).toContain(
+      'rate("sc4snmp.IF-MIB.ifHCInOctets") AS ifInOctets_rate',
+    );
+    expect(spl).toContain(
+      'rate("sc4snmp.IF-MIB.ifHCOutOctets") AS ifOutOctets_rate',
+    );
+    expect(spl).toContain(
+      'latest("sc4snmp.IF-MIB.ifHighSpeed") AS ifHighSpeed',
+    );
+    expect(spl).not.toMatch(/\bspan=/);
+    expect(spl).toContain("| sort 0 - ifInOctets_rate | head 257");
+    expect(spl.indexOf("| sort 0 -")).toBeLessThan(spl.indexOf("| head 257"));
+  });
+
+  it("2. trend SPL enforces <= 8 entities and auto-scales buckets <= 32", async () => {
+    const trendSpl = buildInterfaceSc4snmpTrendSpl({
+      index: "netmetrics",
+      entityField: "ifName",
+      entityValues: ["Eth1/1", "Eth1/2", "Eth1/3"],
+      earliest: EARLIEST,
+      latest: EARLIEST + 7 * 86400,
+    });
+    expect(trendSpl).toContain('ifName IN ("Eth1/1", "Eth1/2", "Eth1/3")');
+    const spanMatch = /span=(\d+)s/.exec(trendSpl);
+    expect(spanMatch).not.toBeNull();
+    const spanSec = Number(spanMatch![1]);
+    expect(Math.ceil((7 * 86400) / spanSec)).toBeLessThanOrEqual(32);
+
+    // Passing > 8 entities in investigateInterfaceHealth still bounds trend query to <= 8
+    const summaryRows = Array.from({ length: 12 }, (_, idx) => ({
+      host: "dist-sw-01.campus",
+      ifName: `TenGigabitEthernet1/1/${idx + 1}`,
+      ifIndex: String(100 + idx),
+      ifHighSpeed: "10000",
+      ifInOctets_rate: 100_000_000 * (idx + 1),
+      ifOutOctets_rate: 50_000_000 * (idx + 1),
+      ifInErrors_rate: 0,
+      ifOutErrors_rate: 0,
+    }));
+    const trendRows = Array.from({ length: 4 }, (_, b) => ({
+      _time: String(EARLIEST + b * 120),
+      host: "dist-sw-01.campus",
+      ifName: "TenGigabitEthernet1/1/12",
+      ifIndex: "111",
+      ifHighSpeed: "10000",
+      ifInOctets_rate: 1_200_000_000,
+      ifOutOctets_rate: 600_000_000,
+      ifInErrors_rate: 0,
+      ifOutErrors_rate: 0,
+    }));
+    const search = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: summaryRows, warnings: [], errors: [] })
+      .mockResolvedValueOnce({ rows: trendRows, warnings: [], errors: [] });
+
+    const res = await investigateInterfaceHealth(
+      { search },
+      makeRequest({ windowMode: "metrics" }),
+      makeConfig([
+        makeProfile({
+          index: "netmetrics",
+          extra: { sourceKind: "sc4snmp_metrics" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(search).toHaveBeenCalledTimes(2);
+    const firstSpl = String(search.mock.calls[0][0].search);
+    expect(firstSpl).not.toMatch(/\bspan=/);
+    const secondSpl = String(search.mock.calls[1][0].search);
+    expect(secondSpl).toContain("span=");
+    const inMatch = /ifName IN \(([^)]+)\)/.exec(secondSpl);
+    expect(inMatch).not.toBeNull();
+    const quotedEntities = inMatch![1].match(/"[^"]+"/g) ?? [];
+    expect(quotedEntities.length).toBeLessThanOrEqual(8);
+    expect(res.sourceMode).toBe("metrics_only");
+    expect(res.rows).toHaveLength(12);
+    expect(
+      res.kpis.find((k) => k.id === "peak-utilization")?.sparkline?.length,
+    ).toBe(4);
+  });
+
+  it("3 & 4. computes 64-bit IF-MIB utilization, clamps negative counter-reset rates to undefined, and never marks missing direction ok", () => {
+    // 10 Gbps (10000 Mbps) at 625,000,000 bytes/s = 5 Gbps = 50%
+    expect(computeIfMibUtilizationPct(625_000_000, 10000)).toBeCloseTo(50, 5);
+    // Negative rate (counter reset) -> undefined, never 0
+    expect(computeIfMibUtilizationPct(-42.5, 10000)).toBeUndefined();
+    expect(computeIfMibUtilizationPct(625_000_000, 0)).toBeUndefined();
+
+    const healthyPort = normalizeSc4snmpMetricRow({
+      host: "dist-sw-01",
+      ifName: "Eth1/1",
+      ifIndex: 1,
+      ifHighSpeed: 10000,
+      ifInOctets_rate: 625_000_000,
+      ifOutOctets_rate: 312_500_000,
+      ifInErrors_rate: 0,
+      ifOutErrors_rate: 0,
+    })!;
+    expect(healthyPort.utilInPct).toBeCloseTo(50, 5);
+    expect(healthyPort.utilOutPct).toBeCloseTo(25, 5);
+    expect(healthyPort.utilizationPct).toBeCloseTo(50, 5);
+    expect(healthyPort.missingMetricDirection).toBe(false);
+
+    const resetBothPort = normalizeSc4snmpMetricRow({
+      host: "dist-sw-01",
+      ifName: "Eth1/2",
+      ifIndex: 2,
+      ifHighSpeed: 10000,
+      ifInOctets_rate: -120,
+      ifOutOctets_rate: -50,
+    })!;
+    expect(resetBothPort.utilInPct).toBeUndefined();
+    expect(resetBothPort.utilOutPct).toBeUndefined();
+    expect(resetBothPort.utilizationPct).toBeUndefined();
+    expect(resetBothPort.missingMetricDirection).toBe(true);
+
+    const missingTxPort = normalizeSc4snmpMetricRow({
+      host: "dist-sw-01",
+      ifName: "Eth1/3",
+      ifIndex: 3,
+      ifHighSpeed: 10000,
+      ifInOctets_rate: 625_000_000,
+      ifInErrors_rate: 0,
+      ifOutErrors_rate: 0,
+    })!;
+    expect(missingTxPort.utilInPct).toBeCloseTo(50, 5);
+    expect(missingTxPort.utilOutPct).toBeUndefined();
+    expect(missingTxPort.missingMetricDirection).toBe(true);
+
+    const analysis = buildInterfaceHealthAnalysis({
+      dmeEvents: [
+        { event: healthyPort, indexName: "netmetrics" },
+        { event: resetBothPort, indexName: "netmetrics" },
+        { event: missingTxPort, indexName: "netmetrics" },
+      ],
+      syslogEvents: [],
+      thresholds: resolveInterfaceHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_interface_health", state: "complete" }],
+      capped: false,
+    });
+
+    const r1 = analysis.rows.find((r) => r.interface === "Eth1/1")!;
+    const r2 = analysis.rows.find((r) => r.interface === "Eth1/2")!;
+    const r3 = analysis.rows.find((r) => r.interface === "Eth1/3")!;
+    expect(r1.status).toBe("ok");
+    expect(r2.utilizationPct).toBeUndefined();
+    expect(r2.status).toBe("not_covered");
+    expect(r3.utilInPct).toBeCloseTo(50, 5);
+    expect(r3.utilOutPct).toBeUndefined();
+    expect(r3.status).toBe("not_covered");
+
+    // When only negative rates exist across all rows, Peak Utilization KPI is Not covered (never 0%)
+    const allReset = buildInterfaceHealthAnalysis({
+      dmeEvents: [{ event: resetBothPort, indexName: "netmetrics" }],
+      syslogEvents: [],
+      thresholds: resolveInterfaceHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_interface_health", state: "complete" }],
+      capped: false,
+    });
+    expect(allReset.kpis.find((k) => k.id === "peak-utilization")?.value).toBe(
+      "Not covered",
+    );
+    expect(allReset.kpis.find((k) => k.id === "peak-utilization")?.status).toBe(
+      "not_covered",
+    );
+    expect(allReset.verdictStatus).toBe("not_covered");
+  });
+
+  it("5. maps catalyst_interface and meraki_switch fields from TA extracts with head before table", async () => {
+    const catSpl = buildInterfaceCatalystSearch({
+      index: "cisco_catalyst",
+      filter: { device: "cat9300-access-01" },
+      maxRows: 256,
+    });
+    expect(catSpl).toContain('sourcetype="cisco:dnac:devicehealth:interface"');
+    expect(catSpl.indexOf("| head 257")).toBeLessThan(
+      catSpl.indexOf("| table "),
+    );
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("interface_health", catSpl),
+    ).not.toThrow();
+
+    const catLines = readFileSync(
+      "fixtures/protocols/interface_health/catalyst_interface.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => normalizeCatalystInterfaceRow(JSON.parse(l))!);
+    expect(catLines).toHaveLength(2);
+    expect(catLines[0]).toMatchObject({
+      device: "cat9300-access-01",
+      interface: "GigabitEthernet1/0/1",
+      adminState: "up",
+      operState: "up",
+      utilInPct: 42.5,
+      utilOutPct: 31,
+      utilizationPct: 42.5,
+    });
+    expect(catLines[1]).toMatchObject({
+      interface: "TenGigabitEthernet1/1/1",
+      adminState: "up",
+      operState: "down",
+      inErrors: 14,
+      inDiscards: 18,
+    });
+
+    const merakiSpl = buildInterfaceMerakiSwitchSearch({
+      index: "cisco_meraki",
+      maxRows: 256,
+    });
+    expect(merakiSpl).toContain('sourcetype="meraki:switchportsbyswitch"');
+    expect(merakiSpl).toContain('sourcetype="meraki:switchportsoverview"');
+    expect(merakiSpl).toContain(
+      'sourcetype="meraki:wirelessdevicesethernetstatuses"',
+    );
+    expect(merakiSpl.indexOf("| head 257")).toBeLessThan(
+      merakiSpl.indexOf("| table "),
+    );
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("interface_health", merakiSpl),
+    ).not.toThrow();
+
+    const merakiRaw = readFileSync(
+      "fixtures/protocols/interface_health/meraki_switch.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .flatMap((l) => normalizeMerakiSwitchRows(JSON.parse(l)));
+    expect(merakiRaw.length).toBeGreaterThanOrEqual(4);
+    expect(merakiRaw.every((e) => !e.hasErrorCounters)).toBe(true);
+    const configOnlyMeraki = normalizeMerakiSwitchRow({
+      _time: EARLIEST,
+      sourcetype: "meraki:switchportsbyswitch",
+      host: "ms390-01",
+      portId: "5",
+      enabled: true,
+      speedMbps: 1000,
+    })!;
+    const merakiAnalysis = buildInterfaceHealthAnalysis({
+      dmeEvents: [{ event: configOnlyMeraki, indexName: "cisco_meraki" }],
+      syslogEvents: [],
+      thresholds: resolveInterfaceHealthThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [{ source: "protocol_interface_health", state: "complete" }],
+      capped: false,
+    });
+    expect(merakiAnalysis.rows[0].status).toBe("not_covered");
+    expect(merakiAnalysis.kpis.find((k) => k.id === "crc-errors")?.value).toBe(
+      "Not covered",
+    );
+  });
+
+  it("6. maps sflow_phy dot3_stats_fcs_errs and dot3_stats_symbol_errors and never selects http_url/src_user/dest_user", async () => {
+    const sflowSpl = buildInterfaceSflowPhySearch({
+      index: "netflow",
+      filter: { device: "leaf-sflow-01" },
+      maxRows: 256,
+    });
+    expect(sflowSpl).toContain('sourcetype="stream:sflow"');
+    expect(sflowSpl).toContain("dot3_stats_fcs_errs");
+    expect(sflowSpl).toContain("dot3_stats_symbol_errors");
+    expect(sflowSpl.indexOf("| head 257")).toBeLessThan(
+      sflowSpl.indexOf("| table "),
+    );
+    expect(sflowSpl.toLowerCase()).not.toMatch(/\bhttp_url\b/);
+    expect(sflowSpl.toLowerCase()).not.toMatch(/\bsrc_user\b/);
+    expect(sflowSpl.toLowerCase()).not.toMatch(/\bdest_user\b/);
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("interface_health", sflowSpl),
+    ).not.toThrow();
+
+    const sflowRows = readFileSync(
+      "fixtures/protocols/interface_health/sflow_phy.ndjson",
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const directNormalized = sflowRows.map((r) => normalizeSflowPhyRow(r)!);
+    expect(directNormalized).toHaveLength(2);
+    expect(directNormalized[1].device).toBe("198.18.132.11");
+
+    // Mock search results post SPL eval (`host=coalesce(host, exporter_ip) | table ...`)
+    const projectedSflowRows = sflowRows.map((r) => ({
+      ...r,
+      host: r.host ?? r.exporter_ip,
+    }));
+    const search = vi.fn().mockResolvedValueOnce({
+      rows: projectedSflowRows,
+      warnings: [],
+      errors: [],
+    });
+
+    const res = await investigateInterfaceHealth(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          index: "netflow",
+          extra: { sourceKind: "sflow_phy" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(res.rows).toHaveLength(2);
+    const faulty = res.rows.find((r) => r.device === "leaf-sflow-01")!;
+    expect(faulty.fcsErrors).toBe(12);
+    expect(faulty.symbolErrors).toBe(3);
+    expect(faulty.totalErrors).toBe(15);
+    expect(faulty.attention).toBe(true);
+    expect(faulty.reasons[0]).toContain("FCS errors");
+    const clean = res.rows.find((r) => r.device === "198.18.132.11")!;
+    expect(clean.fcsErrors).toBe(0);
+    expect(clean.symbolErrors).toBe(0);
+    expect(clean.status).toBe("ok");
+
+    const ifIndexOnly = normalizeSflowPhyRow({
+      _time: EARLIEST + 30,
+      exporter_ip: "198.18.132.12",
+      interface_index: 42,
+      dot3_stats_fcs_errs: 7,
+      dot3_stats_symbol_errors: 2,
+    })!;
+    expect(ifIndexOnly.device).toBe("198.18.132.12");
+    expect(ifIndexOnly.interface).toBe("ifIndex-42");
+    expect(ifIndexOnly.fcsErrors).toBe(7);
+    expect(ifIndexOnly.symbolErrors).toBe(2);
+  });
+
+  it("7. fails closed as not_covered for unqualified arista_telemetry without issuing invented searches", async () => {
+    const search = vi.fn();
+    const res = await investigateInterfaceHealth(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          index: "arista_cvp",
+          extra: { sourceKind: "arista_telemetry" },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(search).not.toHaveBeenCalled();
+    expect(res.verdictStatus).toBe("not_covered");
+    expect(res.coverageStatus).toBe("not_covered");
+    expect(res.verdict).toMatch(/Arista Telemetry.*1918.*unqualified/i);
+  });
+
+  it("fails closed as not_covered for unqualified cisco_os and gnmi without issuing invented searches", async () => {
+    for (const kind of ["cisco_os", "gnmi"] as const) {
+      const search = vi.fn();
+      const res = await investigateInterfaceHealth(
+        { search },
+        makeRequest(),
+        makeConfig([
+          makeProfile({
+            index: "otel_metrics",
+            extra: { sourceKind: kind },
+          }),
+        ]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+      expect(search).not.toHaveBeenCalled();
+      expect(res.verdictStatus).toBe("not_covered");
+      expect(res.coverageStatus).toBe("not_covered");
+      expect(res.verdict.toLowerCase()).toMatch(/unqualified|not covered/);
+    }
+  });
+
+  it("spies protocolConfigClient.readProtocolProfileDocument during recheck for new sourceKinds", async () => {
+    const spy = vi
+      .spyOn(protocolConfigClient, "readProtocolProfileDocument")
+      .mockResolvedValue({
+        version: 1,
+        profiles: [
+          makeProfile({
+            index: "netflow",
+            extra: { sourceKind: "sflow_phy" },
+          }),
+        ],
+      });
+    try {
+      const config = await import("../../shared/runner").then((m) =>
+        m.readProtocolConfiguration({
+          interface_health: validateInterfaceHealthExtra,
+        }),
+      );
+      const res = await investigateInterfaceHealth(
+        {
+          search: vi.fn().mockResolvedValue({
+            rows: [
+              {
+                _time: EARLIEST + 10,
+                host: "sw1",
+                sourcetype: "stream:sflow",
+                interface_name: "Eth1/1",
+                dot3_stats_fcs_errs: 0,
+                dot3_stats_symbol_errors: 0,
+              },
+            ],
+            warnings: [],
+            errors: [],
+          }),
+        },
+        makeRequest(),
+        config,
+        new AbortController().signal,
+      );
+      expect(spy).toHaveBeenCalled();
+      expect(res.rows).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

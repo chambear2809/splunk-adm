@@ -599,6 +599,13 @@ it.each([
   { profile: "meraki_ms390_ipfix", vpn_id: "", routing_domain: "" },
   { profile: "aci_leaf_netflow", vpn_id: "", routing_domain: "" },
   { profile: "vmware_vds_ipfix", vpn_id: "", routing_domain: "" },
+  { profile: "vmware_nsx_ipfix", vpn_id: "", routing_domain: "" },
+  {
+    source: "stream_sflow",
+    profile: "sflow_switch",
+    vpn_id: "",
+    routing_domain: "",
+  },
   {
     profile: "standard_netflow",
     observation_domain_present: "0",

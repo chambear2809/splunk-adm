@@ -1,6 +1,10 @@
 import { literal } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import {
+  buildMultiVendorSyslogSearches,
+  normalizeMultiVendorSyslogRow,
+} from "../../shared/adapters/multiVendorSyslog";
+import {
   buildSyslogStateSearch,
   normalizeSyslogRow,
 } from "../../shared/adapters/nxosSyslog";
@@ -21,6 +25,13 @@ import type {
 import { buildAllowedFieldsClause } from "../../shared/fields";
 import { formatCount } from "../../shared/format";
 import {
+  buildBoundedMstatsSummarySpl,
+  runBoundedMetricsSummary,
+  type BoundedMetricsSummaryOptions,
+  type MetricFilterClause,
+  type MetricSeriesSpec,
+} from "../../shared/metricsRunner";
+import {
   buildDmeDispatchBounds,
   buildDmeSnapshotWindowPredicate,
   dmePreDedupLimit,
@@ -29,6 +40,7 @@ import {
   selectActiveProfiles,
   withProtocolConfigRecheck,
   type ProtocolRow,
+  qualifyVerdictForDegradedSources,
 } from "../../shared/runner";
 import {
   checkStreamEstimateMode,
@@ -36,6 +48,7 @@ import {
 } from "../../shared/streamReadiness";
 import {
   DEFAULT_L2_CONTROL_THRESHOLDS,
+  L2_CONTROL_SOURCE_KINDS,
   validateL2ControlExtra,
   type L2ControlExtraConfig,
   type L2ControlSourceKind,
@@ -44,6 +57,7 @@ import {
 
 export {
   DEFAULT_L2_CONTROL_THRESHOLDS,
+  L2_CONTROL_SOURCE_KINDS,
   validateL2ControlExtra,
   type L2ControlExtraConfig,
   type L2ControlSourceKind,
@@ -235,6 +249,207 @@ export function buildL2DmeSearch(options: {
   );
 }
 
+export const SC4SNMP_L2_METRICS: readonly MetricSeriesSpec[] = [
+  {
+    metric: "sc4snmp.BRIDGE-MIB.dot1dBasePort",
+    agg: "latest",
+    alias: "dot1dBasePort",
+  },
+] as const;
+
+export function buildL2Sc4snmpSummaryOptions(options: {
+  profile: BaseProtocolProfile;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): Omit<BoundedMetricsSummaryOptions, "signal" | "keySuffix"> {
+  const filters: MetricFilterClause[] = [];
+  if (options.filter?.device) {
+    filters.push({
+      field: "host",
+      op: "=",
+      values: [options.filter.device],
+    });
+  }
+  if (options.filter?.iface) {
+    filters.push({
+      field: "interface",
+      op: "=",
+      values: [options.filter.iface],
+    });
+  }
+  return {
+    lens: "l2_control",
+    profile: options.profile,
+    metrics: SC4SNMP_L2_METRICS,
+    dimensions: [
+      "host",
+      "interface",
+      "vlan",
+      "dot1dBasePortIfIndex",
+      "lldpRemSysName",
+      "lldpRemPortId",
+    ],
+    ...(filters.length ? { filters } : {}),
+    rankBy: "dot1dBasePort",
+    earliest: options.earliest,
+    latest: options.latest,
+    maxRows: Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))),
+  };
+}
+
+export function buildL2Sc4snmpSummarySpl(options: {
+  profile?: BaseProtocolProfile;
+  index?: string;
+  earliest: number;
+  latest: number;
+  filter?: ProtocolFilter;
+  maxRows?: number;
+}): string {
+  const profile: BaseProtocolProfile = options.profile ?? {
+    id: "sc4snmp-l2",
+    source: "protocol_l2_control",
+    lens: "l2_control",
+    scope: "default",
+    index: options.index ?? "netmetrics",
+    observer: "sc4snmp",
+    validFrom: options.earliest,
+    validUntil: options.latest,
+  };
+  return buildBoundedMstatsSummarySpl(
+    buildL2Sc4snmpSummaryOptions({
+      profile,
+      earliest: options.earliest,
+      latest: options.latest,
+      filter: options.filter,
+      maxRows: options.maxRows,
+    }),
+  );
+}
+
+/**
+ * Builds bounded, privacy-safe SC4S Arista EOS (`MLAG`/`STP`/`LACP`) and
+ * Juniper Junos (`l2ald`) operational syslog searches via `multiVendorSyslog.ts`.
+ */
+export function buildL2MultiVendorSyslogSearches(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): Array<{ family: string; spl: string }> {
+  return buildMultiVendorSyslogSearches({
+    index: options.index,
+    sourcetypes: ["arista:eos", "juniper:junos:structured"],
+    device: options.filter?.device,
+    maxRows: options.maxRows,
+  });
+}
+
+export const INFOBLOX_DHCP_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "src_ip",
+  "dest_ip",
+  "src_mac",
+  "client_mac",
+  "dhcp_message_type",
+  "message_type",
+  "yiaddr",
+  "lease_time",
+  "infoblox_dhcp",
+  "syslog_msg",
+  "descr",
+] as const;
+
+/**
+ * UNQUALIFIED (Splunkbase 7473 pending authenticated download): builds a
+ * bounded, allowlisted SPL query for `sourcetype="infoblox:dhcp"` with
+ * `| head <maxRows + 1>` before `| table` and zero invented pool-percent fields.
+ */
+export function buildInfobloxDhcpSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const predicates: string[] = [`index=${index}`, 'sourcetype="infoblox:dhcp"'];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR dest_ip="${dev}")`);
+  }
+  if (options.filter?.src) {
+    const src = literal(options.filter.src, 128);
+    predicates.push(
+      `(src_ip="${src}" OR src_mac="${src}" OR client_mac="${src}")`,
+    );
+  }
+  if (options.filter?.dst) {
+    const dst = literal(options.filter.dst, 128);
+    predicates.push(`(dest_ip="${dst}" OR yiaddr="${dst}")`);
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const tableClause = buildAllowedFieldsClause(
+    "l2_control",
+    INFOBLOX_DHCP_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${tableClause}`;
+}
+
+export const WIN_DHCP_PROJECTED_FIELDS = [
+  "_time",
+  "host",
+  "sourcetype",
+  "dhcp_type",
+  "duid",
+  "iaaddr",
+  "lease_end",
+  "src_mac",
+  "src_ip",
+  "dest_ip",
+  "dhcp_message_type",
+  "message_type",
+  "syslog_msg",
+  "descr",
+] as const;
+
+/**
+ * UNQUALIFIED (Splunkbase 742 pending authenticated download): builds a
+ * bounded, allowlisted SPL query for Windows DHCP (`DhcpSrvLog`) and DHCPv6
+ * (`Dhcpv6SrvLog`), projecting only allowlisted fields and never user names.
+ */
+export function buildWinDhcpSearch(options: {
+  index: string;
+  filter?: ProtocolFilter;
+  maxRows: number;
+}): string {
+  const index = literal(options.index, 80);
+  const predicates: string[] = [
+    `index=${index}`,
+    '(sourcetype="DhcpSrvLog" OR sourcetype="Dhcpv6SrvLog")',
+  ];
+  if (options.filter?.device) {
+    const dev = literal(options.filter.device, 128);
+    predicates.push(`(host="${dev}" OR dest_ip="${dev}")`);
+  }
+  if (options.filter?.src) {
+    const src = literal(options.filter.src, 128);
+    predicates.push(
+      `(src_ip="${src}" OR src_mac="${src}" OR iaaddr="${src}" OR duid="${src}")`,
+    );
+  }
+  if (options.filter?.dst) {
+    const dst = literal(options.filter.dst, 128);
+    predicates.push(`(dest_ip="${dst}" OR iaaddr="${dst}")`);
+  }
+  const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
+  const tableClause = buildAllowedFieldsClause(
+    "l2_control",
+    WIN_DHCP_PROJECTED_FIELDS,
+  );
+  return `search ${predicates.join(" ")} | head ${headLimit} ${tableClause}`;
+}
+
 /**
  * Builds a safe `literal()`-quoted Splunk Search URL for raw events of a selected L2 item.
  */
@@ -248,27 +463,42 @@ export function buildL2ControlRawEventsUrl(options: {
   latest: number;
 }): string {
   const index = literal(options.index, 80);
-  const safeSourcetypes = options.sourcetypes.length
-    ? options.sourcetypes.map((st) => `sourcetype="${literal(st, 64)}"`)
-    : [];
-  const stClause =
-    safeSourcetypes.length === 1
-      ? safeSourcetypes[0]
-      : safeSourcetypes.length > 1
-        ? `(${safeSourcetypes.join(" OR ")})`
-        : "";
   const dev = literal(options.device, 128);
-  const deviceClause =
-    options.subsystem === "DHCP"
-      ? `(host="${dev}" OR dest_ip="${dev}")`
-      : `host="${dev}"`;
-  const subjectTerm =
-    options.subject &&
-    options.subject !== "default" &&
-    options.subject !== "switch"
-      ? ` "${literal(options.subject, 128)}"`
-      : "";
-  const q = `search index=${index}${stClause ? ` ${stClause}` : ""} ${deviceClause}${subjectTerm}`;
+  let q: string;
+  if (options.sourcetypes.includes("sc4snmp:metric")) {
+    const ifaceFilter =
+      options.subject &&
+      options.subject !== "switch" &&
+      options.subject !== "default" &&
+      !options.subject.startsWith("vlan-") &&
+      !options.subject.startsWith("port-")
+        ? ` AND interface="${literal(options.subject, 64)}"`
+        : "";
+    q = `| mstats fillnull_value="-" latest("sc4snmp.BRIDGE-MIB.dot1dBasePort") AS dot1dBasePort WHERE index=${index} AND host="${dev}"${ifaceFilter} BY host interface vlan dot1dBasePortIfIndex lldpRemSysName lldpRemPortId`;
+  } else {
+    const safeSourcetypes = options.sourcetypes.length
+      ? options.sourcetypes.map((st) => `sourcetype="${literal(st, 64)}"`)
+      : [];
+    const stClause =
+      safeSourcetypes.length === 1
+        ? safeSourcetypes[0]
+        : safeSourcetypes.length > 1
+          ? `(${safeSourcetypes.join(" OR ")})`
+          : "";
+    const deviceClause =
+      options.subsystem === "DHCP"
+        ? `(host="${dev}" OR dest_ip="${dev}")`
+        : `host="${dev}"`;
+    const subjectTerm =
+      options.subject &&
+      options.subject !== "default" &&
+      options.subject !== "switch" &&
+      options.subject !== "dhcpv4" &&
+      options.subject !== "dhcpv6"
+        ? ` "${literal(options.subject, 128)}"`
+        : "";
+    q = `search index=${index}${stClause ? ` ${stClause}` : ""} ${deviceClause}${subjectTerm}`;
+  }
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -277,11 +507,30 @@ export function buildL2ControlRawEventsUrl(options: {
   return `/app/splunk_adm/search?${params.toString()}`;
 }
 
+export type L2RowSourceKind =
+  | "stream_dhcp"
+  | "syslog"
+  | "dme"
+  | "sc4snmp_metrics"
+  | "multi_vendor_syslog"
+  | "infoblox_dhcp"
+  | "win_dhcp"
+  | "mixed";
+
+export type L2SourceFamily =
+  | "stream"
+  | "syslog"
+  | "dme"
+  | "sc4snmp_metrics"
+  | "multi_vendor_syslog"
+  | "infoblox_dhcp"
+  | "win_dhcp";
+
 export interface NormalizedL2ControlEvent {
   id: string;
   timestamp: number;
   sourcetype: string;
-  sourceFamily: "stream" | "syslog" | "dme";
+  sourceFamily: L2SourceFamily;
   subsystem: L2Subsystem;
   device: string;
   subject: string;
@@ -289,11 +538,16 @@ export interface NormalizedL2ControlEvent {
   mnemonic: string;
   severity: number;
   summary: string;
+  unqualified?: boolean;
   dhcpMessageType?: string;
+  dhcpType?: string;
   clientMac?: string;
   srcIp?: string;
   destIp?: string;
   yiaddr?: string;
+  duid?: string;
+  iaaddr?: string;
+  leaseEnd?: string;
   leaseTimeSec?: number;
   vlan?: string;
   vni?: string;
@@ -304,6 +558,9 @@ export interface NormalizedL2ControlEvent {
   stpRoot?: string;
   portRole?: string;
   portState?: string;
+  lldpRemSysName?: string;
+  lldpRemPortId?: string;
+  dot1dBasePort?: string;
 }
 
 export interface L2DhcpDetails {
@@ -316,6 +573,10 @@ export interface L2DhcpDetails {
   clientMacs: string[];
   assignedIps: string[];
   leaseTimesSec: number[];
+  duids?: string[];
+  iaaddrs?: string[];
+  leaseEnds?: string[];
+  hasMessageCounts?: boolean;
 }
 
 export interface L2ControlRow {
@@ -323,6 +584,8 @@ export interface L2ControlRow {
   id: string;
   attention: boolean;
   subsystem: L2Subsystem;
+  sourceKind: L2RowSourceKind;
+  unqualified?: boolean;
   device: string;
   subject: string;
   sourcetypes: string[];
@@ -343,6 +606,9 @@ export interface L2ControlRow {
   stpRoot?: string;
   portRole?: string;
   portState?: string;
+  lldpRemSysName?: string;
+  lldpRemPortId?: string;
+  dot1dBasePort?: string;
 }
 
 export interface L2ControlInvestigationResult {
@@ -359,7 +625,16 @@ export interface L2ControlInvestigationResult {
   matrixCells: ProtocolMatrixCell[];
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
-  sourceMode: "stream_only" | "syslog_only" | "dme_only" | "mixed" | "none";
+  sourceMode:
+    | "stream_only"
+    | "syslog_only"
+    | "dme_only"
+    | "sc4snmp_metrics"
+    | "multi_vendor_syslog"
+    | "infoblox_dhcp"
+    | "win_dhcp"
+    | "mixed"
+    | "none";
   streamReadiness?: StreamReadinessEntry;
   bannerState?:
     | "empty"
@@ -512,9 +787,11 @@ function classifyL2SyslogEvent(
   } else if (
     domain === "port_channel" ||
     cat === "LACP" ||
+    cat === "MLAG" ||
     cat === "ETH_PORT_CHANNEL" ||
     cat === "EC" ||
     mnem.includes("LACP") ||
+    mnem.includes("MLAG") ||
     mnem.includes("PORT_CHANNEL") ||
     mnem.includes("FOP_") ||
     mnem.includes("BUNDLE")
@@ -533,6 +810,22 @@ function classifyL2SyslogEvent(
     subsystem = "ARP";
   } else if (cat === "LLDP" || mnem.includes("LLDP")) {
     subsystem = "LLDP";
+  } else if (cat === "L2ALD") {
+    if (/(STP|SPANNING|BPDU|TCN|ROOT)/.test(`${mnem} ${upperMsg}`)) {
+      subsystem = "STP";
+    } else if (
+      /(LACP|LAG|MLAG|MC_AE|BUNDLE|\bAE\d)/.test(`${mnem} ${upperMsg}`)
+    ) {
+      subsystem = "LACP";
+    } else if (/LLDP/.test(`${mnem} ${upperMsg}`)) {
+      subsystem = "LLDP";
+    } else if (
+      /(ARP|MAC_MOVE|MAC_LIMIT|DUP_MAC|DUPLICATE)/.test(`${mnem} ${upperMsg}`)
+    ) {
+      subsystem = "ARP";
+    } else if (/DHCP/.test(`${mnem} ${upperMsg}`)) {
+      subsystem = "DHCP";
+    }
   }
 
   if (!subsystem) return undefined;
@@ -562,25 +855,28 @@ function classifyL2SyslogEvent(
 
   if (subsystem === "LACP") {
     const isHealthyUp =
-      /(PORT_CHANNEL_UP|PORT_UP|BUNDLE_UP|ADDED|OPER_UP|LINK_UP)/.test(mnem) &&
-      severity >= 5;
+      /(PORT_CHANNEL_UP|PORT_UP|BUNDLE_UP|ADDED|OPER_UP|LINK_UP|PEER_UP|MLAG_UP|ACTIVE)/.test(
+        mnem,
+      ) && severity >= 5;
     const isDrop =
       !isHealthyUp &&
       (severity <= 4 ||
-        /(SUSPEND|DOWN|DROP|REMOVE|DETACH|MISMATCH|TIMEOUT|EXPIRE|ERR_DISABLE|FAIL|PARTNER_TIMEOUT|NO_PARTNER|HOT_STANDBY)/.test(
+        /(SUSPEND|DOWN|DROP|REMOVE|DETACH|MISMATCH|TIMEOUT|EXPIRE|ERR_DISABLE|FAIL|PARTNER_TIMEOUT|NO_PARTNER|HOT_STANDBY|SPLIT_BRAIN|PEER_DOWN|INCONSISTENT)/.test(
           mnem,
         ) ||
-        /(SUSPENDED|DOWN|TIMEOUT|DETACHED|REMOVED)/.test(upperMsg));
+        /(SUSPENDED|DOWN|TIMEOUT|DETACHED|REMOVED|SPLIT|INCONSISTENT)/.test(
+          upperMsg,
+        ));
     return { subsystem, anomaly: isDrop };
   }
 
   if (subsystem === "ARP") {
     const isDupOrDrop =
       severity <= 4 ||
-      /(DUP|CONFLICT|ERR|DISABLE|DROP|VIOLATION|DENY|POISON|INVALID)/.test(
+      /(DUP|CONFLICT|ERR|DISABLE|DROP|VIOLATION|DENY|POISON|INVALID|MAC_MOVE|MAC_LIMIT)/.test(
         mnem,
       ) ||
-      /(DUPLICATE|CONFLICT|DROPPED)/.test(upperMsg);
+      /(DUPLICATE|CONFLICT|DROPPED|MAC MOVE|MAC LIMIT)/.test(upperMsg);
     return { subsystem, anomaly: isDupOrDrop };
   }
 
@@ -592,16 +888,350 @@ function classifyL2SyslogEvent(
 }
 
 /**
+ * Normalizes one SC4SNMP LLDP-MIB / BRIDGE-MIB `| mstats` row.
+ * Missing BRIDGE STP state never fakes a root bridge; LLDP neighbor presence is informational.
+ */
+export function normalizeL2Sc4snmpRow(
+  row: ProtocolRow,
+  indexInBatch: number,
+  fallbackTimestamp?: number,
+): NormalizedL2ControlEvent | undefined {
+  const host = asString(row.host);
+  if (!host) return undefined;
+
+  const lldpRemSysName = asString(row.lldpRemSysName) || undefined;
+  const lldpRemPortId = asString(row.lldpRemPortId) || undefined;
+  const dot1dBasePort = asString(row.dot1dBasePort) || undefined;
+  const stpRoot = asString(row.stp_root ?? row.root_bridge) || undefined;
+  const portState = asString(row.port_state) || undefined;
+
+  if (
+    !lldpRemSysName &&
+    !lldpRemPortId &&
+    !dot1dBasePort &&
+    !stpRoot &&
+    !portState
+  ) {
+    return undefined;
+  }
+
+  const timestamp = asEpochSeconds(row._time) ?? fallbackTimestamp ?? 0;
+  const iface = asString(row.interface) || undefined;
+  const vlan = asString(row.vlan_id ?? row.vlan) || undefined;
+  const srcMac = asString(row.src_mac) || undefined;
+
+  const hasLldp = Boolean(lldpRemSysName || lldpRemPortId);
+  const hasExplicitStp = Boolean(stpRoot || portState);
+  const subsystem: L2Subsystem = hasLldp
+    ? "LLDP"
+    : hasExplicitStp
+      ? "STP"
+      : "LLDP";
+
+  const subject =
+    iface ||
+    (dot1dBasePort ? `port-${dot1dBasePort}` : undefined) ||
+    (vlan ? normalizeVlanLabel(vlan) : undefined) ||
+    "switch";
+
+  const summaryParts: string[] = [];
+  if (hasLldp) {
+    summaryParts.push(
+      `LLDP neighbor ${lldpRemSysName ?? "unknown"}${lldpRemPortId ? ` (${lldpRemPortId})` : ""}`,
+    );
+    if (iface) summaryParts.push(`on ${iface}`);
+    if (dot1dBasePort) summaryParts.push(`bridgePort ${dot1dBasePort}`);
+  } else if (hasExplicitStp) {
+    summaryParts.push(
+      `BRIDGE STP${stpRoot ? ` root ${stpRoot}` : ""}${portState ? ` state ${portState}` : ""}`,
+    );
+  } else {
+    summaryParts.push(`BRIDGE port ${dot1dBasePort}`);
+  }
+
+  return {
+    id: `sc4snmp:${host}:${subject}:${timestamp}:${indexInBatch}`,
+    timestamp,
+    sourcetype: asString(row.sourcetype) || "sc4snmp:metric",
+    sourceFamily: "sc4snmp_metrics",
+    subsystem,
+    device: host,
+    subject,
+    anomaly: false,
+    mnemonic: hasLldp
+      ? "SNMP_LLDP_NEIGHBOR"
+      : hasExplicitStp
+        ? "SNMP_BRIDGE_STP"
+        : "SNMP_BRIDGE_PORT",
+    severity: 6,
+    summary: summaryParts.join(" · "),
+    ...(iface ? { memberInterface: iface } : {}),
+    ...(vlan ? { vlan } : {}),
+    ...(srcMac ? { clientMac: srcMac } : {}),
+    ...(stpRoot ? { stpRoot } : {}),
+    ...(portState ? { portState } : {}),
+    ...(lldpRemSysName ? { lldpRemSysName } : {}),
+    ...(lldpRemPortId ? { lldpRemPortId } : {}),
+    ...(dot1dBasePort ? { dot1dBasePort } : {}),
+  };
+}
+
+function normalizeInfobloxDhcpRow(
+  row: ProtocolRow,
+  indexInBatch: number,
+  timestamp: number,
+): NormalizedL2ControlEvent {
+  const host = asString(row.host) || asString(row.dest_ip) || "infoblox-dhcp";
+  const srcIp = asString(row.src_ip) || undefined;
+  const destIp = asString(row.dest_ip) || undefined;
+  const clientMac = asString(row.client_mac ?? row.src_mac) || undefined;
+  const yiaddr = asString(row.yiaddr) || undefined;
+  const leaseTimeSec = asFiniteNumber(row.lease_time);
+  const vlan = asString(row.vlan_id ?? row.vlan) || undefined;
+  const rawType = asString(row.dhcp_message_type ?? row.message_type);
+  const infoText = [
+    asString(row.infoblox_dhcp),
+    asString(row.syslog_msg),
+    asString(row.descr),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const msgType = normalizeDhcpMessageType(rawType || infoText);
+  const isPoolExhaustion =
+    /no free leases|pool exhaust|scope full|no available leases/i.test(
+      infoText,
+    );
+  const isFailoverSync =
+    /failover peer(?:\s+sync|\s+out\s+of\s+sync|\s+down|\s+conflict|\s+interrupted|\s+communications)|peer sync/i.test(
+      infoText,
+    );
+  const isNak =
+    msgType === "NAK" ||
+    msgType === "DECLINE" ||
+    /\b(?:DHCP)?NAK\b|\bNACK\b/i.test(infoText);
+  const anomaly = isNak || isPoolExhaustion || isFailoverSync;
+  const mnemonic = isPoolExhaustion
+    ? "INFOBLOX_NO_FREE_LEASES"
+    : isFailoverSync
+      ? "INFOBLOX_FAILOVER_SYNC"
+      : msgType !== "EVENT"
+        ? `INFOBLOX_DHCP_${msgType}`
+        : "INFOBLOX_DHCP_EVENT";
+
+  const summaryParts = [
+    isPoolExhaustion
+      ? "Infoblox DHCP no free leases"
+      : isFailoverSync
+        ? "Infoblox DHCP failover peer sync"
+        : `Infoblox DHCP ${msgType}`,
+  ];
+  if (clientMac) summaryParts.push(`client ${clientMac}`);
+  if (yiaddr && yiaddr !== "0.0.0.0") summaryParts.push(`ip ${yiaddr}`);
+  if (
+    infoText &&
+    !summaryParts[0].toLowerCase().includes(infoText.toLowerCase())
+  ) {
+    summaryParts.push(infoText.slice(0, 140));
+  }
+
+  return {
+    id: `infoblox:${host}:${timestamp}:${indexInBatch}`,
+    timestamp,
+    sourcetype: "infoblox:dhcp",
+    sourceFamily: "infoblox_dhcp",
+    subsystem: "DHCP",
+    device: host,
+    subject: vlan ? normalizeVlanLabel(vlan) : "default",
+    anomaly,
+    mnemonic,
+    severity: anomaly ? 3 : 6,
+    summary: summaryParts.join(" · ").slice(0, 240),
+    unqualified: true,
+    ...(rawType || isNak ? { dhcpMessageType: msgType } : {}),
+    ...(clientMac ? { clientMac } : {}),
+    ...(srcIp ? { srcIp } : {}),
+    ...(destIp ? { destIp } : {}),
+    ...(yiaddr && yiaddr !== "0.0.0.0" ? { yiaddr } : {}),
+    ...(leaseTimeSec !== undefined && leaseTimeSec >= 0
+      ? { leaseTimeSec }
+      : {}),
+    ...(vlan ? { vlan } : {}),
+  };
+}
+
+function normalizeWinDhcpMessageType(raw: string): string {
+  const upper = raw.toUpperCase();
+  if (!upper) return "EVENT";
+  if (upper.includes("NAK") || upper.includes("NACK")) return "NAK";
+  if (upper.includes("DECLINE")) return "DECLINE";
+  if (upper.includes("SOLICIT") || upper.includes("DISCOVER"))
+    return "DISCOVER";
+  if (upper.includes("ADVERTISE") || upper.includes("OFFER")) return "OFFER";
+  if (upper.includes("REPLY") || upper.includes("ACK")) return "ACK";
+  if (
+    upper.includes("REQUEST") ||
+    upper.includes("RENEW") ||
+    upper.includes("REBIND")
+  )
+    return "REQUEST";
+  if (upper.includes("RELEASE")) return "RELEASE";
+  if (upper.includes("INFORM")) return "INFORM";
+  return normalizeDhcpMessageType(raw);
+}
+
+function normalizeWinDhcpRow(
+  row: ProtocolRow,
+  indexInBatch: number,
+  timestamp: number,
+  sourcetype: "DhcpSrvLog" | "Dhcpv6SrvLog",
+): NormalizedL2ControlEvent {
+  const host = asString(row.host) || asString(row.dest_ip) || "win-dhcp";
+  const srcIp = asString(row.src_ip) || undefined;
+  const destIp = asString(row.dest_ip) || undefined;
+  const clientMac = asString(row.src_mac ?? row.client_mac) || undefined;
+  const duid = asString(row.duid) || undefined;
+  const iaaddr = asString(row.iaaddr) || undefined;
+  const leaseEnd = asString(row.lease_end) || undefined;
+  const dhcpTypeRaw = asString(
+    row.dhcp_type ?? row.dhcp_message_type ?? row.message_type,
+  );
+  const infoText = [dhcpTypeRaw, asString(row.syslog_msg), asString(row.descr)]
+    .filter(Boolean)
+    .join(" ");
+  const isV6 =
+    sourcetype === "Dhcpv6SrvLog" || Boolean(duid) || Boolean(iaaddr);
+  const msgType = normalizeWinDhcpMessageType(dhcpTypeRaw || infoText);
+  const isScopeExhaustion =
+    /scope\s*(?:exhaust|full)|no\s+free\s+leases|no\s+ip\s+addresses\s+available|address\s+pool\s+exhaust|exhausted|dhcp_scope_full/i.test(
+      infoText,
+    );
+  const isNak =
+    msgType === "NAK" ||
+    msgType === "DECLINE" ||
+    /\b(?:DHCP)?NAK\b|\bNACK\b/i.test(infoText);
+  const anomaly = isNak || isScopeExhaustion;
+  const mnemonic = isScopeExhaustion
+    ? isV6
+      ? "WIN_DHCPV6_SCOPE_EXHAUSTED"
+      : "WIN_DHCP_SCOPE_EXHAUSTED"
+    : msgType !== "EVENT"
+      ? `${isV6 ? "WIN_DHCPV6" : "WIN_DHCP"}_${msgType}`
+      : isV6
+        ? "WIN_DHCPV6_EVENT"
+        : "WIN_DHCP_EVENT";
+
+  const summaryParts = [
+    isV6
+      ? `Windows DHCPv6 ${dhcpTypeRaw || msgType}`
+      : `Windows DHCP ${dhcpTypeRaw || msgType}`,
+  ];
+  if (duid) summaryParts.push(`duid ${duid}`);
+  if (iaaddr) summaryParts.push(`iaaddr ${iaaddr}`);
+  if (clientMac) summaryParts.push(`client ${clientMac}`);
+  if (leaseEnd) summaryParts.push(`lease_end ${leaseEnd}`);
+  if (isScopeExhaustion && !dhcpTypeRaw.toLowerCase().includes("exhaust")) {
+    summaryParts.push("scope exhaustion");
+  }
+
+  return {
+    id: `windhcp:${host}:${timestamp}:${indexInBatch}`,
+    timestamp,
+    sourcetype,
+    sourceFamily: "win_dhcp",
+    subsystem: "DHCP",
+    device: host,
+    subject: isV6 ? "dhcpv6" : "dhcpv4",
+    anomaly,
+    mnemonic,
+    severity: anomaly ? 3 : 6,
+    summary: summaryParts.join(" · ").slice(0, 240),
+    unqualified: true,
+    ...(dhcpTypeRaw || isNak ? { dhcpMessageType: msgType } : {}),
+    ...(dhcpTypeRaw ? { dhcpType: dhcpTypeRaw } : {}),
+    ...(clientMac ? { clientMac } : {}),
+    ...(srcIp ? { srcIp } : {}),
+    ...(destIp ? { destIp } : {}),
+    ...(iaaddr ? { yiaddr: iaaddr, iaaddr } : {}),
+    ...(duid ? { duid } : {}),
+    ...(leaseEnd ? { leaseEnd } : {}),
+  };
+}
+
+function prepareMultiVendorL2Row(row: ProtocolRow): ProtocolRow {
+  const sourcetype = asString(row.sourcetype).toLowerCase();
+  if (sourcetype === "arista:eos") {
+    if (asString(row.category) && asString(row.mnemonics)) return row;
+    const msg = asString(row.syslog_msg);
+    const match = /%([A-Za-z0-9_]+)-([0-7])-([A-Za-z0-9_]+):\s*(.+)/.exec(msg);
+    if (match) {
+      return {
+        ...row,
+        category: asString(row.category) || match[1].toUpperCase(),
+        severity_id: row.severity_id ?? match[2],
+        mnemonics: asString(row.mnemonics) || match[3].toUpperCase(),
+        syslog_msg: match[4],
+      };
+    }
+  }
+  if (sourcetype === "juniper:junos:structured") {
+    if (asString(row.category) && asString(row.mnemonics)) return row;
+    const msg = asString(row.syslog_msg);
+    const daemon = asString(row.daemon);
+    const match =
+      /(?:^|\s)(rpd|chassisd|l2ald|mib2d|bfdd)(?:(?:\[\d+\])?:\s*([A-Z0-9_]+):\s*(.+)|\s+(?:\d+|-)\s+([A-Z0-9_]+)\s+(?:\[[^\]]*\]\s*)?(.+))/.exec(
+        msg,
+      );
+    if (match) {
+      return {
+        ...row,
+        category: asString(row.category) || daemon || match[1].toLowerCase(),
+        mnemonics: asString(row.mnemonics) || match[2] || match[4],
+        syslog_msg: match[3] || match[5] || msg,
+      };
+    }
+    if (daemon && !asString(row.category)) {
+      return { ...row, category: daemon };
+    }
+  }
+  return row;
+}
+
+/**
  * Normalizes one row from `stream:dhcp`, `stream:arp`, NX-OS/ACI syslog (`cisco:ios`,
- * `cisco:dc:nexus9k:syslog`, `cisco:aci`, `cisco:dc:aci:syslog`), or `cisco:dc:nexus9k:dme`.
+ * `cisco:dc:nexus9k:syslog`, `cisco:aci`, `cisco:dc:aci:syslog`), `cisco:dc:nexus9k:dme`,
+ * SC4SNMP LLDP/BRIDGE-MIB metrics, SC4S Arista/Juniper L2 syslog, or UNQUALIFIED
+ * `infoblox:dhcp` / `DhcpSrvLog` / `Dhcpv6SrvLog`.
  */
 export function normalizeL2ControlRow(
   row: ProtocolRow,
   indexInBatch: number,
 ): NormalizedL2ControlEvent | undefined {
   const sourcetype = asString(row.sourcetype).toLowerCase();
+
+  if (
+    sourcetype === "sc4snmp:metric" ||
+    row.lldpRemSysName !== undefined ||
+    row.lldpRemPortId !== undefined ||
+    row.dot1dBasePort !== undefined
+  ) {
+    return normalizeL2Sc4snmpRow(row, indexInBatch);
+  }
+
   const timestamp = asEpochSeconds(row._time);
   if (!timestamp) return undefined;
+
+  if (sourcetype === "infoblox:dhcp") {
+    return normalizeInfobloxDhcpRow(row, indexInBatch, timestamp);
+  }
+
+  if (sourcetype === "dhcpsrvlog" || sourcetype === "dhcpv6srvlog") {
+    return normalizeWinDhcpRow(
+      row,
+      indexInBatch,
+      timestamp,
+      sourcetype === "dhcpv6srvlog" ? "Dhcpv6SrvLog" : "DhcpSrvLog",
+    );
+  }
 
   if (sourcetype === "stream:dhcp") {
     const msgType = normalizeDhcpMessageType(
@@ -792,7 +1422,53 @@ export function normalizeL2ControlRow(
     };
   }
 
-  // Otherwise delegate syslog normalization to shared nxosSyslog.ts
+  if (
+    sourcetype === "arista:eos" ||
+    sourcetype === "juniper:junos:structured"
+  ) {
+    const mvEv = normalizeMultiVendorSyslogRow(
+      prepareMultiVendorL2Row(row),
+      indexInBatch,
+    );
+    if (!mvEv) return undefined;
+    const classified = classifyL2SyslogEvent(
+      mvEv.category,
+      mvEv.mnemonic,
+      mvEv.domain,
+      mvEv.summary,
+      mvEv.severity,
+    );
+    if (!classified) return undefined;
+
+    const subject = extractSubjectFromSyslog(mvEv.summary, row) ?? "switch";
+    const vlan = asString(row.vlan_id ?? row.vlan) || undefined;
+    const portChannel =
+      asString(row.port_channel) ||
+      (/^(?:po|port-channel)/i.test(subject) ? subject : undefined);
+    const memberInterface =
+      asString(row.member_interface) || mvEv.interface || undefined;
+    const stpRoot = asString(row.stp_root ?? row.root_bridge) || undefined;
+
+    return {
+      id: `mv:${mvEv.id}`,
+      timestamp: mvEv.timestamp,
+      sourcetype,
+      sourceFamily: "multi_vendor_syslog",
+      subsystem: classified.subsystem,
+      device: mvEv.host,
+      subject,
+      anomaly: classified.anomaly,
+      mnemonic: mvEv.mnemonic,
+      severity: mvEv.severity,
+      summary: mvEv.summary,
+      ...(vlan ? { vlan } : {}),
+      ...(portChannel ? { portChannel } : {}),
+      ...(memberInterface ? { memberInterface } : {}),
+      ...(stpRoot ? { stpRoot } : {}),
+    };
+  }
+
+  // Otherwise delegate Cisco syslog normalization to shared nxosSyslog.ts
   const syslogEv = normalizeSyslogRow(row, indexInBatch);
   if (!syslogEv) return undefined;
 
@@ -843,6 +1519,7 @@ function buildSparklineBuckets(
   const counts = Array.from({ length: buckets }, () => 0);
   const populated = Array.from({ length: buckets }, () => false);
   for (const ev of events) {
+    if (ev.timestamp <= 0) continue;
     const idx = Math.min(
       buckets - 1,
       Math.max(0, Math.floor(((ev.timestamp - earliest) / span) * buckets)),
@@ -854,10 +1531,35 @@ function buildSparklineBuckets(
   return activeBuckets >= 4 ? counts : [];
 }
 
+function rowSourceKindForFamilies(
+  events: readonly NormalizedL2ControlEvent[],
+): L2RowSourceKind {
+  const families = new Set(events.map((e) => e.sourceFamily));
+  if (families.size !== 1) return "mixed";
+  const [only] = [...families];
+  switch (only) {
+    case "stream":
+      return "stream_dhcp";
+    case "syslog":
+      return "syslog";
+    case "dme":
+      return "dme";
+    case "sc4snmp_metrics":
+      return "sc4snmp_metrics";
+    case "multi_vendor_syslog":
+      return "multi_vendor_syslog";
+    case "infoblox_dhcp":
+      return "infoblox_dhcp";
+    case "win_dhcp":
+      return "win_dhcp";
+  }
+}
+
 /**
  * Pure aggregation of normalized L2 control events (`stream:dhcp`, `stream:arp`,
- * NX-OS/ACI syslog, and optional DME) into rows, KPIs, SwimlaneTimeline,
- * Device × Subsystem HeatMatrix, and a single-sentence verdict.
+ * NX-OS/ACI syslog, optional DME, SC4SNMP LLDP/BRIDGE-MIB metrics, SC4S
+ * Arista/Juniper syslog, and opt-in UNQUALIFIED Infoblox/Windows DHCP) into
+ * rows, KPIs, SwimlaneTimeline, Device × Subsystem HeatMatrix, and verdict.
  */
 export function buildL2ControlAnalysis(options: {
   events: readonly { event: NormalizedL2ControlEvent; indexName: string }[];
@@ -1051,20 +1753,25 @@ export function buildL2ControlAnalysis(options: {
     };
   }
 
-  const hasStreamEv = events.some((e) => e.event.sourceFamily === "stream");
-  const hasSyslogEv = events.some((e) => e.event.sourceFamily === "syslog");
-  const hasDmeEv = events.some((e) => e.event.sourceFamily === "dme");
-  const familyCount = [hasStreamEv, hasSyslogEv, hasDmeEv].filter(
-    Boolean,
-  ).length;
+  const families = new Set(events.map((e) => e.event.sourceFamily));
   const sourceMode: L2ControlInvestigationResult["sourceMode"] =
-    familyCount > 1
+    families.size > 1
       ? "mixed"
-      : hasStreamEv
+      : families.has("stream")
         ? "stream_only"
-        : hasSyslogEv
+        : families.has("syslog")
           ? "syslog_only"
-          : "dme_only";
+          : families.has("dme")
+            ? "dme_only"
+            : families.has("sc4snmp_metrics")
+              ? "sc4snmp_metrics"
+              : families.has("multi_vendor_syslog")
+                ? "multi_vendor_syslog"
+                : families.has("infoblox_dhcp")
+                  ? "infoblox_dhcp"
+                  : families.has("win_dhcp")
+                    ? "win_dhcp"
+                    : "none";
 
   const inferredKinds: readonly L2ControlSourceKind[] =
     activeSourceKinds?.length
@@ -1075,7 +1782,15 @@ export function buildL2ControlAnalysis(options: {
           ? ["dme"]
           : sourceMode === "syslog_only"
             ? ["syslog"]
-            : ["auto"];
+            : sourceMode === "sc4snmp_metrics"
+              ? ["sc4snmp_metrics"]
+              : sourceMode === "multi_vendor_syslog"
+                ? ["multi_vendor_syslog"]
+                : sourceMode === "infoblox_dhcp"
+                  ? ["infoblox_dhcp"]
+                  : sourceMode === "win_dhcp"
+                    ? ["win_dhcp"]
+                    : ["auto"];
 
   const hasStreamSource =
     inferredKinds.includes("stream_dhcp") || inferredKinds.includes("auto");
@@ -1083,26 +1798,44 @@ export function buildL2ControlAnalysis(options: {
     inferredKinds.includes("syslog") || inferredKinds.includes("auto");
   const hasDmeSource =
     inferredKinds.includes("dme") || inferredKinds.includes("auto");
+  const hasMultiVendorSyslogSource =
+    inferredKinds.includes("multi_vendor_syslog") ||
+    inferredKinds.includes("auto");
+  const hasSc4snmpSource =
+    inferredKinds.includes("sc4snmp_metrics") || inferredKinds.includes("auto");
+  const hasInfobloxSource = inferredKinds.includes("infoblox_dhcp");
+  const hasWinDhcpSource = inferredKinds.includes("win_dhcp");
 
   const dhcpCovered =
     hasStreamSource ||
     hasSyslogSource ||
+    hasInfobloxSource ||
+    hasWinDhcpSource ||
     events.some((e) => e.event.subsystem === "DHCP");
   const stpCovered =
     hasSyslogSource ||
     hasDmeSource ||
+    hasMultiVendorSyslogSource ||
     events.some((e) => e.event.subsystem === "STP");
   const lacpCovered =
     hasSyslogSource ||
     hasDmeSource ||
+    hasMultiVendorSyslogSource ||
     events.some((e) => e.event.subsystem === "LACP");
-  const arpLldpCovered =
+  const arpCovered =
     hasSyslogSource ||
     hasDmeSource ||
+    hasMultiVendorSyslogSource ||
     inferredKinds.includes("auto") ||
-    events.some(
-      (e) => e.event.subsystem === "ARP" || e.event.subsystem === "LLDP",
-    );
+    events.some((e) => e.event.subsystem === "ARP");
+  const lldpCovered =
+    hasSyslogSource ||
+    hasDmeSource ||
+    hasMultiVendorSyslogSource ||
+    hasSc4snmpSource ||
+    inferredKinds.includes("auto") ||
+    events.some((e) => e.event.subsystem === "LLDP");
+  const arpLldpCovered = arpCovered || lldpCovered;
 
   const grouped = new Map<
     string,
@@ -1141,9 +1874,13 @@ export function buildL2ControlAnalysis(options: {
       (a, b) => b.timestamp - a.timestamp,
     );
     const sourcetypes = [...new Set(sortedEvents.map((e) => e.sourcetype))];
+    const rowSourceKind = rowSourceKindForFamilies(sortedEvents);
+    const rowUnqualified = sortedEvents.some((e) => Boolean(e.unqualified));
     const anomalyEvents = sortedEvents.filter((e) => e.anomaly);
     const anomalyCount = anomalyEvents.length;
-    const timestamps = sortedEvents.map((e) => e.timestamp);
+    const positiveTimestamps = sortedEvents
+      .map((e) => e.timestamp)
+      .filter((t) => t > 0);
 
     let dhcpDetails: L2DhcpDetails | undefined;
     if (group.subsystem === "DHCP") {
@@ -1186,10 +1923,36 @@ export function buildL2ControlAnalysis(options: {
             .filter((l): l is number => l !== undefined && l > 0),
         ),
       ];
+      const duids = [
+        ...new Set(
+          sortedEvents
+            .map((e) => e.duid)
+            .filter((d): d is string => Boolean(d)),
+        ),
+      ];
+      const iaaddrs = [
+        ...new Set(
+          sortedEvents
+            .map((e) => e.iaaddr)
+            .filter((a): a is string => Boolean(a)),
+        ),
+      ];
+      const leaseEnds = [
+        ...new Set(
+          sortedEvents
+            .map((e) => e.leaseEnd)
+            .filter((l): l is string => Boolean(l)),
+        ),
+      ];
+      const hasMessageCounts =
+        discovers + offers + requests + acks + naks + declines > 0;
       if (
-        discovers + offers + requests + acks + naks + declines > 0 ||
+        hasMessageCounts ||
         clientMacs.length > 0 ||
-        assignedIps.length > 0
+        assignedIps.length > 0 ||
+        duids.length > 0 ||
+        iaaddrs.length > 0 ||
+        leaseEnds.length > 0
       ) {
         dhcpDetails = {
           discovers,
@@ -1201,6 +1964,10 @@ export function buildL2ControlAnalysis(options: {
           clientMacs,
           assignedIps,
           leaseTimesSec,
+          hasMessageCounts,
+          ...(duids.length ? { duids } : {}),
+          ...(iaaddrs.length ? { iaaddrs } : {}),
+          ...(leaseEnds.length ? { leaseEnds } : {}),
         };
       }
     }
@@ -1210,7 +1977,18 @@ export function buildL2ControlAnalysis(options: {
       const nakCount = dhcpDetails?.naks ?? 0;
       const declineCount = dhcpDetails?.declines ?? 0;
       const snoopAnomalies = sortedEvents.filter(
-        (e) => e.sourceFamily === "syslog" && e.anomaly,
+        (e) =>
+          (e.sourceFamily === "syslog" ||
+            e.sourceFamily === "multi_vendor_syslog") &&
+          e.anomaly,
+      ).length;
+      const poolFailoverAnomalies = sortedEvents.filter(
+        (e) =>
+          e.anomaly &&
+          e.dhcpMessageType !== "NAK" &&
+          e.dhcpMessageType !== "DECLINE" &&
+          e.sourceFamily !== "syslog" &&
+          e.sourceFamily !== "multi_vendor_syslog",
       ).length;
       if (nakCount >= thresholds.dhcpNakWarnCount) {
         reasons.push(
@@ -1225,6 +2003,11 @@ export function buildL2ControlAnalysis(options: {
       if (snoopAnomalies > 0) {
         reasons.push(
           `${snoopAnomalies} DHCP snooping ${snoopAnomalies === 1 ? "alert" : "alerts"}`,
+        );
+      }
+      if (poolFailoverAnomalies > 0) {
+        reasons.push(
+          `${poolFailoverAnomalies} DHCP pool/failover ${poolFailoverAnomalies === 1 ? "alert" : "alerts"}`,
         );
       }
     } else if (group.subsystem === "STP") {
@@ -1271,6 +2054,8 @@ export function buildL2ControlAnalysis(options: {
       id,
       attention,
       subsystem: group.subsystem,
+      sourceKind: rowSourceKind,
+      ...(rowUnqualified ? { unqualified: true } : {}),
       device: group.device,
       subject: group.subject,
       sourcetypes,
@@ -1280,8 +2065,12 @@ export function buildL2ControlAnalysis(options: {
       reasons,
       recentMnemonics,
       lastEventSummary: rep.summary,
-      firstSeen: Math.min(...timestamps),
-      lastSeen: Math.max(...timestamps),
+      ...(positiveTimestamps.length
+        ? {
+            firstSeen: Math.min(...positiveTimestamps),
+            lastSeen: Math.max(...positiveTimestamps),
+          }
+        : {}),
       indexName: group.indexName,
       ...(dhcpDetails ? { dhcpDetails } : {}),
       ...(rep.portChannel ? { portChannel: rep.portChannel } : {}),
@@ -1291,6 +2080,9 @@ export function buildL2ControlAnalysis(options: {
       ...(rep.stpRoot ? { stpRoot: rep.stpRoot } : {}),
       ...(rep.portRole ? { portRole: rep.portRole } : {}),
       ...(rep.portState ? { portState: rep.portState } : {}),
+      ...(rep.lldpRemSysName ? { lldpRemSysName: rep.lldpRemSysName } : {}),
+      ...(rep.lldpRemPortId ? { lldpRemPortId: rep.lldpRemPortId } : {}),
+      ...(rep.dot1dBasePort ? { dot1dBasePort: rep.dot1dBasePort } : {}),
     });
   }
 
@@ -1404,7 +2196,11 @@ export function buildL2ControlAnalysis(options: {
     .map((r) => `${r.subsystem} · ${r.device}`);
   const allowedLaneSet = new Set(prioritizedLanes);
   const timeline: ProtocolTimelineEvent[] = [...allNormalized]
-    .filter((ev) => allowedLaneSet.has(`${ev.subsystem} · ${ev.device}`))
+    .filter(
+      (ev) =>
+        ev.timestamp > 0 &&
+        allowedLaneSet.has(`${ev.subsystem} · ${ev.device}`),
+    )
     .sort((a, b) => a.timestamp - b.timestamp)
     .slice(0, 64)
     .map((ev) => {
@@ -1436,8 +2232,8 @@ export function buildL2ControlAnalysis(options: {
     DHCP: dhcpCovered,
     STP: stpCovered,
     LACP: lacpCovered,
-    ARP: arpLldpCovered,
-    LLDP: arpLldpCovered,
+    ARP: arpCovered,
+    LLDP: lldpCovered,
   };
 
   for (const device of matrixRows) {
@@ -1477,6 +2273,7 @@ export function buildL2ControlAnalysis(options: {
 
   // Plain-language single-sentence verdict above the fold
   const flaggedRows = rows.filter((r) => r.attention);
+  const anyUnqualified = rows.some((r) => Boolean(r.unqualified));
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
@@ -1494,8 +2291,14 @@ export function buildL2ControlAnalysis(options: {
     else missing.push("STP");
     if (subsystemCoverage.LACP) checked.push("LACP drops");
     else missing.push("LACP");
-    if (subsystemCoverage.ARP || subsystemCoverage.LLDP) {
+    if (subsystemCoverage.ARP && subsystemCoverage.LLDP) {
       checked.push("ARP/LLDP alerts");
+    } else if (subsystemCoverage.LLDP) {
+      checked.push("LLDP alerts");
+      missing.push("ARP");
+    } else if (subsystemCoverage.ARP) {
+      checked.push("ARP alerts");
+      missing.push("LLDP");
     } else {
       missing.push("ARP/LLDP");
     }
@@ -1509,6 +2312,15 @@ export function buildL2ControlAnalysis(options: {
     verdict = `${scopePrefix} steady${checkedNote}${missingNote}.`;
     verdictStatus = "ok";
   }
+  if (anyUnqualified) {
+    verdict = `${verdict.replace(/\.$/, "")} (unqualified DHCP schema pending TA extract).`;
+  }
+  ({ verdict, verdictStatus } = qualifyVerdictForDegradedSources(
+    verdict,
+    verdictStatus,
+    anyPartial,
+    outcomes,
+  ));
 
   const coverageStatus: ProtocolStatus = anyPartial ? "attention" : "ok";
   const activeCount = outcomes.filter(
@@ -1630,6 +2442,16 @@ export async function investigateL2Control(
       const runDme =
         (thresholds.sourceKind === "dme" || thresholds.sourceKind === "auto") &&
         !request.filter?.vni;
+      const runMultiVendorSyslog =
+        (thresholds.sourceKind === "multi_vendor_syslog" ||
+          thresholds.sourceKind === "auto") &&
+        !request.filter?.vni;
+      const runSc4snmpMetrics =
+        (thresholds.sourceKind === "sc4snmp_metrics" ||
+          thresholds.sourceKind === "auto") &&
+        !request.filter?.vni;
+      const runInfobloxDhcp = thresholds.sourceKind === "infoblox_dhcp";
+      const runWinDhcp = thresholds.sourceKind === "win_dhcp";
 
       if (runStream) {
         streamProfiles.push(profile);
@@ -1731,6 +2553,136 @@ export async function investigateL2Control(
           if (norm) collected.push({ event: norm, indexName: profile.index });
         });
       }
+
+      if (runMultiVendorSyslog) {
+        const mvSearches = buildL2MultiVendorSyslogSearches({
+          index: profile.index,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        for (const item of mvSearches) {
+          signal.throwIfAborted();
+          const res = await runBoundedProtocolSearch(client, {
+            lens: "l2_control",
+            profile,
+            spl: item.spl,
+            earliest: request.earliest,
+            latest: request.latest,
+            signal,
+            keySuffix: `mv_${item.family}`,
+          });
+          outcomes.push(res.outcome);
+          if (res.capped) capped = true;
+          res.rows.forEach((row, idx) => {
+            const norm = normalizeL2ControlRow(row, idx);
+            if (!norm) return;
+            if (
+              request.filter?.src &&
+              norm.subject !== request.filter.src &&
+              norm.device !== request.filter.src &&
+              !norm.summary.includes(request.filter.src)
+            ) {
+              return;
+            }
+            if (
+              request.filter?.dst &&
+              norm.subject !== request.filter.dst &&
+              norm.device !== request.filter.dst &&
+              !norm.summary.includes(request.filter.dst)
+            ) {
+              return;
+            }
+            if (
+              request.filter?.iface &&
+              norm.subject !== request.filter.iface &&
+              norm.memberInterface !== request.filter.iface
+            ) {
+              return;
+            }
+            collected.push({ event: norm, indexName: profile.index });
+          });
+        }
+      }
+
+      if (runSc4snmpMetrics) {
+        signal.throwIfAborted();
+        const summaryOpts = buildL2Sc4snmpSummaryOptions({
+          profile,
+          earliest: request.earliest,
+          latest: request.latest,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedMetricsSummary(client, {
+          ...summaryOpts,
+          signal,
+          keySuffix: "sc4snmp_summary",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        res.rows.forEach((row, idx) => {
+          const norm = normalizeL2Sc4snmpRow(row, idx, request.latest);
+          if (!norm) return;
+          if (
+            request.filter?.src &&
+            norm.clientMac !== request.filter.src &&
+            norm.subject !== request.filter.src &&
+            norm.device !== request.filter.src &&
+            !norm.summary.includes(request.filter.src)
+          ) {
+            return;
+          }
+          collected.push({ event: norm, indexName: profile.index });
+        });
+      }
+
+      if (runInfobloxDhcp) {
+        signal.throwIfAborted();
+        const spl = buildInfobloxDhcpSearch({
+          index: profile.index,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "l2_control",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          signal,
+          keySuffix: "infoblox_dhcp",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        res.rows.forEach((row, idx) => {
+          const norm = normalizeL2ControlRow(row, idx);
+          if (norm) collected.push({ event: norm, indexName: profile.index });
+        });
+      }
+
+      if (runWinDhcp) {
+        signal.throwIfAborted();
+        const spl = buildWinDhcpSearch({
+          index: profile.index,
+          filter: request.filter,
+          maxRows: 256,
+        });
+        const res = await runBoundedProtocolSearch(client, {
+          lens: "l2_control",
+          profile,
+          spl,
+          earliest: request.earliest,
+          latest: request.latest,
+          signal,
+          keySuffix: "win_dhcp",
+        });
+        outcomes.push(res.outcome);
+        if (res.capped) capped = true;
+        res.rows.forEach((row, idx) => {
+          const norm = normalizeL2ControlRow(row, idx);
+          if (norm) collected.push({ event: norm, indexName: profile.index });
+        });
+      }
     }
 
     // Check Stream Estimate mode ONLY when stream:dhcp completed with 0 rows
@@ -1750,6 +2702,7 @@ export async function investigateL2Control(
         client,
         ["dhcp", "arp"],
         signal,
+        { earliest: request.earliest, latest: request.latest },
       );
       streamReadiness =
         entries.find((e) => e.state === "estimate_only") ?? entries[0];

@@ -26,6 +26,7 @@ Synthetic checks do not qualify actual controller API collection, exporter decod
 | VMware VDS IPFIX (Stream, `vmware_vds_ipfix`) | VDS hop "Seen"; ESXi host on the Device page | VDS hop stays "Inferred". |
 | ACI `isisAdjEp` + `coopEpRec` | Evidence narrowing the ECMP spine candidates | All topology spines stay candidates. Spines are never "Seen" (no spine NetFlow). |
 | Splunk Add-on for VMware, Cisco Intersight | Nothing yet (staged; no Atlas SPL) | No effect today. |
+| Optional protocol-lens collectors (SC4S, SC4SNMP, Stream, OTel `gnmi`/`yang_grpc`/`cisco_os`) | On-demand Protocols workbenches (`adm_protocol_profiles`) | Lenses report **Not covered**. Opt-in OTel kinds stay fail-closed until live readback. |
 
 Absent sources, permissions, ambiguous identities and incomplete reads must remain explicit gaps. Never fill a live-data gap with captured demo rows. Do not create unused vendor inputs or grant broad index access just to silence a warning.
 

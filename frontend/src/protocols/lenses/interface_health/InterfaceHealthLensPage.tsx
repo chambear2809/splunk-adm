@@ -28,6 +28,7 @@ import {
   investigateInterfaceHealth,
   type InterfaceHealthInvestigationResult,
   type InterfaceHealthRow,
+  type InterfaceRawEventsSourceMode,
 } from "./adapter";
 
 export interface InterfaceHealthLensPageProps extends ProtocolLensComponentProps {
@@ -57,7 +58,7 @@ function safeRawEventsUrl(options: {
   index: string;
   device: string;
   iface: string;
-  sourceMode: "dme" | "syslog" | "mixed";
+  sourceMode: InterfaceRawEventsSourceMode;
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -172,6 +173,10 @@ export function InterfaceHealthLensPage({
     [configuration.profiles, scope],
   );
 
+  const isMetricsOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every((p) => p.extra?.sourceKind === "sc4snmp_metrics");
+
   const selectedRow = useMemo(
     () =>
       selectedItem && result
@@ -207,6 +212,7 @@ export function InterfaceHealthLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -470,15 +476,24 @@ export function InterfaceHealthLensPage({
             ? "syslog"
             : selectedRow.sourceKind === "dme_only"
               ? "dme"
-              : "mixed",
+              : selectedRow.sourceKind === "sc4snmp_metrics"
+                ? "sc4snmp_metrics"
+                : selectedRow.sourceKind === "catalyst_interface"
+                  ? "catalyst_interface"
+                  : selectedRow.sourceKind === "meraki_switch"
+                    ? "meraki_switch"
+                    : selectedRow.sourceKind === "sflow_phy"
+                      ? "sflow_phy"
+                      : "mixed",
         earliest,
         latest,
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   const handleSelectTimelineEvent = (ev: ProtocolTimelineEvent) => {
     if (!result) return;
@@ -498,6 +513,7 @@ export function InterfaceHealthLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -592,7 +608,15 @@ export function InterfaceHealthLensPage({
                 ? "DME counters + NX-OS/ACI syslog"
                 : selectedRow.sourceKind === "dme_only"
                   ? "DME / ND interface counters"
-                  : "Syslog link events only"}
+                  : selectedRow.sourceKind === "sc4snmp_metrics"
+                    ? "SC4SNMP IF-MIB | mstats"
+                    : selectedRow.sourceKind === "catalyst_interface"
+                      ? "Catalyst Center interface health"
+                      : selectedRow.sourceKind === "meraki_switch"
+                        ? "Meraki switchport telemetry"
+                        : selectedRow.sourceKind === "sflow_phy"
+                          ? "Splunk Stream sFlow PHY"
+                          : "Syslog link events only"}
             </dd>
             {selectedRow.descr ? (
               <>
@@ -618,6 +642,15 @@ export function InterfaceHealthLensPage({
                 ? `${selectedRow.crcErrors ?? "—"} / ${selectedRow.inErrors ?? "—"} / ${selectedRow.outErrors ?? "—"}`
                 : "Not covered"}
             </dd>
+            {selectedRow.fcsErrors !== undefined ||
+            selectedRow.symbolErrors !== undefined ? (
+              <>
+                <dt>PHY (FCS / Symbol)</dt>
+                <dd className="pl-mono">
+                  {`${selectedRow.fcsErrors ?? "Not covered"} / ${selectedRow.symbolErrors ?? "Not covered"}`}
+                </dd>
+              </>
+            ) : null}
             <dt>Discards / Drops (In / Out)</dt>
             <dd className="pl-mono">
               {selectedRow.hasCounterCoverage
@@ -636,6 +669,16 @@ export function InterfaceHealthLensPage({
                 ? `${selectedRow.utilizationPct.toFixed(1)}%`
                 : "Not covered"}
             </dd>
+            {selectedRow.isRateMetrics ||
+            selectedRow.utilInPct !== undefined ||
+            selectedRow.utilOutPct !== undefined ? (
+              <>
+                <dt>Util (In / Out)</dt>
+                <dd className="pl-mono">
+                  {`${selectedRow.utilInPct !== undefined ? `${selectedRow.utilInPct.toFixed(1)}%` : "Not covered"} / ${selectedRow.utilOutPct !== undefined ? `${selectedRow.utilOutPct.toFixed(1)}%` : "Not covered"}`}
+                </dd>
+              </>
+            ) : null}
             {selectedRow.inOctets !== undefined ||
             selectedRow.outOctets !== undefined ? (
               <>
@@ -716,6 +759,7 @@ export function InterfaceHealthLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
@@ -744,7 +788,17 @@ export function InterfaceHealthLensPage({
         setBusy(false);
         setMissingCell(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = configuration.profiles.filter(
+          (p) => p.lens === "interface_health" && p.scope === nextScope,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every((p) => p.extra?.sourceKind === "sc4snmp_metrics");
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

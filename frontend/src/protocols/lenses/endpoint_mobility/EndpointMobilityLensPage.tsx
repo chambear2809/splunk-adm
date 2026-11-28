@@ -8,6 +8,7 @@ import type {
 } from "../../shared/contract";
 import { collectFilterSuggestions } from "../../shared/filterSpl";
 import { formatCount, formatUtcTimestamp } from "../../shared/format";
+import { selectActiveProfiles } from "../../shared/runner";
 import { checkStreamEstimateMode } from "../../shared/streamReadiness";
 import {
   CopyableIp,
@@ -19,6 +20,7 @@ import {
   type ProtocolTableColumn,
 } from "../../shared/ui";
 import {
+  buildEndpointMobilityFocusFilter,
   buildEndpointMobilityRawEventsUrl,
   investigateEndpointMobility,
   resolveEndpointMobilityThresholds,
@@ -66,6 +68,7 @@ function safeRawEventsUrl(options: {
   switches: readonly string[];
   earliest: number;
   latest: number;
+  bidirectional?: boolean;
 }): string | undefined {
   try {
     return buildEndpointMobilityRawEventsUrl(options);
@@ -174,11 +177,20 @@ export function EndpointMobilityLensPage({
 
   const scopedProfiles = useMemo(
     () =>
-      configuration.profiles.filter(
-        (p) => p.lens === "endpoint_mobility" && p.scope === scope,
+      selectActiveProfiles(
+        configuration.profiles,
+        "endpoint_mobility",
+        scope,
+        earliest,
+        latest,
       ),
-    [configuration.profiles, scope],
+    [configuration.profiles, scope, earliest, latest],
   );
+  const isMetricsOnlyScope =
+    scopedProfiles.length > 0 &&
+    scopedProfiles.every(
+      (p) => resolveEndpointMobilityThresholds(p).sourceKind === "sc4snmp_ndp",
+    );
   const hasStreamArpProfile = useMemo(
     () =>
       scopedProfiles.some((p) => {
@@ -227,6 +239,7 @@ export function EndpointMobilityLensPage({
           scope,
           earliest,
           latest,
+          ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
         },
         configuration,
@@ -420,14 +433,16 @@ export function EndpointMobilityLensPage({
     },
     {
       key: "arp",
-      header: "ARP",
+      header: "ARP/NDP",
       align: "right",
-      render: (r) =>
-        r.hasArpCoverage ? (
-          formatCount(r.arpCount)
-        ) : (
-          <StatusChip status="not_covered" />
-        ),
+      render: (r) => {
+        if (r.hasArpCoverage && r.hasNdpCoverage) {
+          return `${formatCount(r.arpCount)} / ${formatCount(r.ndpCount)}`;
+        }
+        if (r.hasNdpCoverage) return `${formatCount(r.ndpCount)} NDP`;
+        if (r.hasArpCoverage) return formatCount(r.arpCount);
+        return <StatusChip status="not_covered" />;
+      },
     },
     {
       key: "flaps",
@@ -533,7 +548,7 @@ export function EndpointMobilityLensPage({
     : streamModeNotice?.verdict
       ? streamModeNotice.verdict
       : scopedProfiles.length > 0
-        ? "Click Investigate to inspect MAC/IP moves, duplicate IPs, ARP spikes, and port flaps."
+        ? "Click Investigate to inspect MAC/IP moves, duplicate IPs, ARP/NDP spikes, and port flaps."
         : "No active source profile covers this scope.";
   const verdictStatus: ProtocolStatus = result
     ? result.verdictStatus
@@ -554,12 +569,20 @@ export function EndpointMobilityLensPage({
         switches: selectedRow.switches,
         earliest,
         latest,
+        ...(filter?.bidirectional ? { bidirectional: true } : {}),
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const focusFilter = useMemo(
+    () =>
+      selectedRow ? buildEndpointMobilityFocusFilter(selectedRow) : undefined,
+    [selectedRow],
+  );
+
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   return (
     <ProtocolLensLayout
@@ -568,6 +591,7 @@ export function EndpointMobilityLensPage({
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}
       latest={latest}
+      metricsPresets={isMetricsOnlyScope}
       view={view}
       coverageStatus={coverageStatus}
       coverageLabel={coverageLabel}
@@ -649,6 +673,8 @@ export function EndpointMobilityLensPage({
             <dd>
               <StatusChip status={selectedRow.status} />
             </dd>
+            <dt>Source kind</dt>
+            <dd className="pl-mono">{selectedRow.sourceKind}</dd>
             <dt>Observed MACs</dt>
             <dd>
               {selectedRow.macs.length ? (
@@ -708,6 +734,15 @@ export function EndpointMobilityLensPage({
                 <StatusChip status="not_covered" />
               )}
             </dd>
+            {selectedRow.hasNdpCoverage ||
+            selectedRow.raGuardViolationCount > 0 ? (
+              <>
+                <dt>IPv6 NDP</dt>
+                <dd className="pl-mono">
+                  {`${formatCount(selectedRow.ndpCount)} ${selectedRow.ndpCount === 1 ? "packet" : "packets"}${selectedRow.ndpTypes.length ? ` (${selectedRow.ndpTypes.join(", ")})` : ""}${selectedRow.raGuardViolationCount > 0 ? ` · ${formatCount(selectedRow.raGuardViolationCount)} RA Guard` : ""}`}
+                </dd>
+              </>
+            ) : null}
             <dt>Port flaps</dt>
             <dd>
               {!selectedRow.hasFlapCoverage ? (
@@ -787,6 +822,7 @@ export function EndpointMobilityLensPage({
       rawEventsLink={rawEventsLink}
       filter={filter}
       filterFields={ENDPOINT_MOBILITY_FILTER_FIELDS}
+      supportsBidirectional
       filterSuggestions={{
         src: collectFilterSuggestions(
           (result?.rows ?? []).flatMap((r) => [
@@ -814,24 +850,16 @@ export function EndpointMobilityLensPage({
           earliest: nextEarliest,
           latest: nextLatest,
           item: undefined,
+          windowMode: isMetricsOnlyScope ? "metrics" : undefined,
         });
       }}
       onFocusFlow={
-        selectedRow
+        focusFilter
           ? () => {
-              const next: ProtocolFilter = {
-                src:
-                  selectedRow.primaryMac ??
-                  selectedRow.ips[0] ??
-                  selectedRow.endpointLabel,
-                ...(selectedRow.switches[0]
-                  ? { device: selectedRow.switches[0] }
-                  : {}),
-              };
               setMissingCell(undefined);
-              if (serializeFilter(next) !== filterKey) {
+              if (serializeFilter(focusFilter) !== filterKey) {
                 pendingAutoInvestigateRef.current = Boolean(client);
-                onChangeParams({ filter: next, item: undefined });
+                onChangeParams({ filter: focusFilter, item: undefined });
               } else {
                 onChangeParams({ item: undefined });
                 void handleInvestigate();
@@ -848,7 +876,24 @@ export function EndpointMobilityLensPage({
         setMissingCell(undefined);
         setStreamModeNotice(undefined);
         setStampedResult(undefined);
-        onChangeParams({ scope: nextScope, item: undefined });
+        const nextScoped = selectActiveProfiles(
+          configuration.profiles,
+          "endpoint_mobility",
+          nextScope,
+          earliest,
+          latest,
+        );
+        const nextMetricsOnly =
+          nextScoped.length > 0 &&
+          nextScoped.every(
+            (p) =>
+              resolveEndpointMobilityThresholds(p).sourceKind === "sc4snmp_ndp",
+          );
+        onChangeParams({
+          scope: nextScope,
+          item: undefined,
+          windowMode: nextMetricsOnly ? "metrics" : undefined,
+        });
       }}
       onViewChange={(nextView) => onChangeParams({ view: nextView })}
       onInvestigate={() => void handleInvestigate()}

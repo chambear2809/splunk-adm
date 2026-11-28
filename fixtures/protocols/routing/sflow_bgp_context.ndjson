@@ -1,0 +1,2 @@
+{"_time":1764246600,"host":"stream-fwd-sflow-01","sourcetype":"stream:sflow","exporter_ip":"192.0.2.21","src_ip":"10.42.0.20","dest_ip":"203.0.113.50","as_path":"65200 65300","dest_path_as_nums":[65200,65300],"next_hop_address":"192.0.2.1","bytes":1478,"packets":1}
+{"_time":1764246660,"host":"stream-fwd-sflow-02","sourcetype":"stream:sflow","exporter_ip":"192.0.2.22","src_ip":"10.42.0.25","dest_ip":"203.0.113.60","dest_path_as_nums":"65400","next_hop_address":"192.0.2.2","bytes":530,"packets":1}

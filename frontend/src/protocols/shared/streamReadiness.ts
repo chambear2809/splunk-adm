@@ -4,6 +4,10 @@ import {
   requireNoSearchErrors,
   type SearchClient,
 } from "../../data/searchClient";
+import {
+  queuedSearchSignal,
+  SEARCH_QUEUE_TIMEOUT_DETAIL,
+} from "./searchDeadline";
 
 export type StreamReadinessState = "enabled" | "estimate_only" | "unknown";
 
@@ -16,14 +20,34 @@ export interface StreamReadinessEntry {
 }
 
 const STREAM_ID_RE = /^[a-z0-9_]{1,32}$/;
+const MAX_READINESS_ROWS = 256;
+/** `stream:stats` is periodic; always look back at least this far from `latest`. */
+const MIN_READINESS_LOOKBACK_SECONDS = 900;
+
+export function buildStreamReadinessSearch(
+  streamIds: readonly string[],
+): string {
+  const idList = streamIds.map((id) => `"${id}"`).join(", ");
+  return (
+    `search index=_internal sourcetype="stream:stats" ` +
+    `| spath output=stream_obj path=senders{}.streams{} ` +
+    `| mvexpand stream_obj ` +
+    `| spath input=stream_obj path=id output=stream_id ` +
+    `| spath input=stream_obj path=stats_only output=stats_only ` +
+    `| where in(stream_id, ${idList}) ` +
+    `| stats latest(stats_only) as stats_only by host stream_id ` +
+    `| head ${MAX_READINESS_ROWS + 1}`
+  );
+}
 
 /**
  * Explicit on-demand check of Splunk Stream `stream:stats` (`_internal`) to
  * detect streams stuck in Estimate mode (`statsOnly=true`) per forwarder host.
  *
- * Uses the Splunk App for Stream 8.1.6 JSON event structure
- * (`senders{}.streams{}.id` and `senders{}.streams{}.stats_only`), matching
- * `macros.conf` (`stream_stats_estimate`).
+ * Reads each `senders{}.streams{}` object as a unit so a stream object that
+ * omits `stats_only` cannot shift later ids onto the wrong flag. When a
+ * `window` is given, checks that window (extended to at least 15 minutes
+ * ending at `latest`); otherwise checks the last 15 minutes.
  *
  * Never dispatched automatically on page load. If the caller lacks `_internal`
  * access or no `stream:stats` rows exist, fails safely to `"unknown"`.
@@ -32,41 +56,52 @@ export async function checkStreamEstimateMode(
   client: SearchClient,
   streamIds: readonly string[],
   signal: AbortSignal,
+  window?: { earliest: number; latest: number },
 ): Promise<StreamReadinessEntry[]> {
   const validIds = streamIds.filter((id) => STREAM_ID_RE.test(id));
   if (!validIds.length) return [];
-  const deadline = AbortSignal.timeout(20000);
-  const searchSignal = AbortSignal.any([signal, deadline]);
-  const idList = validIds.map((id) => `"${id}"`).join(", ");
-  const spl =
-    `search index=_internal sourcetype="stream:stats" ` +
-    `| eval _pairs=mvzip('senders{}.streams{}.id', 'senders{}.streams{}.stats_only', "|") ` +
-    `| mvexpand _pairs ` +
-    `| eval stream_id=mvindex(split(_pairs, "|"), 0), stats_only=mvindex(split(_pairs, "|"), 1) ` +
-    `| where stream_id IN (${idList}) ` +
-    `| stats latest(stats_only) as stats_only by host stream_id ` +
-    `| head 256`;
+  const bounds =
+    window &&
+    Number.isFinite(window.earliest) &&
+    Number.isFinite(window.latest) &&
+    window.latest > window.earliest
+      ? {
+          earliest: String(
+            Math.trunc(
+              Math.min(
+                window.earliest,
+                window.latest - MIN_READINESS_LOOKBACK_SECONDS,
+              ),
+            ),
+          ),
+          latest: String(Math.trunc(window.latest)),
+        }
+      : { earliest: "-15m", latest: "now" };
+  const queued = queuedSearchSignal(signal);
   try {
     const result = await optionalJobs.run(
       "protocol_stream_readiness",
-      `stream-readiness:${validIds.join(",")}`,
+      `stream-readiness:${validIds.join(",")}:${bounds.earliest}:${bounds.latest}`,
       client,
       {
-        search: spl,
-        earliest: "-15m",
-        latest: "now",
-        maxRows: 256,
+        search: buildStreamReadinessSearch(validIds),
+        earliest: bounds.earliest,
+        latest: bounds.latest,
+        maxRows: MAX_READINESS_ROWS,
         allowEmpty: true,
         overflow: "truncate",
-        signal: searchSignal,
+        signal: queued.signal,
+        onLifecycle: queued.onLifecycle,
       },
     );
     requireNoSearchErrors(result, "Stream Estimate-mode check");
+    const truncated =
+      Boolean(result.truncated) || result.rows.length > MAX_READINESS_ROWS;
     const byStream = new Map<
       string,
       { estimateHosts: string[]; enabledHosts: string[] }
     >();
-    for (const row of result.rows) {
+    for (const row of result.rows.slice(0, MAX_READINESS_ROWS)) {
       const id =
         typeof row.stream_id === "string"
           ? row.stream_id.trim().toLowerCase()
@@ -93,7 +128,9 @@ export async function checkStreamEstimateMode(
         return {
           streamId,
           state: "unknown",
-          detail: "No recent stream:stats telemetry observed for this stream.",
+          detail: truncated
+            ? `More than ${MAX_READINESS_ROWS} forwarder/stream rows; this stream's mode was not reached.`
+            : "No recent stream:stats telemetry observed for this stream.",
         };
       }
       if (
@@ -117,6 +154,14 @@ export async function checkStreamEstimateMode(
             "Stream is in Estimate mode (statsOnly=true); switch to Enabled to emit protocol events.",
         };
       }
+      if (truncated) {
+        return {
+          streamId,
+          state: "unknown",
+          enabledHosts: observed.enabledHosts,
+          detail: `Enabled on ${observed.enabledHosts.length} observed forwarder(s), but more than ${MAX_READINESS_ROWS} forwarder/stream rows exist; others may be in Estimate mode.`,
+        };
+      }
       return {
         streamId,
         state: "enabled",
@@ -129,11 +174,15 @@ export async function checkStreamEstimateMode(
     const detail =
       error instanceof SearchAccessDeniedError
         ? "Caller lacks _internal search access; Stream mode is unknown."
-        : "Stream mode check could not complete; Stream mode is unknown.";
+        : queued.queueTimedOut()
+          ? SEARCH_QUEUE_TIMEOUT_DETAIL
+          : "Stream mode check could not complete; Stream mode is unknown.";
     return validIds.map((streamId) => ({
       streamId,
       state: "unknown",
       detail,
     }));
+  } finally {
+    queued.dispose();
   }
 }

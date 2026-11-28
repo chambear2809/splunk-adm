@@ -216,6 +216,12 @@ class EcosystemShippedDefaultsTests(unittest.TestCase):
             ("aws_elb_access", "aws_elb", "adm_index_aws"),
             ("azure_vnet_flow", "azure_vnet_flow", "adm_index_azure"),
             ("gcp_vpc_flow", "gcp_vpc_flow", "adm_index_gcp"),
+            ("fmc_policy", "fmc", "adm_index_fmc_policy"),
+            ("juniper_traffic", "juniper_firewall", "adm_index_juniper"),
+            ("checkpoint_traffic", "checkpoint_firewall", "adm_index_checkpoint"),
+            ("nsx_dfw_traffic", "nsx_dfw", "adm_index_nsx"),
+            ("cloud_transit", "cloud_transit", "adm_index_cloud_transit"),
+            ("nat_saturation", "nat_gateway", "adm_index_nat_saturation"),
         ):
             source = sources[source_id]
             self.assertEqual(source["readinessImpact"], "optional_evidence")
@@ -235,6 +241,7 @@ class EcosystemShippedDefaultsTests(unittest.TestCase):
             "adm_index_azure",
             "adm_index_gcp",
             "adm_index_intersight",
+            "adm_intersight_fi_pin",
             "adm_index_sflow",
             "adm_index_fmc_policy",
             "adm_index_netmetrics",
@@ -254,6 +261,8 @@ class EcosystemShippedDefaultsTests(unittest.TestCase):
             "adm_index_nginx",
             "adm_index_cloudflare",
             "adm_index_mcd",
+            "adm_index_nat_saturation",
+            "adm_index_wireless",
         ):
             self.assertEqual(
                 self._setting(name, "definition"), "index=unconfigured_optional"
@@ -265,9 +274,65 @@ class EcosystemShippedDefaultsTests(unittest.TestCase):
             "adm_aws_elb_access_schema_qualified",
             "adm_azure_vnet_flow_schema_qualified",
             "adm_gcp_vpc_flow_schema_qualified",
+            "adm_fmc_policy_schema_qualified",
+            "adm_juniper_traffic_schema_qualified",
+            "adm_checkpoint_traffic_schema_qualified",
+            "adm_nsx_dfw_traffic_schema_qualified",
+            "adm_cloud_transit_schema_qualified",
+            "adm_nat_saturation_schema_qualified",
         ):
             self.assertEqual(self._setting(name, "definition"), "0")
             self.assertEqual(self._setting(name, "iseval"), "0")
+
+    def test_observer_scope_optional_field_lists_match(self):
+        rest = (ROOT / "splunk_app/splunk_adm/bin/adm_observer_lib/rest.py").read_text()
+        collections = (
+            ROOT / "splunk_app/splunk_adm/default/collections.conf"
+        ).read_text()
+        transforms = (
+            ROOT / "splunk_app/splunk_adm/default/transforms.conf"
+        ).read_text()
+        evidence_config = (ROOT / "frontend/src/data/evidenceConfig.ts").read_text()
+        optional = re.search(
+            r"OPTIONAL_FIELDS = \(\n((?:    \"[a-z_]+\",\n)+)\)",
+            rest,
+        )
+        self.assertIsNotNone(optional)
+        optional_fields = re.findall(r"\"([a-z_]+)\"", optional.group(1))
+        coll_block = re.search(
+            r"\[adm_observer_scope\]\n(.*?)(?=\n\[|\Z)", collections, re.DOTALL
+        )
+        self.assertIsNotNone(coll_block)
+        collection_fields = re.findall(r"^field\.(\w+)", coll_block.group(1), re.M)
+        xf_block = re.search(
+            r"\[adm_observer_scope\]\nexternal_type = kvstore\ncollection = adm_observer_scope\nfields_list = ([^\n]+)",
+            transforms,
+        )
+        self.assertIsNotNone(xf_block)
+        transform_fields = [f.strip() for f in xf_block.group(1).split(",")]
+        proj = re.search(
+            r'name === "adm_observer_scope"\n          \? "([^"]+)"',
+            evidence_config,
+        )
+        self.assertIsNotNone(proj)
+        projection_fields = proj.group(1).split(",")
+        searches = (
+            ROOT / "splunk_app/splunk_adm/default/savedsearches.conf"
+        ).read_text()
+        stanza = searches.split("[ADM - Migrate observer scope]", 1)[1].split("\n[", 1)[
+            0
+        ]
+        for field in optional_fields:
+            self.assertIn(field, collection_fields, field)
+            self.assertIn(field, transform_fields, field)
+            self.assertIn(field, projection_fields, field)
+            self.assertIn(f"{field} AS adm_existing_{field}", stanza, field)
+        for field in (
+            "subscription_id",
+            "gcp_project_id",
+            "transit_resource_id",
+        ):
+            self.assertIn(f'typeof r.{field} === "string"', evidence_config, field)
 
 
 if __name__ == "__main__":

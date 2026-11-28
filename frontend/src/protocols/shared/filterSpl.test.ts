@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildFlowEndpointPredicates,
   collectFilterSuggestions,
+  ipv4MappedVariants,
   matchesFlowEndpoints,
 } from "./filterSpl";
 
@@ -64,5 +65,35 @@ describe("shared protocol flow filter SPL helpers", () => {
         2,
       ),
     ).toEqual(["10.0.0.1", "10.0.0.2"]);
+  });
+
+  it("ORs IPv4-mapped IPv6 spellings when endpoint variants are requested", () => {
+    expect(ipv4MappedVariants("10.42.0.20")).toEqual([
+      "0:0:0:0:0:FFFF:0A2A:0014",
+      "0:0:0:0:0:ffff:a2a:14",
+    ]);
+    expect(ipv4MappedVariants("leaf-01")).toEqual([]);
+    expect(ipv4MappedVariants("10.0.0.300")).toEqual([]);
+    expect(
+      buildFlowEndpointPredicates({
+        filter: { src: "10.42.0.20" },
+        srcFields: ["srcIp"],
+        dstFields: ["dstIp"],
+        endpointVariants: ipv4MappedVariants,
+      }),
+    ).toEqual([
+      '(srcIp="10.42.0.20" OR srcIp="0:0:0:0:0:FFFF:0A2A:0014" OR srcIp="0:0:0:0:0:ffff:a2a:14")',
+    ]);
+  });
+
+  it("adds an F5 route-domain wildcard only for IP endpoint values", () => {
+    expect(
+      buildFlowEndpointPredicates({
+        filter: { src: "10.1.1.5", dst: "web-vip" },
+        srcFields: ["src_ip"],
+        dstFields: ["vip"],
+        routeDomainSuffix: true,
+      }),
+    ).toEqual(['(src_ip="10.1.1.5" OR src_ip="10.1.1.5%*")', 'vip="web-vip"']);
   });
 });

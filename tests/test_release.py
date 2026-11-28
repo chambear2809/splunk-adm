@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tools.check_release import (
+    PROTOCOL_OPERATOR_GUIDES,
     BUNDLED_RUNTIME_FILES,
     BASELINE_RUNTIME_FILES,
     BASELINE_CONFIG_FILES,
@@ -658,6 +659,10 @@ class ReleaseArchiveTests(unittest.TestCase):
             "splunk_adm/docs/DNS_INGESTION_RESEARCH.md": b"dns research docs",
             "splunk_adm/docs/operators/dns-evidence.md": b"dns operator docs",
             "splunk_adm/docs/operators/multicast.md": b"multicast operator docs",
+            "splunk_adm/docs/operators/sc4s-sc4snmp-guide.md": b"sc4s sc4snmp operator docs",
+            "splunk_adm/docs/operators/otel-network-collectors.md": b"otel network collectors operator docs",
+            "splunk_adm/docs/operators/otel-streaming-telemetry.md": b"otel streaming telemetry operator docs",
+            **{name: b"protocol lens guide" for name in PROTOCOL_OPERATOR_GUIDES},
             "splunk_adm/docs/multicast-source-qualification.md": b"multicast source findings",
             "splunk_adm/default/collections.conf": (
                 Path(__file__).parents[1]
@@ -1145,6 +1150,10 @@ class ReleaseArchiveTests(unittest.TestCase):
             "splunk_adm/default/data/ui/views/endpoints.xml",
             "splunk_adm/default/data/ui/views/multicast.xml",
             "splunk_adm/docs/operators/multicast.md",
+            "splunk_adm/docs/operators/sc4s-sc4snmp-guide.md",
+            "splunk_adm/docs/operators/otel-network-collectors.md",
+            "splunk_adm/docs/operators/otel-streaming-telemetry.md",
+            "splunk_adm/docs/operators/protocol-tcp-tls.md",
             "splunk_adm/docs/multicast-source-qualification.md",
             "splunk_adm/docs/DNS_EVIDENCE_QUALIFICATION.md",
             "splunk_adm/docs/DNS_EVIDENCE_SCENARIOS.md",

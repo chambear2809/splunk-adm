@@ -19,6 +19,10 @@ import {
   projectRowToLensAllowlist,
 } from "./fields";
 import type { BoundedSearchResult, ProtocolRow } from "./runner";
+import {
+  queuedSearchSignal,
+  SEARCH_QUEUE_TIMEOUT_DETAIL,
+} from "./searchDeadline";
 
 /**
  * Literal Splunk metric-name grammar: allows dots, colons, underscores, and
@@ -52,6 +56,8 @@ export interface BoundedMetricsSummaryOptions {
   dimensions: readonly string[];
   filters?: readonly MetricFilterClause[];
   rankBy?: string;
+  /** Keep the lowest ranked values when capped (e.g. down=0 states). */
+  rankOrder?: "asc" | "desc";
   earliest: number;
   latest: number;
   maxRows?: number;
@@ -257,8 +263,8 @@ export function buildBoundedMstatsSummarySpl(
     );
   }
   const spl =
-    `| mstats ${aggClause} WHERE index=${idx}${filterClause} BY ${dimClause} ` +
-    `| sort 0 - ${rankAlias} | head ${maxRows + 1}`;
+    `| mstats fillnull_value="-" ${aggClause} WHERE index=${idx}${filterClause} BY ${dimClause} ` +
+    `| sort 0 ${options.rankOrder === "asc" ? "+" : "-"} ${rankAlias} | head ${maxRows + 1}`;
   assertNoForbiddenFieldsInSpl(options.lens, spl);
   return spl;
 }
@@ -315,10 +321,24 @@ export function buildBoundedMstatsTrendSpl(
     combinedFilters,
   );
   const spl =
-    `| mstats ${aggClause} WHERE index=${idx}${filterClause} span=${span}s BY ${dimClause} ` +
+    `| mstats fillnull_value="-" ${aggClause} WHERE index=${idx}${filterClause} span=${span}s BY ${dimClause} ` +
     `| sort 0 - _time | head ${maxRows + 1}`;
   assertNoForbiddenFieldsInSpl(options.lens, spl);
   return spl;
+}
+
+const MSTATS_FILLNULL_SENTINEL = "-";
+
+function stripFillnullSentinels(
+  row: ProtocolRow,
+  dimensions: readonly string[],
+): void {
+  for (const dim of dimensions) {
+    const val = row[dim];
+    if (typeof val === "string" && val.trim() === MSTATS_FILLNULL_SENTINEL) {
+      delete row[dim];
+    }
+  }
 }
 
 async function dispatchMetricsSpl(
@@ -327,6 +347,7 @@ async function dispatchMetricsSpl(
   profile: BaseProtocolProfile,
   spl: string,
   rateAliases: readonly string[],
+  dimensions: readonly string[],
   earliest: number,
   latest: number,
   maxRows: number,
@@ -337,6 +358,9 @@ async function dispatchMetricsSpl(
     source: profile.source,
     profile: profile.id,
     state: "unavailable",
+    ...(profile.sharedIndexScopes?.length
+      ? { sharedIndexScopes: profile.sharedIndexScopes }
+      : {}),
   };
   if (earliest < profile.validFrom || latest > profile.validUntil) {
     return {
@@ -350,8 +374,7 @@ async function dispatchMetricsSpl(
   }
   const queryDigest = await fingerprint([spl, maxRows, keySuffix]);
   signal.throwIfAborted();
-  const deadline = AbortSignal.timeout(35000);
-  const searchSignal = AbortSignal.any([signal, deadline]);
+  const queued = queuedSearchSignal(signal);
   const key = `${profile.source}:${profile.id}:mstats:${earliest}:${latest}:${queryDigest.slice(0, 16)}`;
   try {
     const result = await optionalJobs.run(sourceForLens(lens), key, client, {
@@ -361,7 +384,8 @@ async function dispatchMetricsSpl(
       maxRows,
       allowEmpty: true,
       overflow: "truncate",
-      signal: searchSignal,
+      signal: queued.signal,
+      onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, `${lens} metrics (${profile.id})`);
     const capped = Boolean(result.truncated) || result.rows.length > maxRows;
@@ -371,6 +395,7 @@ async function dispatchMetricsSpl(
         : result.rows;
     const rows: ProtocolRow[] = rawRows.map((row) => {
       const projected = projectRowToLensAllowlist(lens, row);
+      stripFillnullSentinels(projected, dimensions);
       for (const alias of rateAliases) {
         if (alias in projected) {
           const clamped = clampNonNegativeRate(projected[alias]);
@@ -413,10 +438,15 @@ async function dispatchMetricsSpl(
       outcome: {
         ...outcomeBase,
         state: "unavailable",
-        detail:
-          error instanceof Error ? error.message : "Metrics search failed.",
+        detail: queued.queueTimedOut()
+          ? SEARCH_QUEUE_TIMEOUT_DETAIL
+          : error instanceof Error
+            ? error.message
+            : "Metrics search failed.",
       },
     };
+  } finally {
+    queued.dispose();
   }
 }
 
@@ -435,6 +465,7 @@ export async function runBoundedMetricsSummary(
     options.profile,
     spl,
     rateAliases,
+    options.dimensions,
     options.earliest,
     options.latest,
     maxRows,
@@ -448,7 +479,27 @@ export async function runBoundedMetricsTrend(
   options: BoundedMetricsTrendOptions,
 ): Promise<BoundedSearchResult> {
   const maxRows = options.maxRows ?? MAX_INPUT_ROWS;
-  const spl = buildBoundedMstatsTrendSpl(options);
+  let spl: string;
+  try {
+    spl = buildBoundedMstatsTrendSpl(options);
+  } catch (error) {
+    return {
+      rows: [],
+      capped: false,
+      outcome: {
+        source: options.profile.source,
+        profile: options.profile.id,
+        state: "unavailable",
+        detail:
+          error instanceof Error
+            ? error.message
+            : "Metrics trend query could not be built.",
+        ...(options.profile.sharedIndexScopes?.length
+          ? { sharedIndexScopes: options.profile.sharedIndexScopes }
+          : {}),
+      },
+    };
+  }
   const rateAliases = options.metrics
     .filter((m) => m.agg === "rate")
     .map((m) => m.alias);
@@ -458,6 +509,7 @@ export async function runBoundedMetricsTrend(
     options.profile,
     spl,
     rateAliases,
+    options.dimensions,
     options.earliest,
     options.latest,
     maxRows,

@@ -3,6 +3,12 @@
 The Splunk production build writes `dist/atlas-bundle-report.json` outside the
 app archive. It reports final gzip bytes at level 9, remaining headroom against
 the 680 KiB release gate, and per-module rendered-byte attribution.
+Optional protocol lenses compile as independent IIFE assets (`protocol-<id>.js`
+`<= 64 KiB` gzip each; `protocols-core.js <= 64 KiB`). `admin.js` stays
+`<= 48 KiB` gzip and must not import `mgmt_plane` adapter code; Data Health
+clock-sync hygiene is a static callout. `ecosystem.js` stays `<= 48 KiB` gzip.
+OTel adapter files are hashed into `protocolLensAssetVersion()` /
+`protocolsCoreAssetVersion()` so browser caches invalidate when they change.
 The release checker explicitly uses level 9, preserving its established CI
 calculation across Python versions whose default compression levels differ.
 Module contributions are uncompressed attribution estimates, not additive gzip

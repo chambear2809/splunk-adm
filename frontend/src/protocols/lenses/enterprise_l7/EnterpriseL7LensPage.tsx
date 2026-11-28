@@ -635,9 +635,10 @@ export function EnterpriseL7LensPage({
       })
     : undefined;
 
-  const matrixMissingStatus: ProtocolStatus = result?.capped
-    ? "unknown"
-    : "none_observed";
+  const matrixMissingStatus: ProtocolStatus =
+    result?.capped || result?.bannerState === "partial"
+      ? "unknown"
+      : "none_observed";
 
   const activeExpansion =
     selectedRow && rowExpansionState?.rowId === selectedRow.id

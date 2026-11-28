@@ -26,6 +26,8 @@ describe("protocol drill-in helpers", () => {
       "drops",
       "app_transactions",
       "lb_health",
+      "wan_tunnels",
+      "remote_sase",
     ]);
     for (const link of links) {
       const url = new URL(link.href, "https://splunk.local");
@@ -54,12 +56,16 @@ describe("protocol drill-in helpers", () => {
       "interface_health",
       "state_events",
       "mgmt_plane",
+      "fabric_congestion",
+      "optics_hardware",
+      "wireless_rf",
+      "evpn_overlay",
       "multicast",
     ]);
     const routingUrl = new URL(links[0].href, "https://splunk.local");
     const parsed = parseProtocolLink(routingUrl.searchParams, NOW);
     expect(parsed.filter?.device).toBe("leaf1.pseudo.co");
-    expect(links[5].href).toBe("/app/splunk_adm/multicast");
+    expect(links[9].href).toBe("/app/splunk_adm/multicast");
   });
 
   it("builds Endpoint drill-in links for TCP/TLS, DNS, Mobility, and ICMP", () => {
@@ -76,6 +82,7 @@ describe("protocol drill-in helpers", () => {
       "dns_ops",
       "endpoint_mobility",
       "qos_icmp",
+      "network_access",
     ]);
     const parsed = parseProtocolLink(
       new URL(links[1].href, "https://splunk.local").searchParams,
@@ -83,6 +90,37 @@ describe("protocol drill-in helpers", () => {
     );
     expect(parsed.lens).toBe("dns_ops");
     expect(parsed.filter?.src).toBe("10.10.20.42");
+    expect(parsed.filter?.bidirectional).toBe(true);
+  });
+
+  it("keeps fractional Device page windows and leading-:: IPv6 endpoints", () => {
+    const [routing] = deviceProtocolLinks({
+      device: "leaf1",
+      earliest: NOW - 900.25,
+      latest: NOW - 0.5,
+      now: NOW,
+    });
+    const deviceParsed = parseProtocolLink(
+      new URL(routing.href, "https://splunk.local").searchParams,
+      NOW,
+    );
+    expect(deviceParsed.earliest).toBe(NOW - 901);
+    expect(deviceParsed.latest).toBe(NOW);
+
+    const [tcp] = endpointProtocolLinks({
+      address: "::ffff:10.1.2.3",
+      earliest: NOW - 600,
+      latest: NOW,
+      now: NOW,
+    });
+    const ipv6Parsed = parseProtocolLink(
+      new URL(tcp.href, "https://splunk.local").searchParams,
+      NOW,
+    );
+    expect(ipv6Parsed.filter?.src).toBe("::ffff:10.1.2.3");
+    expect(
+      endpointProtocolLinks({ address: "::", now: NOW })[0].href,
+    ).not.toContain("p_src");
   });
 
   it("drops invalid selectors and never throws", () => {

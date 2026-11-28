@@ -153,6 +153,38 @@ export function classifySyslogDomain(
   return "other";
 }
 
+const SYSLOG_SEVERITY_NAMES: Record<string, number> = {
+  emerg: 0,
+  emergency: 0,
+  emergencies: 0,
+  alert: 1,
+  alerts: 1,
+  crit: 2,
+  critical: 2,
+  err: 3,
+  error: 3,
+  errors: 3,
+  warn: 4,
+  warning: 4,
+  warnings: 4,
+  notice: 5,
+  notification: 5,
+  notifications: 5,
+  info: 6,
+  informational: 6,
+  debug: 7,
+  debugging: 7,
+};
+
+/** Numeric 0-7 or RFC 5424 / Cisco IOS severity keywords; NaN when unknown. */
+export function parseSyslogSeverity(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value !== "string" || !value.trim()) return NaN;
+  const text = value.trim().toLowerCase();
+  if (/^[0-7]$/.test(text)) return Number(text);
+  return SYSLOG_SEVERITY_NAMES[text] ?? NaN;
+}
+
 export function normalizeSyslogRow(
   row: ProtocolRow,
   indexInBatch: number,
@@ -168,7 +200,7 @@ export function normalizeSyslogRow(
   let mnemonic = asString(
     row.mnemonics || row.mnemonic || row.code,
   ).toUpperCase();
-  let severity = Number(row.severity_id ?? row.severity ?? NaN);
+  let severity = parseSyslogSeverity(row.severity_id ?? row.severity);
   let summary = asString(row.syslog_msg || row.descr);
 
   if ((!category || !mnemonic || !Number.isFinite(severity)) && summary) {
@@ -225,6 +257,8 @@ export function buildSyslogStateSearch(options: {
   sourcetypes?: readonly AllowedSyslogSourcetype[];
   categories?: readonly string[];
   includeAci?: boolean;
+  /** Quoted raw terms OR'd before `head`, e.g. an endpoint IP or MAC forms. */
+  rawTerms?: readonly string[];
   maxRows: number;
 }): string {
   literal(options.index, 80);
@@ -245,10 +279,18 @@ export function buildSyslogStateSearch(options: {
   const hostClause = options.device
     ? ` host="${literal(options.device, 128)}"`
     : "";
+  const rawTerms = [
+    ...new Set((options.rawTerms ?? []).map((term) => literal(term, 128))),
+  ];
+  const rawClause = rawTerms.length
+    ? rawTerms.length === 1
+      ? ` "${rawTerms[0]}"`
+      : ` (${rawTerms.map((term) => `"${term}"`).join(" OR ")})`
+    : "";
   const catFilter = options.categories?.length
-    ? ` AND (category IN (${options.categories
-        .map((cat) => `"${literal(cat, 32)}"`)
-        .join(", ")}))`
+    ? ` AND in(upper(category), ${options.categories
+        .map((cat) => `"${literal(cat, 32).toUpperCase()}"`)
+        .join(", ")})`
     : "";
   const excludedMnemonics = CONFIG_CHANGE_MNEMONICS.map((m) => `"${m}"`).join(
     ", ",
@@ -257,10 +299,10 @@ export function buildSyslogStateSearch(options: {
     ", ",
   );
   return (
-    `search index=${options.index} ${stClause}${hostClause} ` +
+    `search index=${options.index} ${stClause}${hostClause}${rawClause} ` +
     `| rex "%(?<sc4s_cat>[A-Za-z0-9_]+)(?:-[A-Za-z0-9_]+)?-(?<sc4s_sev>[0-7])-(?<sc4s_mnem>[A-Za-z0-9_]+):\\s*(?<sc4s_msg>.+)" ` +
     `| eval category=coalesce(category, facility, sc4s_cat), severity_id=coalesce(severity_id, severity, sc4s_sev), mnemonics=coalesce(mnemonics, mnemonic, code, sc4s_mnem), syslog_msg=coalesce(syslog_msg, descr, sc4s_msg) ` +
-    `| where isnotnull(mnemonics) AND NOT (upper(mnemonics) IN (${excludedMnemonics})) AND (isnull(category) OR NOT (upper(category) IN (${excludedCategories})))${catFilter} ` +
+    `| where isnotnull(mnemonics) AND NOT in(upper(mnemonics), ${excludedMnemonics}) AND (isnull(category) OR NOT in(upper(category), ${excludedCategories}))${catFilter} ` +
     `| head ${options.maxRows + 1} ` +
     `| table _time host sourcetype category severity_id mnemonics dn descr syslog_msg interface neighbor_ip vrf`
   );

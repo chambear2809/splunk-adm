@@ -1,0 +1,6 @@
+{"_time":1732752100,"host":"leaf1.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"Ethernet1/49 Rx Power","ifName":"Ethernet1/49","ifIndex":"49","entPhySensorValue":-184,"entPhySensorType":14,"entPhySensorScale":9,"entPhySensorPrecision":1,"entPhySensorOperStatus":1}
+{"_time":1732752160,"host":"leaf1.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"Ethernet1/48 Rx Power","ifName":"Ethernet1/48","ifIndex":"48","entPhySensorValue":-3800,"entPhySensorType":14,"entPhySensorScale":8,"entPhySensorPrecision":0,"entPhySensorOperStatus":1}
+{"_time":1732752200,"host":"leaf2.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"Ethernet1/50 Tx Power","ifName":"Ethernet1/50","ifIndex":"50","entPhySensorValue":-25,"entPhySensorType":14,"entPhySensorOperStatus":1}
+{"_time":1732752240,"host":"leaf1.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"PowerSupply-1","psu_status":3}
+{"_time":1732752240,"host":"leaf1.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"PowerSupply-2","psu_status":1}
+{"_time":1732752280,"host":"spine1.dc1.example","sourcetype":"sc4snmp:metric","entPhysicalName":"Chassis","cpu_pct":91.4,"mem_pct":64.2}

@@ -1,0 +1,2 @@
+{"_time":1732752060,"host":"arista-leaf-01.example.internal","sourcetype":"arista:lanz","fabric":"arista-lanz","switch":"arista-leaf-01","interface":"Ethernet1/1","queue":"TC3","lanz_queue":640,"lanz_latency":1250,"queue_drops":4}
+{"_time":1732752120,"host":"arista-leaf-02.example.internal","sourcetype":"arista:lanz","fabric":"arista-lanz","switch":"arista-leaf-02","interface":"Ethernet1/2"}

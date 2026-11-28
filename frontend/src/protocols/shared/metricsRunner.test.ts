@@ -53,7 +53,23 @@ describe("metricsRunner bounded | mstats contract", () => {
     expect(spl).toContain('rate("sc4snmp.IF-MIB.ifInErrors") AS in_errors');
     expect(spl).toContain('WHERE index=netmetrics AND host="leaf-01"');
     expect(spl).not.toContain("span=");
+    expect(spl).toContain('fillnull_value="-"');
     expect(spl).toContain("| sort 0 - in_errors | head 101");
+  });
+
+  it("ranks ascending when asked so the lowest values survive the cap", () => {
+    const spl = buildBoundedMstatsSummarySpl({
+      lens: "evpn_overlay",
+      profile: { ...PROFILE, lens: "evpn_overlay" },
+      metrics: [{ metric: "nve.peer.status", agg: "latest", alias: "status" }],
+      dimensions: ["host"],
+      rankBy: "status",
+      rankOrder: "asc",
+      earliest: NOW - 3600,
+      latest: NOW,
+      maxRows: 10,
+    });
+    expect(spl).toContain("| sort 0 + status | head 11");
   });
 
   it("rejects wildcard metrics and unallowlisted aliases or dimensions before dispatch", () => {
@@ -238,5 +254,61 @@ describe("metricsRunner bounded | mstats contract", () => {
       signal: new AbortController().signal,
     });
     expect(resetRes.rows[0]).not.toHaveProperty("in_errors");
+  });
+
+  it("strips fillnull '-' dimension sentinels and turns invalid trend literals into unavailable outcomes", async () => {
+    const sentinelClient: SearchClient = {
+      search: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            _time: NOW - 60,
+            host: "leaf-01",
+            ifName: "-",
+            ifIndex: "1001",
+            in_errors: 2,
+          },
+        ],
+        warnings: [],
+        errors: [],
+      }),
+    };
+    const res = await runBoundedMetricsSummary(sentinelClient, {
+      lens: "interface_health",
+      profile: PROFILE,
+      metrics: [
+        {
+          metric: "sc4snmp.IF-MIB.ifInErrors",
+          agg: "rate",
+          alias: "in_errors",
+        },
+      ],
+      dimensions: ["host", "ifName", "ifIndex"],
+      earliest: NOW - 3600,
+      latest: NOW,
+      signal: new AbortController().signal,
+    });
+    expect(res.rows[0].host).toBe("leaf-01");
+    expect(res.rows[0]).not.toHaveProperty("ifName");
+    expect(res.rows[0].ifIndex).toBe("1001");
+
+    const badTrend = await runBoundedMetricsTrend(sentinelClient, {
+      lens: "interface_health",
+      profile: PROFILE,
+      metrics: [
+        {
+          metric: "sc4snmp.IF-MIB.ifInErrors",
+          agg: "rate",
+          alias: "in_errors",
+        },
+      ],
+      dimensions: ["host", "ifName"],
+      entityField: "ifName",
+      entityValues: ["-"],
+      earliest: NOW - 3600,
+      latest: NOW,
+      signal: new AbortController().signal,
+    });
+    expect(badTrend.rows).toEqual([]);
+    expect(badTrend.outcome.state).toBe("unavailable");
   });
 });

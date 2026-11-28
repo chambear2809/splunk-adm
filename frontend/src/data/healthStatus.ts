@@ -69,6 +69,9 @@ export function HealthProvider({
       const nextVisible = document.visibilityState !== "hidden";
       if (!nextVisible) active.current?.abort();
       setVisible(nextVisible);
+      // A hide/show pair can batch into no visible change, so the load the
+      // hide aborted must be restarted explicitly.
+      if (nextVisible) setRevision((current) => current + 1);
     };
     document.addEventListener("visibilitychange", changed);
     return () => document.removeEventListener("visibilitychange", changed);

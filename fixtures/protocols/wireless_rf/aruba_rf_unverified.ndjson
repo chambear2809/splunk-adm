@@ -1,0 +1,3 @@
+{"_time":1732752150,"sourcetype":"aruba:syslog","host":"aruba-mc-01","ap_name":"ap-campus-07","ssid":"corp-wlan","band":"5GHz","channel":149,"rssi":-81,"snr":14,"retry_pct":28,"airtime":76,"category":"DOT11","syslog_msg":"High retry rate and sticky client on ap-campus-07"}
+{"_time":1732752190,"sourcetype":"aruba:syslog","host":"aruba-mc-01","ap_name":"ap-campus-08","band":"2.4GHz","channel":1,"interference":"high","category":"RRM","syslog_msg":"Co-channel interference detected on channel 1"}
+{"_time":1732752220,"sourcetype":"aruba:syslog","host":"aruba-mc-01","tunnel_name":"vpnc-primary","latency_ms":48,"loss_pct":2.5,"category":"VPN","syslog_msg":"WAN uplink tunnel latency degraded"}

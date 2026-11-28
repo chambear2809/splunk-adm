@@ -1,10 +1,12 @@
 # `qos_icmp` Synthetic Fixture Field Grounding
 
-All fields in `fixtures/protocols/qos_icmp/` are grounded in:
+All passive event fields in `fixtures/protocols/qos_icmp/` are grounded in:
 - `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/netflow`
 - `research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/icmp`
 - `research/extracted/cisco-dc-networking_2010/cisco_dc_networking_app_for_splunk/default/props.conf` (`[cisco:dc:nd:flows]`) and `default/data/models/Cisco_DCN_nexus_dashboard.json`
 - `fixtures/raw/FIELDS.md`
+
+Metric fixtures (`otel_icmp_check.ndjson`, `oc_qos_queue_drops.ndjson`) are pinned against upstream OpenTelemetry Collector Contrib and OpenConfig QoS schemas (not extracted from Splunkbase TAs under `research/extracted/`) and remain **unverified against a live deployed feed**.
 
 ## `stream_netflow_dscp.ndjson` (`stream:netflow`)
 
@@ -59,3 +61,30 @@ Grounded in `cisco-dc-networking_2010` `default/props.conf:311-350`, `Cisco_DCN_
 | `nd_host` | `props.conf:346` | Nexus Dashboard controller host |
 
 Nested paths (`stats{}.dropPktCount`, `stats{}.dropReasons{}`, `stats{}.nodeNames{}`) are extracted via `| spath` AFTER `| head` and projected into flat allowlisted fields before `| table ...`, never queried with dotted quotes in base `search`.
+
+## `otel_icmp_check.ndjson` (OTel `icmp_check` Synthetic Probes — UNVERIFIED LIVE)
+
+Pinned against the OpenTelemetry Collector Contrib `icmpcheck` / `pingcheck` receiver model (not extracted in `research/extracted/`). Queried via bounded `| mstats` using explicit metric names (`METRIC_NAME_RE` forbids `*` wildcards) and allowlisted dimensions:
+
+| Field / Alias | Metric / Dimension | Meaning in `qos_icmp` | Live Status |
+| --- | --- | --- | --- |
+| `host` | Dimension (`host`) | OTel collector probe host | Unverified live |
+| `dest_ip` | Dimension (`dest_ip`) | Probed gateway / next-hop / target IP | Unverified live |
+| `probe_rtt_ms` | `avg(icmp.check.rtt) AS probe_rtt_ms` | Sub-millisecond floating-point RTT in `ms` (never rounded to `0`) | Unverified live (alt upstream naming: `ping.rtt`) |
+| `probe_loss_pct` | `latest(icmp.check.loss) AS probe_loss_pct` | Probe packet loss percentage (`0..100`) | Unverified live (alt upstream naming: `ping.loss.ratio`) |
+| `check_status` | `latest(icmp.check.result) AS check_status` | Probe result gauge/status (`1`=pass, `0`/`fail`=failed) | Unverified live |
+
+**Isolation rule:** Synthetic probe rows are always badged **Synthetic Probe** and are never merged into passive `stream:icmp` unreachable/TTL counts or NetFlow DSCP histograms.
+
+## `oc_qos_queue_drops.ndjson` (OpenConfig QoS Queue Drops — UNVERIFIED LIVE)
+
+Pinned against the OpenConfig `openconfig-qos` YANG model (`/qos/interfaces/interface/output/queues/queue/state/dropped-pkts`, not extracted in `research/extracted/`). Queried via bounded `| mstats` with explicit metric names (no `*` wildcards; hyphens quoted by `metricsRunner.ts`):
+
+| Field / Alias | Metric / Dimension | Meaning in `qos_icmp` | Live Status |
+| --- | --- | --- | --- |
+| `host` | Dimension (`host`) | Reporting switch/router hostname | Unverified live |
+| `interface` | Dimension (`interface`) | Physical/port-channel egress interface | Unverified live |
+| `queue_name`, `qos_queue` | Dimensions (`queue_name`, `qos_queue`) | Hardware QoS queue name / queue ID | Unverified live |
+| `oc_qos_queue_drops` | `latest("openconfig.qos.queue.dropped-pkts") AS oc_qos_queue_drops` | Hardware tail-drop packet counter (`>= dropPktWarnCount` triggers `Attention`) | Unverified live |
+
+Missing OpenConfig queue metrics render **Not covered** (never synthetic `0`).
