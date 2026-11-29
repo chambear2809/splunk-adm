@@ -1,4 +1,4 @@
-import { literal } from "../../../data/evidence";
+import { literal, splQuoted } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import {
   MAX_INPUT_ROWS,
@@ -704,7 +704,7 @@ export function buildLbHealthSearch(options: {
         `(host="${dev}" OR vip="${dev}" OR virtual_server="${dev}" OR pool="${dev}" OR pool_name="${dev}" OR node="${dev}" OR member_ip="${dev}")`,
       );
     }
-    const rexClause = `| rex "${F5_SAFE_REX_PATTERN.replace(/"/g, '\\"')}"`;
+    const rexClause = `| rex ${splQuoted(F5_SAFE_REX_PATTERN)}`;
     const evalClause =
       "| eval f5_irule=coalesce(f5_rx_irule,f5_irule)," +
       " src_ip=coalesce(f5_rx_src_ip,src_ip)," +

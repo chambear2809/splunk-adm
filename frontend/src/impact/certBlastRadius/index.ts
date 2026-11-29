@@ -53,5 +53,6 @@ export type {
   IseRowExpansionSearchOptions,
   NormalizedCertRecord,
   PresentingIdentity,
+  UnavailableCertSource,
   UnqualifiedCertSource,
 } from "./types";

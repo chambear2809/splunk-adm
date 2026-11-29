@@ -266,6 +266,63 @@ describe("graduated multi-vendor OpenConfig gNMI adapter", () => {
     ).toEqual([]);
   });
 
+  it("ages each | mstats metric by its own latest_time, not the freshest", () => {
+    const spl = buildGnmiMstatsSearch({
+      index: "netmetrics",
+      scope: "prod-fabric",
+      family: "interface_counters",
+      earliest: 1000,
+      latest: 1300,
+      transport: "gnmireverse",
+    });
+    expect(spl).toContain(
+      'latest_time("openconfig.interfaces.interface.state.oper-status_state") AS oper_status_state_time',
+    );
+    expect(spl).toContain(
+      "| eval _time=max(in_discards_time,out_discards_time,carrier_transitions_time,oper_status_state_time)",
+    );
+    expect(spl).not.toContain("| fields -");
+
+    const row = {
+      "atlas.scope": "prod-fabric",
+      "gnmi.target": "192.0.2.21",
+      "atlas.interface": "Ethernet1/1",
+      "atlas.ifindex": "1001",
+      vendor: "arista",
+      "gnmi.mode": "gnmireverse",
+      in_discards: 12,
+      in_discards_time: 110,
+      oper_status_state: "UP",
+      oper_status_state_time: 60,
+      _time: 110,
+    };
+    const result = normalizeGnmiRows([row], {
+      scope: "prod-fabric",
+      earliest: 0,
+      latest: 120,
+      maxSampleAge: GNMI_DEFAULT_MAX_SAMPLE_AGE,
+    });
+    expect(result.interfaces).toHaveLength(1);
+    expect(result.interfaces[0].counters["in-discards"]).toEqual({
+      value: 12,
+      sampledAt: 110,
+    });
+    expect(result.interfaces[0].operStatus).toBeUndefined();
+    expect(result.staleCount).toBe(1);
+
+    const fresh = normalizeGnmiRows([{ ...row, oper_status_state_time: 105 }], {
+      scope: "prod-fabric",
+      earliest: 0,
+      latest: 120,
+      maxSampleAge: GNMI_DEFAULT_MAX_SAMPLE_AGE,
+    });
+    expect(fresh.interfaces[0].operStatus).toEqual({
+      value: "UP",
+      sampledAt: 105,
+    });
+    expect(fresh.staleCount).toBe(0);
+  });
+
   it("enforces privacy stripping, scope isolation, maxSampleAge staleness, and ambiguity fail-closed", () => {
     const negRows = loadNdjson(
       "fixtures/otel-gnmi/gnmi_privacy_leak_negative.ndjson",

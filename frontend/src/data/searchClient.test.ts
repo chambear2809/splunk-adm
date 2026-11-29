@@ -297,11 +297,138 @@ describe("bounded investigation job lifecycle", () => {
     expect(
       lifecycle.mock.calls.filter(([e]) => e.state === "cleanup_unverified"),
     ).toEqual([[{ state: "cleanup_unverified", sid: "native-unreadable-id" }]]);
-    expect(lifecycle).not.toHaveBeenCalledWith(
-      expect.objectContaining({ state: "released" }),
-    );
+    expect(
+      lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+    ).toEqual([[{ state: "released", sid: "native-unreadable-id" }]]);
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+  it("releases a post-SID unverified lease at the server bound and guards against double release", async () => {
+    vi.useFakeTimers();
+    try {
+      const lifecycle = vi.fn();
+      const controller = new AbortController();
+      let cancelObserver: { next?: () => void } | undefined;
+      runtime.create.mockImplementation(() => ({
+        ...job(),
+        getSid: () => ({
+          subscribe: (observer: any) => {
+            observer.next("native-bounded-id");
+            return { unsubscribe: vi.fn() };
+          },
+        }),
+      }));
+      runtime.cancel.mockReturnValue({
+        subscribe: (observer: any) => {
+          cancelObserver = observer;
+          return { unsubscribe: vi.fn() };
+        },
+      });
+      const fetcher = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+      vi.stubGlobal("fetch", fetcher);
+      const pending = new ToolkitSearchClient().search({
+        ...request(controller.signal),
+        budget: { serverSeconds: 30, clientMilliseconds: 35000 },
+        onLifecycle: lifecycle,
+      });
+      controller.abort();
+      await expect(pending).rejects.toThrow(/cancelled/);
+      // At 50s (11 checks), neither cleanup_unverified nor released has emitted.
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(lifecycle).not.toHaveBeenCalledWith(
+        expect.objectContaining({ state: "cleanup_unverified" }),
+      );
+      expect(lifecycle).not.toHaveBeenCalledWith(
+        expect.objectContaining({ state: "released" }),
+      );
+      // After the 12th check (~55s) and bound elapsed (35s), both cleanup_unverified and released emit once.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "cleanup_unverified"),
+      ).toEqual([[{ state: "cleanup_unverified", sid: "native-bounded-id" }]]);
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+      ).toEqual([[{ state: "released", sid: "native-bounded-id" }]]);
+      // A subsequent late cancel ack must not double-release.
+      cancelObserver?.next?.();
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+      ).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+  it("releases a pre-SID optional creation failure only after serverSeconds*1000 + 5000 (not early)", async () => {
+    vi.useFakeTimers();
+    try {
+      const lifecycle = vi.fn();
+      runtime.create.mockImplementation(() => {
+        throw new Error("SDK create failed");
+      });
+      const pending = new ToolkitSearchClient().search({
+        ...request(),
+        optionalSource: "dns_stream",
+        budget: { serverSeconds: 30, clientMilliseconds: 35000 },
+        onLifecycle: lifecycle,
+      });
+      await expect(pending).rejects.toThrow(/could not be acknowledged/);
+      expect(lifecycle).toHaveBeenCalledWith({ state: "cleanup_unverified" });
+      await vi.advanceTimersByTimeAsync(34_999);
+      expect(lifecycle).not.toHaveBeenCalledWith(
+        expect.objectContaining({ state: "released" }),
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+      ).toEqual([[{ state: "released" }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("cancels the post-SID bound timer when a late ack releases the lease early", async () => {
+    vi.useFakeTimers();
+    try {
+      const lifecycle = vi.fn();
+      const controller = new AbortController();
+      let cancelObserver: { next?: () => void } | undefined;
+      runtime.create.mockImplementation(() => ({
+        ...job(),
+        getSid: () => ({
+          subscribe: (observer: any) => {
+            observer.next("native-late-ack-id");
+            return { unsubscribe: vi.fn() };
+          },
+        }),
+      }));
+      runtime.cancel.mockReturnValue({
+        subscribe: (observer: any) => {
+          cancelObserver = observer;
+          return { unsubscribe: vi.fn() };
+        },
+      });
+      const fetcher = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+      vi.stubGlobal("fetch", fetcher);
+      const pending = new ToolkitSearchClient().search({
+        ...request(controller.signal),
+        budget: { serverSeconds: 30, clientMilliseconds: 35000 },
+        onLifecycle: lifecycle,
+      });
+      controller.abort();
+      await expect(pending).rejects.toThrow(/cancelled/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      cancelObserver?.next?.();
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+      ).toEqual([[{ state: "released", sid: "native-late-ack-id" }]]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(
+        lifecycle.mock.calls.filter(([e]) => e.state === "released"),
+      ).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
   it("reports cleanup_unverified when no SID ever arrives", async () => {
     vi.useFakeTimers();

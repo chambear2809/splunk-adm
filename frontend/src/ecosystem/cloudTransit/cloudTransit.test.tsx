@@ -110,18 +110,35 @@ function projectFixtureRows(
           shape === "aws_cw_metric" &&
           (metricName === "ConnectionState" ||
             metricName === "VirtualInterfaceBgpStatus");
+        const isActiveConn = metricName === "ActiveConnectionCount";
         const metricValue = preferMinState
           ? (spath(body, "Minimum") ??
             spath(body, "Average") ??
             spath(body, "Maximum") ??
             spath(body, "Sum") ??
             spath(body, "SampleCount"))
-          : (spath(body, "Average") ??
-            spath(body, "Sum") ??
-            spath(body, "Maximum") ??
-            spath(body, "Minimum") ??
-            spath(body, "SampleCount") ??
-            (bgpState === "up" ? "1" : bgpState === "down" ? "0" : undefined));
+          : shape === "aws_cw_metric" && transitSource !== "aws_dx"
+            ? isActiveConn
+              ? (spath(body, "Maximum") ??
+                spath(body, "Average") ??
+                spath(body, "Sum") ??
+                spath(body, "Minimum") ??
+                spath(body, "SampleCount"))
+              : (spath(body, "Sum") ??
+                spath(body, "Maximum") ??
+                spath(body, "Average") ??
+                spath(body, "Minimum") ??
+                spath(body, "SampleCount"))
+            : (spath(body, "Average") ??
+              spath(body, "Sum") ??
+              spath(body, "Maximum") ??
+              spath(body, "Minimum") ??
+              spath(body, "SampleCount") ??
+              (bgpState === "up"
+                ? "1"
+                : bgpState === "down"
+                  ? "0"
+                  : undefined));
         const metricUnit =
           spath(body, "unit") ??
           spath(body, "Unit") ??
@@ -138,19 +155,43 @@ function projectFixtureRows(
                   : spath(body, "SampleCount") !== undefined
                     ? "SampleCount"
                     : undefined
-          : spath(body, "Average") !== undefined
-            ? "Average"
-            : spath(body, "Sum") !== undefined
-              ? "Sum"
-              : spath(body, "Maximum") !== undefined
+          : shape === "aws_cw_metric" && transitSource !== "aws_dx"
+            ? isActiveConn
+              ? spath(body, "Maximum") !== undefined
                 ? "Maximum"
-                : spath(body, "Minimum") !== undefined
-                  ? "Minimum"
-                  : spath(body, "SampleCount") !== undefined
-                    ? "SampleCount"
-                    : shape === "aws_dx_event"
-                      ? "Event"
-                      : undefined;
+                : spath(body, "Average") !== undefined
+                  ? "Average"
+                  : spath(body, "Sum") !== undefined
+                    ? "Sum"
+                    : spath(body, "Minimum") !== undefined
+                      ? "Minimum"
+                      : spath(body, "SampleCount") !== undefined
+                        ? "SampleCount"
+                        : undefined
+              : spath(body, "Sum") !== undefined
+                ? "Sum"
+                : spath(body, "Maximum") !== undefined
+                  ? "Maximum"
+                  : spath(body, "Average") !== undefined
+                    ? "Average"
+                    : spath(body, "Minimum") !== undefined
+                      ? "Minimum"
+                      : spath(body, "SampleCount") !== undefined
+                        ? "SampleCount"
+                        : undefined
+            : spath(body, "Average") !== undefined
+              ? "Average"
+              : spath(body, "Sum") !== undefined
+                ? "Sum"
+                : spath(body, "Maximum") !== undefined
+                  ? "Maximum"
+                  : spath(body, "Minimum") !== undefined
+                    ? "Minimum"
+                    : spath(body, "SampleCount") !== undefined
+                      ? "SampleCount"
+                      : shape === "aws_dx_event"
+                        ? "Event"
+                        : undefined;
         const resourceId =
           transitSource === "aws_dx"
             ? (spath(body, "dimensions.VirtualInterfaceId") ??
@@ -1083,5 +1124,260 @@ describe("cloud transit loader, isolated investigation, and panel", () => {
       signalKind: "link_state",
       status: "ok",
     });
+  });
+
+  it("exercises real generated SPL projection and filtering text across all 7 transit sources", () => {
+    const config = makeConfig();
+
+    const dxSpl = buildCloudTransitSearch("aws_dx", config, selection);
+    expect(dxSpl).toContain('ct_eb_source=spath(_raw,"source")');
+    expect(dxSpl).toContain('ct_eb_bgp=spath(_raw,"detail.bgpStatus")');
+    expect(dxSpl).toContain(
+      'ct_shape=case(isnotnull(ct_eb_bgp) AND ct_eb_source="aws.directconnect","aws_dx_event"',
+    );
+    expect(dxSpl).toContain("ct_bgp_state=lower(ct_eb_bgp)");
+    expect(dxSpl).toContain(
+      'ct_status_detail=coalesce(spath(_raw,"detail.reason"),spath(_raw,"detail-type"))',
+    );
+    expect(dxSpl).toContain(
+      'in(ct_metric_name,"VirtualInterfaceBgpStatus","ConnectionState","ConnectionBpsIngress","ConnectionBpsEgress","ConnectionPpsIngress","ConnectionPpsEgress","VirtualInterfaceBgpEvent")',
+    );
+    expect(dxSpl).toContain("| fields - ct_eb_source ct_eb_bgp");
+
+    const tgwSpl = buildCloudTransitSearch("aws_tgw", config, selection);
+    expect(tgwSpl).toContain(
+      'ct_metric_value=if(ct_metric_name="ActiveConnectionCount",coalesce(spath(_raw,"Maximum")',
+    );
+    expect(tgwSpl).toContain(
+      'case(isnotnull(spath(_raw,"Sum")),"Sum",isnotnull(spath(_raw,"Maximum")),"Maximum"',
+    );
+    expect(tgwSpl).toContain(
+      'ct_resource_id=coalesce(spath(_raw,"dimensions.TransitGateway"),spath(_raw,"dimensions.TransitGatewayAttachment"))',
+    );
+
+    const natgwSpl = buildCloudTransitSearch("aws_natgw", config, selection);
+    expect(natgwSpl).toContain(
+      'ct_resource_id=spath(_raw,"dimensions.NatGatewayId"), ct_sub_resource_id=null()',
+    );
+    expect(natgwSpl).toContain(
+      'ct_source_match=if(ct_namespace="AWS/NATGateway" AND in(ct_metric_name,"ErrorPortAllocation","PacketsDropCount","ConnectionAttemptCount","ConnectionEstablishedCount","ActiveConnectionCount","BytesInFromDestination","BytesOutToDestination","BytesInFromSource","BytesOutToSource"),1,0)',
+    );
+
+    const erSpl = buildCloudTransitSearch(
+      "azure_expressroute",
+      config,
+      selection,
+    );
+    expect(erSpl).toContain(
+      'ct_statistic=coalesce(spath(_raw,"aggregationType"),"Average")',
+    );
+    expect(erSpl).toContain(
+      'ct_period_seconds=case(spath(_raw,"timeGrain")="PT1M","60",spath(_raw,"timeGrain")="PT5M","300",spath(_raw,"timeGrain")="PT15M","900"',
+    );
+
+    const vwanSpl = buildCloudTransitSearch("azure_vwan", config, selection);
+    expect(vwanSpl).toContain(
+      'ct_bgp_state=lower(spath(_raw,"dimensions.bgpState"))',
+    );
+
+    const crSpl = buildCloudTransitSearch(
+      "gcp_cloud_router",
+      config,
+      selection,
+    );
+    expect(crSpl).toContain(
+      'ct_bool_raw=spath(_raw,"value.boolValue"), ct_metric_value=coalesce(spath(_raw,"value.doubleValue"),spath(_raw,"value.int64Value"),case(ct_bool_raw="true","1",ct_bool_raw="false","0",true(),null())',
+    );
+    expect(crSpl).toContain(
+      'ct_statistic=coalesce(spath(_raw,"metricKind"),"GAUGE")',
+    );
+    expect(crSpl).toContain(
+      'ct_bgp_state=case(ct_metric_name="router.googleapis.com/bgp/session_up" AND ct_metric_value="1","up",ct_metric_name="router.googleapis.com/bgp/session_up" AND ct_metric_value="0","down",true(),null())',
+    );
+    expect(crSpl).toContain(
+      'ct_status_detail=coalesce(spath(_raw,"metric.labels.reason"),spath(_raw,"resource.type"),spath(_raw,"metricKind"))',
+    );
+
+    const icSpl = buildCloudTransitSearch(
+      "gcp_interconnect",
+      config,
+      selection,
+    );
+    expect(icSpl).toContain(
+      'ct_namespace=case(match(ct_metric_name,"^router\\.googleapis\\.com/"),"router.googleapis.com",match(ct_metric_name,"^interconnect\\.googleapis\\.com/"),"interconnect.googleapis.com",true(),null())',
+    );
+    expect(icSpl).toContain("| fields - ct_bool_raw");
+  });
+
+  it("treats throughput and GCP allocated_ports as context-only and requires a decisive ok metric to summarize OK", () => {
+    const config = makeConfig();
+    const tgwRows = projectFixtureRows(
+      "aws_tgw",
+      envelopes("aws_transit.ndjson"),
+    );
+    const bytesInOnly = normalizeCloudTransitEvidence(
+      AWS_TGW_CONTRACT,
+      [tgwRows[1]],
+      selection,
+      config,
+    );
+    expect(bytesInOnly.rejected).toBe(0);
+    expect(bytesInOnly.records[0]).toMatchObject({
+      metricName: "BytesIn",
+      signalKind: "throughput",
+      status: "informational",
+    });
+
+    const baseResult = {
+      schemaVersion: 1 as const,
+      source: "cloud_transit" as const,
+      selection,
+      capturedAt: BASE,
+      inspectedWindow: selection.window,
+      configurationFingerprint: "a".repeat(64),
+      configurationChanged: false,
+      state: "complete" as const,
+      schemaQualified: true,
+      inputCount: 1,
+      inputCapped: false,
+      outputCapped: false,
+      rejected: 0,
+      oversized: 0,
+      coverage: [],
+    };
+
+    // Feed with only BytesIn (throughput) -> must summarize unknown, never ok
+    expect(
+      summarizeTransitResult("aws_tgw", {
+        ...baseResult,
+        records: bytesInOnly.records,
+      }).status,
+    ).toBe("unknown");
+
+    // Feed with only session_up + allocated_ports -> must summarize unknown (allocated_ports is context-only unknown)
+    const crRows = projectFixtureRows(
+      "gcp_cloud_router",
+      envelopes("gcp_transit.ndjson"),
+    );
+    const sessionAndAlloc = normalizeCloudTransitEvidence(
+      GCP_CLOUD_ROUTER_CONTRACT,
+      [crRows[0], crRows[1]],
+      selection,
+      config,
+    );
+    expect(sessionAndAlloc.records[0].status).toBe("ok");
+    expect(sessionAndAlloc.records[1]).toMatchObject({
+      metricName: "router.googleapis.com/nat/allocated_ports",
+      signalKind: "port_exhaustion",
+      status: "unknown",
+    });
+    expect(
+      summarizeTransitResult("gcp_cloud_router", {
+        ...baseResult,
+        inputCount: 2,
+        records: sessionAndAlloc.records,
+      }).status,
+    ).toBe("unknown");
+  });
+
+  it("validates ct_statistic per metric: rejects Maximum/SampleCount on state metrics and Minimum/SampleCount on counters to unknown", () => {
+    const config = makeConfig();
+    const [baseDx] = projectFixtureRows(
+      "aws_dx",
+      envelopes("aws_transit.ndjson"),
+    );
+    const badState = normalizeCloudTransitEvidence(
+      AWS_DX_CONTRACT,
+      [
+        {
+          ...baseDx,
+          ct_metric_name: "ConnectionState",
+          ct_metric_value: "1",
+          ct_statistic: "Maximum",
+        },
+        {
+          ...baseDx,
+          ct_metric_name: "ConnectionState",
+          ct_metric_value: "1",
+          ct_statistic: "SampleCount",
+        },
+        {
+          ...baseDx,
+          ct_metric_name: "VirtualInterfaceBgpStatus",
+          ct_metric_value: "1",
+          ct_statistic: "Maximum",
+        },
+        {
+          ...baseDx,
+          ct_metric_name: "VirtualInterfaceBgpStatus",
+          ct_metric_value: "1",
+          ct_statistic: "SampleCount",
+        },
+      ],
+      selection,
+      config,
+    );
+    expect(badState.rejected).toBe(0);
+    for (const rec of badState.records) {
+      expect(rec.status).toBe("unknown");
+    }
+    expect(badState.records[2].bgpState).toBe("unknown");
+    expect(badState.records[3].bgpState).toBe("unknown");
+
+    const [baseTgw] = projectFixtureRows(
+      "aws_tgw",
+      envelopes("aws_transit.ndjson"),
+    );
+    const badTgwCounters = normalizeCloudTransitEvidence(
+      AWS_TGW_CONTRACT,
+      [
+        {
+          ...baseTgw,
+          ct_metric_name: "PacketDropCountBlackhole",
+          ct_metric_value: "0",
+          ct_statistic: "Minimum",
+        },
+        {
+          ...baseTgw,
+          ct_metric_name: "PacketDropCountBlackhole",
+          ct_metric_value: "3",
+          ct_statistic: "SampleCount",
+        },
+      ],
+      selection,
+      config,
+    );
+    expect(badTgwCounters.records.map((r) => r.status)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
+
+    const [baseNatGw] = projectFixtureRows(
+      "aws_natgw",
+      envelopes("aws_transit.ndjson"),
+    );
+    const badNatGwCounters = normalizeCloudTransitEvidence(
+      AWS_NATGW_CONTRACT,
+      [
+        {
+          ...baseNatGw,
+          ct_metric_name: "ErrorPortAllocation",
+          ct_metric_value: "0",
+          ct_statistic: "Minimum",
+        },
+        {
+          ...baseNatGw,
+          ct_metric_name: "ErrorPortAllocation",
+          ct_metric_value: "2",
+          ct_statistic: "SampleCount",
+        },
+      ],
+      selection,
+      config,
+    );
+    expect(badNatGwCounters.records.map((r) => r.status)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
   });
 });

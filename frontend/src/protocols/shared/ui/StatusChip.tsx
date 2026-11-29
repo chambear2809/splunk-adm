@@ -6,6 +6,7 @@ import {
   Slash,
 } from "lucide-react";
 import { STATUS_LABELS, type ProtocolStatus } from "../contract";
+import { useEffectiveStatus } from "./degradedStatus";
 
 const ICONS = {
   ok: CheckCircle2,
@@ -16,7 +17,7 @@ const ICONS = {
 } as const;
 
 export function StatusChip({
-  status,
+  status: declaredStatus,
   label,
   title,
   onClick,
@@ -26,9 +27,13 @@ export function StatusChip({
   title?: string;
   onClick?: () => void;
 }) {
+  const status = useEffectiveStatus(declaredStatus);
   const Icon = ICONS[status];
   const resolvedLabel =
-    label && label.trim() && label.trim() !== "—"
+    label &&
+    label.trim() &&
+    label.trim() !== "—" &&
+    !(status !== declaredStatus && label.trim() === STATUS_LABELS.ok)
       ? label
       : STATUS_LABELS[status];
   const content =

@@ -72,6 +72,59 @@ const LINK_METRICS = new Set([
   "interconnect.googleapis.com/network/interconnect/operational_status",
 ]);
 
+const AWS_RATE_METRICS = new Set([
+  "ConnectionBpsIngress",
+  "ConnectionBpsEgress",
+  "ConnectionPpsIngress",
+  "ConnectionPpsEgress",
+]);
+
+const AWS_GAUGE_METRICS = new Set(["ActiveConnectionCount"]);
+
+function isValidStatisticForMetric(
+  provider: CloudTransitContract["provider"],
+  recordShape: string,
+  metricName: string,
+  statistic: string | undefined,
+): boolean {
+  if (!statistic) return false;
+  if (BGP_METRICS.has(metricName) || LINK_METRICS.has(metricName)) {
+    if (recordShape === "aws_dx_event") return statistic === "Event";
+    if (provider === "gcp") return statistic === "GAUGE";
+    return statistic === "Minimum" || statistic === "Average";
+  }
+  if (DROP_METRICS.has(metricName) || metricName === "ErrorPortAllocation") {
+    if (provider === "aws")
+      return statistic === "Sum" || statistic === "Maximum";
+    if (provider === "azure")
+      return (
+        statistic === "Total" || statistic === "Sum" || statistic === "Maximum"
+      );
+    return statistic === "DELTA";
+  }
+  if (NAT_PORT_METRICS.has(metricName)) {
+    return provider === "gcp" ? statistic === "GAUGE" : false;
+  }
+  if (provider === "aws") {
+    if (AWS_RATE_METRICS.has(metricName)) {
+      return statistic === "Average" || statistic === "Maximum";
+    }
+    if (AWS_GAUGE_METRICS.has(metricName)) {
+      return statistic === "Maximum" || statistic === "Average";
+    }
+    return statistic === "Sum" || statistic === "Maximum";
+  }
+  if (provider === "azure") {
+    return (
+      statistic === "Average" ||
+      statistic === "Total" ||
+      statistic === "Sum" ||
+      statistic === "Maximum"
+    );
+  }
+  return statistic === "GAUGE" || statistic === "DELTA";
+}
+
 function parseMetricNumber(text: string | undefined): number {
   if (text === undefined || !/^\d+(?:\.\d+)?$/.test(text))
     throw new Error("Invalid cloud transit metric value.");
@@ -87,18 +140,40 @@ function parseMetricNumber(text: string | undefined): number {
 
 function classifyObservation(
   contract: CloudTransitContract,
+  recordShape: string,
   metricName: string,
   metricValue: number,
   metricUnit: string,
+  statistic: string | undefined,
   bgpStateRaw: string | undefined,
   statusDetail: string | undefined,
 ): {
   signalKind: CloudTransitSignalKind;
-  status: "ok" | "attention" | "unknown";
+  status: "ok" | "attention" | "unknown" | "informational";
   bgpState?: "up" | "down" | "unknown";
   honestMeaning: string;
 } {
+  const validStat = isValidStatisticForMetric(
+    contract.provider,
+    recordShape,
+    metricName,
+    statistic,
+  );
   if (BGP_METRICS.has(metricName)) {
+    if (!validStat) {
+      return {
+        signalKind: "bgp_state",
+        status: "unknown",
+        bgpState: "unknown",
+        honestMeaning:
+          contract.label +
+          " BGP state metric (" +
+          metricName +
+          ") reported unsupported/missing statistic (" +
+          (statistic ?? "none") +
+          "); state cannot be treated as up or OK.",
+      };
+    }
     let bgpState: "up" | "down" | "unknown";
     if (metricName === "BgpAvailability") {
       bgpState = metricValue >= 100 ? "up" : "down";
@@ -136,10 +211,23 @@ function classifyObservation(
     };
   }
   if (DROP_METRICS.has(metricName)) {
-    const hasDrops = metricValue > 0;
     const isNatOutOfResources =
       metricName === "router.googleapis.com/nat/dropped_sent_packets_count" &&
       statusDetail?.trim().toUpperCase() === "OUT_OF_RESOURCES";
+    if (!validStat) {
+      return {
+        signalKind: isNatOutOfResources ? "port_exhaustion" : "blackhole_drop",
+        status: "unknown",
+        honestMeaning:
+          contract.label +
+          " drop counter (" +
+          metricName +
+          ") reported unsupported/missing statistic (" +
+          (statistic ?? "none") +
+          "); drop count cannot be verified.",
+      };
+    }
+    const hasDrops = metricValue > 0;
     if (isNatOutOfResources) {
       return {
         signalKind: "port_exhaustion",
@@ -188,6 +276,29 @@ function classifyObservation(
           " (per-VM maximum connections to a single destination endpoint; no per-VM port allocation denominator exists to compute saturation %) — port exhaustion evidence only, never endpoint identity.",
       };
     }
+    if (metricName === "router.googleapis.com/nat/allocated_ports") {
+      return {
+        signalKind: "port_exhaustion",
+        status: "unknown",
+        honestMeaning:
+          "router.googleapis.com/nat/allocated_ports reported " +
+          metricValue +
+          " " +
+          metricUnit +
+          " (gateway-wide allocated NAT ports; context only without per-VM exhaustion threshold or OUT_OF_RESOURCES drop metric) — never endpoint identity.",
+      };
+    }
+    if (!validStat) {
+      return {
+        signalKind: "port_exhaustion",
+        status: "unknown",
+        honestMeaning:
+          metricName +
+          " reported unsupported/missing statistic (" +
+          (statistic ?? "none") +
+          "); port exhaustion cannot be verified.",
+      };
+    }
     const attention = isError ? metricValue > 0 : false;
     return {
       signalKind: "port_exhaustion",
@@ -202,6 +313,19 @@ function classifyObservation(
     };
   }
   if (LINK_METRICS.has(metricName)) {
+    if (!validStat) {
+      return {
+        signalKind: "link_state",
+        status: "unknown",
+        honestMeaning:
+          contract.label +
+          " link state metric (" +
+          metricName +
+          ") reported unsupported/missing statistic (" +
+          (statistic ?? "none") +
+          "); link state cannot be treated as up or OK.",
+      };
+    }
     if (metricName === "ArpAvailability") {
       if (metricValue > 100) {
         return {
@@ -262,15 +386,27 @@ function classifyObservation(
         ").",
     };
   }
+  if (!validStat) {
+    return {
+      signalKind: "throughput",
+      status: "unknown",
+      honestMeaning:
+        "Per-sensor reading (" +
+        metricName +
+        ") reported unsupported/missing statistic (" +
+        (statistic ?? "none") +
+        ").",
+    };
+  }
   return {
     signalKind: "throughput",
-    status: "ok",
+    status: "informational",
     honestMeaning:
-      "Per-sensor reading (" +
+      "Per-sensor throughput/context reading (" +
       metricValue +
       " " +
       metricUnit +
-      "); never summed across providers or distinct sensors.",
+      "; context only, never summed across providers or distinct sensors, and does not prove transit health).",
   };
 }
 
@@ -400,9 +536,11 @@ export function normalizeCloudTransitEvidence(
       const statusDetail = first(row, "ct_status_detail", 128);
       const classified = classifyObservation(
         contract,
+        recordShape,
         metricName,
         metricValue,
         metricUnit,
+        statistic,
         bgpStateRaw,
         statusDetail,
       );
@@ -425,6 +563,8 @@ export function normalizeCloudTransitEvidence(
 
       if (metricName === "router.googleapis.com/nat/port_usage")
         limitations.push("gcp_nat_port_usage_has_no_per_vm_denominator");
+      if (metricName === "router.googleapis.com/nat/allocated_ports")
+        limitations.push("gcp_nat_allocated_ports_is_context_only");
 
       records.push({
         schemaVersion: 1,
@@ -493,6 +633,19 @@ export function loadCloudTransitEvidence(
   );
 }
 
+function isDecisiveOkObservation(record: CloudTransitObservation): boolean {
+  if (record.status !== "ok") return false;
+  return (
+    record.signalKind === "bgp_state" ||
+    record.signalKind === "link_state" ||
+    record.signalKind === "blackhole_drop" ||
+    (record.signalKind === "port_exhaustion" &&
+      (record.metricName === "ErrorPortAllocation" ||
+        record.metricName ===
+          "router.googleapis.com/nat/dropped_sent_packets_count"))
+  );
+}
+
 export function summarizeTransitResult(
   transitSource: CloudTransitSource,
   result: SupplementalResult<CloudTransitObservation>,
@@ -514,8 +667,10 @@ export function summarizeTransitResult(
     status = "unknown";
   } else if (result.records.length === 0) {
     status = "none_observed";
-  } else {
+  } else if (result.records.some(isDecisiveOkObservation)) {
     status = "ok";
+  } else {
+    status = "unknown";
   }
 
   let bgpUpCount = 0;

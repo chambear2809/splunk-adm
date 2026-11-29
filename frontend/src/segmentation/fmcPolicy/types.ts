@@ -51,6 +51,8 @@ export interface FmcPolicyRule {
   ruleIndex: number;
   /** True when `rule_index`/`ruleIndex` was missing on a flat/unordered rule row. */
   unordered?: boolean;
+  /** Set when the policy snapshot this rule came from may be missing rules (e.g. spath extraction cutoff); the whole policy fails closed. */
+  snapshotIncompleteReason?: string;
   section?: string;
   enabled: boolean;
   action: FmcRuleAction;
@@ -135,6 +137,8 @@ export interface NetworkPlacementResult {
 export interface ShadowedRuleFinding {
   policyId: string;
   policyName: string;
+  /** FMC host that served the snapshot; HA peers sharing a policy UUID stay separate. */
+  authority?: string;
   ruleId: string;
   ruleName: string;
   ruleIndex: number;
@@ -152,6 +156,8 @@ export interface ShadowedRuleFinding {
 export interface UnhitRuleFinding {
   policyId: string;
   policyName: string;
+  /** FMC host that served the snapshot; HA peers sharing a policy UUID stay separate. */
+  authority?: string;
   ruleId: string;
   ruleName: string;
   ruleIndex: number;
@@ -170,6 +176,8 @@ export type BroadScopeKind =
 export interface OverlyBroadRuleFinding {
   policyId: string;
   policyName: string;
+  /** FMC host that served the snapshot; HA peers sharing a policy UUID stay separate. */
+  authority?: string;
   ruleId: string;
   ruleName: string;
   ruleIndex: number;
@@ -194,6 +202,7 @@ export interface PreMigrationWaveBlockerFinding {
   conversationId: string;
   policyId?: string;
   policyName?: string;
+  authority?: string;
   clientGroup?: string;
   serverGroup?: string;
   sourceAddresses: readonly string[];
@@ -215,6 +224,8 @@ export interface PreMigrationWaveBlockerFinding {
 export interface FmcRuleEvaluationSummary {
   policyId: string;
   policyName: string;
+  /** FMC host that served the snapshot; HA peers sharing a policy UUID stay separate. */
+  authority?: string;
   ruleId: string;
   ruleName: string;
   ruleIndex: number;
@@ -231,6 +242,7 @@ export interface FmcConversationMatch {
   conversationId: string;
   policyId?: string;
   policyName?: string;
+  authority?: string;
   outcome:
     "allow_intent" | "deny_intent" | "no_matching_rule" | "unknown_placement";
   sourcePlacement: EndpointPlacement;
@@ -246,6 +258,8 @@ export interface FmcConversationMatch {
 export interface FmcPerPolicyCoverageResult {
   policyId: string;
   policyName: string;
+  /** FMC host that served the snapshot; HA peers sharing a policy UUID stay separate. */
+  authority?: string;
   totalRules: number;
   enabledRules: number;
   shadowedRules: ShadowedRuleFinding[];

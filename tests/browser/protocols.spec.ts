@@ -194,6 +194,23 @@ test.describe("Protocol Lens UX contract", () => {
           0,
         );
       }
+      if (state === "partial") {
+        await expect(
+          page.locator('[data-testid="protocol-verdict"].pl-verdict-ok'),
+        ).toHaveCount(0);
+        await expect(
+          page.getByTestId("protocol-verdict").locator(".pl-status-ok"),
+        ).toHaveCount(0);
+        await expect(
+          page.locator('[data-testid="protocol-kpi-tile"].pl-kpi-tile-ok'),
+        ).toHaveCount(0);
+        await expect(
+          page.locator('[data-testid="protocol-kpi-strip"] .pl-kpi-icon-ok'),
+        ).toHaveCount(0);
+        await expect(
+          page.locator('[data-testid="protocol-overview-table"] .pl-status-ok'),
+        ).toHaveCount(0);
+      }
       await page.screenshot({
         path: `${SHOT_DIR}/sample-state-${state}-1280x800-light.png`,
         fullPage: false,

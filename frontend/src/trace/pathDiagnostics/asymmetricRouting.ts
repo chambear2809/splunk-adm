@@ -1,5 +1,6 @@
 import { normalizeIp } from "../../data/evidence";
 import type { TraceHop } from "../../data/pathTrace";
+import { DIAGNOSTIC_DEFAULT_MAX_ROWS } from "./search";
 import type {
   AsymmetricFirewallFinding,
   AsymmetricRoutingAuditResult,
@@ -70,6 +71,25 @@ function nonNegativeInt(
   return undefined;
 }
 
+function flagSet(row: Record<string, unknown>, key: string): boolean {
+  const raw = firstValue(row[key]);
+  return raw === 1 || raw === "1" || raw === true || raw === "true";
+}
+
+/** adm_path_trace keeps only the top observers/records; capped rows are lower bounds. */
+function rowCapped(row: Record<string, unknown>): boolean {
+  return flagSet(row, "observers_capped") || flagSet(row, "records_capped");
+}
+
+const OBSERVER_SEARCH_FAMILY: Record<string, string> = {
+  "stream:netflow": "stream_netflow",
+  "stream:sflow": "stream_sflow",
+  "cisco:sfw:estreamer": "cisco_estreamer",
+  "pan:traffic": "pan_traffic",
+  fortigate_traffic: "fortigate_traffic",
+  fgt_traffic: "fortigate_traffic",
+};
+
 function parseTimestamp(row: Record<string, unknown>): number | undefined {
   for (const key of ["_time", "FirstPacketSecond", "timestamp", "time"]) {
     const raw = firstValue(row[key]);
@@ -135,6 +155,8 @@ interface ParsedObserverEvent {
   /** True when FTD responder counters are missing, so one-way vs return is unknown. */
   firewallReturnUnknown: boolean;
   samplingRate?: number | null;
+  /** observers_capped / records_capped on the source row: other observers may be missing. */
+  capped?: boolean;
 }
 
 function ftdReturnTraffic(raw: Record<string, unknown>): {
@@ -187,6 +209,7 @@ function parseObserverRow(
     const matchesRev = rowSrc === dstNorm && rowDst === srcNorm;
     if (!matchesFwd && !matchesRev) return undefined;
     const weight = nonNegativeInt(raw, "records") ?? 1;
+    const capped = rowCapped(raw);
     if (flowSource === "ftd") {
       const ret = ftdReturnTraffic(raw);
       const permits = nonNegativeInt(raw, "permits") ?? 0;
@@ -202,6 +225,7 @@ function parseObserverRow(
         isFirewallAllow: permits > 0,
         bidirectionalFirewallConfirmed: permits > 0 && ret.bidirectional,
         firewallReturnUnknown: !ret.known,
+        capped,
       };
     }
     if (flowSource === "netflow") {
@@ -217,6 +241,7 @@ function parseObserverRow(
         isFirewallAllow: false,
         bidirectionalFirewallConfirmed: false,
         firewallReturnUnknown: false,
+        capped,
       };
     }
     return undefined;
@@ -524,10 +549,34 @@ export function auditAsymmetricRouting(
     samplingRates: Set<number>;
   }
 
+  const rowLimit = options.maxRows ?? DIAGNOSTIC_DEFAULT_MAX_ROWS;
+  const rawRowsByFamily = new Map<string, number>();
+  let observerSetCapped = false;
+  for (const raw of rows) {
+    if (!isObject(raw)) continue;
+    const rowScope = text(raw, "scope", "atlas.scope");
+    if (options.scope && rowScope !== undefined && rowScope !== options.scope) {
+      continue;
+    }
+    if (rowCapped(raw)) observerSetCapped = true;
+    if (raw.row_type === "observation") continue;
+    const family =
+      OBSERVER_SEARCH_FAMILY[text(raw, "sourcetype")?.toLowerCase() ?? ""];
+    if (family) {
+      rawRowsByFamily.set(family, (rawRowsByFamily.get(family) ?? 0) + 1);
+    }
+  }
+  const truncatedFamilies = [...rawRowsByFamily]
+    .filter(([, n]) => n > rowLimit)
+    .map(([family]) => family)
+    .sort();
+  if (truncatedFamilies.length > 0) observerSetCapped = true;
+
   const byObserver = new Map<string, ObserverAccum>();
   for (const raw of rows) {
     const parsed = parseObserverRow(raw, srcNorm, dstNorm, options);
     if (!parsed) continue;
+    if (parsed.capped) observerSetCapped = true;
     const acc = byObserver.get(parsed.observerKey) ?? {
       observerKey: parsed.observerKey,
       observerLabel: parsed.observerLabel,
@@ -898,7 +947,9 @@ export function auditAsymmetricRouting(
   const hasPolar = ecmpPolarizationFindings.length > 0;
   // Forward-only and reverse-only observers together are the signature of
   // asymmetric switching, so symmetry needs every observer to see both ways.
+  // A capped observer set may have dropped exactly the one-way observer.
   const hasBidirectionalCoverage =
+    !observerSetCapped &&
     observers.length > 0 &&
     observers.every((o) => o.directionRole === "bidirectional");
   const status: AsymmetricRoutingAuditResult["status"] =
@@ -919,7 +970,11 @@ export function auditAsymmetricRouting(
   if (hasPolar) {
     summaryParts.push(ecmpPolarizationFindings[0].summary);
   }
-  if (status === "partial") {
+  if (status === "partial" && observerSetCapped) {
+    summaryParts.push(
+      `Observer telemetry is capped (${truncatedFamilies.length ? `more than ${rowLimit} ${truncatedFamilies.join(", ")} rows` : "observers_capped/records_capped"}); ${observers.length} observer${observers.length === 1 ? "" : "s"} shown (${forwardObserverCount} forward, ${reverseObserverCount} reverse) are a lower bound, so symmetry cannot be confirmed.`,
+    );
+  } else if (status === "partial") {
     summaryParts.push(
       `Observed one-way telemetry only (${forwardObserverCount} forward, ${reverseObserverCount} reverse) across ${observers.length} observer${observers.length === 1 ? "" : "s"}; bidirectional symmetry cannot be confirmed without reverse observations or responder counters.`,
     );
@@ -943,6 +998,11 @@ export function auditAsymmetricRouting(
     limitations: [
       "Traffic counters are never summed across distinct sensors or across NetFlow, sFlow, and firewall families.",
       "Observations are per-observer and never prove packet traversal order or silent drops.",
+      ...(observerSetCapped
+        ? [
+            "Observer or record set was capped; unseen observers may carry one-way traffic, so symmetric_observed is never reported.",
+          ]
+        : []),
       ...(observers.some(
         (o) => o.nodeKind === "firewall" && o.firewallReturnUnknown,
       )

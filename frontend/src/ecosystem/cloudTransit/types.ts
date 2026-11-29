@@ -58,7 +58,7 @@ export interface CloudTransitObservation {
   scope: string;
   recordShape: string;
   signalKind: CloudTransitSignalKind;
-  status: "ok" | "attention" | "unknown";
+  status: "ok" | "attention" | "unknown" | "informational";
   namespace: string;
   metricName: string;
   metricValue: number;

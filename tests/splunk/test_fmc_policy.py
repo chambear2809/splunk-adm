@@ -166,7 +166,7 @@ class FmcPolicyLabTest(unittest.TestCase):
         )
         self.assertIn('sourcetype="cisco:sfw:policy"', spl)
         self.assertNotIn("cisco:sfw:estreamer", spl)
-        self.assertNotIn("_raw", spl)
+        self.assertNotIn("_raw", spl.replace("adm_event_bytes=len(_raw)", ""))
         self.assertLess(spl.index("| head 201"), spl.index("| table "))
 
         rows = _poll_search(spl, self.earliest, self.latest, min_rows=len(envelopes))

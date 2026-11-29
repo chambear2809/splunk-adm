@@ -58,6 +58,9 @@ function safeRawEventsUrl(options: {
   localSystemIp?: string;
   remoteSystemIp?: string;
   device?: string;
+  siteFields?: readonly string[];
+  transportFields?: readonly string[];
+  localIpFields?: readonly string[];
   earliest: number;
   latest: number;
 }): string | undefined {
@@ -416,6 +419,9 @@ export function WanTunnelsLensPage({
         localSystemIp: selectedRow.localSystemIps[0],
         remoteSystemIp: selectedRow.remoteSystemIps[0],
         device: selectedRow.devices[0],
+        siteFields: selectedRow.siteFields,
+        transportFields: selectedRow.transportFields,
+        localIpFields: selectedRow.localIpFields,
         earliest,
         latest,
       })

@@ -45,9 +45,11 @@ export class OptionalJobBudget {
   }
   coreStarted() {
     this.core++;
+    this.notify();
   }
   coreFinished() {
     this.core = Math.max(0, this.core - 1);
+    this.notify();
     this.drain();
   }
   private drain() {
@@ -68,6 +70,9 @@ export class OptionalJobBudget {
     if (request.signal.aborted)
       return Promise.reject(new Error("Investigation cancelled."));
     let task = this.inflight.get(key);
+    if (task?.controller.signal.aborted) {
+      task = undefined;
+    }
     if (!task) {
       let resolve!: (result: RunResult) => void,
         reject!: (error: unknown) => void;
@@ -133,8 +138,9 @@ export class OptionalJobBudget {
               resolve(result);
             },
             (error) => {
-              // Once creation may have reached the server, only native acknowledgement
-              // can release this slot. Time passing is not proof of server expiry.
+              // Once creation may have reached the server, wait for SearchClient
+              // lifecycle release (native acknowledgement or budgeted server expiry
+              // bound via cleanup_unverified).
               if (!creating) release();
               reject(error);
             },
@@ -161,6 +167,7 @@ export class OptionalJobBudget {
       const abort = () => {
         current.consumers.delete(consumer);
         if (!current.consumers.size) {
+          if (this.inflight.get(key) === current) this.inflight.delete(key);
           current.controller.abort();
           const index = this.queue.indexOf(current);
           if (index >= 0) {

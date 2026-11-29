@@ -201,6 +201,11 @@ export function literal(value: string, max = 255): string {
     throw new Error("Invalid literal evidence selector.");
   return value;
 }
+/** SPL double-quoted string; SPL unescapes `\\` and `\"`, so regex text round-trips unchanged. */
+export function splQuoted(value: string, max = 4096): string {
+  if (!validText(value, max)) throw new Error("Invalid SPL string.");
+  return '"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
 export function routingScope(value: string): string {
   literal(value, 253);
   if (/^(unmapped|unknown|reserved)(:|$)/i.test(value))

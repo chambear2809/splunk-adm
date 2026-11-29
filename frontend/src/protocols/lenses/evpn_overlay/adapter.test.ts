@@ -1324,4 +1324,80 @@ describe("reviewer regression fixes (trend cap, drill-in predicates, lower-bound
       seenTrendSpls.some((s) => s.includes('bgp_peer="10.255.0.99"')),
     ).toBe(true);
   });
+
+  it("derives timeline labels from parsed state and ranks unknown above ok in node status merge", () => {
+    const thresholds = resolveEvpnOverlayThresholds(makeProfile());
+    const okBgp = normalizeEvpnOverlayRow(
+      {
+        _time: EARLIEST + 30,
+        host: "leaf-301.dc1.example",
+        bgp_peer: "10.255.0.1",
+        vrf: "default",
+        status: 6,
+      },
+      "yang_grpc",
+      thresholds,
+      "iosxe",
+    )!;
+    const unknownNve = normalizeEvpnOverlayRow(
+      {
+        _time: EARLIEST + 60,
+        host: "leaf-301.dc1.example",
+        nve: "nve1",
+        nve_peer: "10.255.1.102",
+        vni: "10100",
+        status: 99,
+      },
+      "yang_grpc",
+      thresholds,
+      "iosxe",
+    )!;
+    const unknownBgp = normalizeEvpnOverlayRow(
+      {
+        _time: EARLIEST + 90,
+        host: "leaf-301.dc1.example",
+        bgp_peer: "10.255.0.2",
+        vrf: "default",
+        status: 99,
+      },
+      "yang_grpc",
+      thresholds,
+      "iosxe",
+    )!;
+    const analysis = buildEvpnOverlayAnalysis({
+      events: [
+        { event: okBgp, indexName: "netmetrics" },
+        { event: unknownNve, indexName: "netmetrics" },
+        { event: unknownBgp, indexName: "netmetrics" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_evpn_overlay",
+          profile: "evpn-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    const nveTimeline = analysis.timelineEvents.find((e) =>
+      e.lane.includes("10.255.1.102"),
+    );
+    const bgpTimeline = analysis.timelineEvents.find((e) =>
+      e.lane.includes("10.255.0.2"),
+    );
+    expect(nveTimeline?.kind).toBe("neutral");
+    expect(nveTimeline?.label).not.toContain("NVE up");
+    expect(nveTimeline?.label).toContain("state unknown");
+    expect(bgpTimeline?.kind).toBe("neutral");
+    expect(bgpTimeline?.label).not.toContain("BGP EVPN established");
+    expect(bgpTimeline?.label).toContain("state unknown");
+
+    const deviceCell = analysis.matrixCells.find(
+      (c) => c.row === "leaf-301.dc1.example",
+    );
+    expect(deviceCell?.status).toBe("unknown");
+  });
 });

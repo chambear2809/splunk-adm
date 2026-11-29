@@ -16,6 +16,7 @@ import type {
   CertImpactGraphInput,
   CertSourceKind,
   NormalizedCertRecord,
+  UnavailableCertSource,
   UnqualifiedCertSource,
 } from "./types";
 
@@ -60,6 +61,7 @@ export async function investigateCertBlastRadius(
   const maxRows = request.maxRows ?? CERT_DEFAULT_MAX_ROWS;
   const normalized: NormalizedCertRecord[] = [];
   const unqualifiedSources: UnqualifiedCertSource[] = [];
+  const unavailableSources: UnavailableCertSource[] = [];
   const extraCaveats: string[] = [];
   let anyCapped = false;
 
@@ -159,9 +161,9 @@ export async function investigateCertBlastRadius(
           : err instanceof Error
             ? err.message
             : `Failed to query ${source}.`;
-      unqualifiedSources.push({
+      unavailableSources.push({
         source,
-        status: "not_covered",
+        status: "unavailable",
         reason,
       });
     }
@@ -174,6 +176,7 @@ export async function investigateCertBlastRadius(
     },
     referenceEpoch: nowEpoch,
     unqualifiedSources,
+    unavailableSources,
     capped: anyCapped,
   });
 

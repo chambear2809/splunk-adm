@@ -31,6 +31,10 @@ const STREAM_SFLOW_SCHEMA_PATH = path.join(
   REPO_ROOT,
   "research/extracted/splunk-app-for-stream_816/splunk_app_stream/default/streams/sflow",
 );
+const STREAM_SFLOW_SCHEMA_FIXTURE_PATH = path.join(
+  REPO_ROOT,
+  "fixtures/sflow/stream_sflow_schema_fields.json",
+);
 
 const SENSITIVE_FIELDS = ["http_url", "src_user", "dest_user"] as const;
 
@@ -92,10 +96,11 @@ describe("sflowProfile", () => {
     expect(noRate.countLabel).toContain("sampling rate unreported");
   });
 
-  it("2. matches extracted stream:sflow schema and excludes http_url/src_user/dest_user from SPL and fixtures", () => {
-    const schemaJson = JSON.parse(
-      fs.readFileSync(STREAM_SFLOW_SCHEMA_PATH, "utf8"),
-    ) as {
+  it("2a. projects only fields present in the extracted stream:sflow schema", () => {
+    const schemaPath = fs.existsSync(STREAM_SFLOW_SCHEMA_PATH)
+      ? STREAM_SFLOW_SCHEMA_PATH
+      : STREAM_SFLOW_SCHEMA_FIXTURE_PATH;
+    const schemaJson = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as {
       fields?: Array<{ name?: string; enabled?: boolean }>;
     };
     const enabledStreamFields = new Set(
@@ -116,7 +121,10 @@ describe("sflowProfile", () => {
         enabledStreamFields.has(field) || splunkAndWireDataFields.has(field),
       ).toBe(true);
     }
+    expect(enabledStreamFields.has("vlan_tags")).toBe(false);
+  });
 
+  it("2. excludes http_url/src_user/dest_user from SPL and fixtures", () => {
     const projected = resolveProjectedSflowFields([
       ...EXTRACTED_STREAM_SFLOW_SCHEMA_FIELDS,
       ...SENSITIVE_FIELDS,

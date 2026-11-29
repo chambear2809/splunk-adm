@@ -2903,7 +2903,11 @@ export function buildDropsAnalysis(options: {
       .filter((t) => t > 0);
 
     const attention = eventCount >= thresholds.dropWarnCount;
-    const status: ProtocolStatus = attention ? "attention" : "ok";
+    const status: ProtocolStatus = attention
+      ? "attention"
+      : anyPartial
+        ? "unknown"
+        : "ok";
     const rowReasons: string[] = [];
     if (attention) {
       rowReasons.push(
@@ -3000,21 +3004,28 @@ export function buildDropsAnalysis(options: {
     ? buildSparklineBuckets(allEvents, earliest, latest, (ev) => ev.packets)
     : [];
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "drop-events",
       label: "Drop Events",
-      value: formatCount(totalEvents),
+      value: `${capPrefix}${formatCount(totalEvents)}`,
       unit: totalEvents === 1 ? "event" : "events",
-      status: flaggedRows.length > 0 ? "attention" : "ok",
+      status:
+        flaggedRows.length > 0 ? "attention" : anyPartial ? "unknown" : "ok",
+      ...(capped ? { hint: `Drop events observed${capHintSuffix}` } : {}),
       ...(dropSpark.length ? { sparkline: dropSpark } : {}),
     },
     {
       id: "blocked-pairs",
       label: "Blocked Pairs",
-      value: formatCount(distinctPairs),
+      value: `${capPrefix}${formatCount(distinctPairs)}`,
       unit: distinctPairs === 1 ? "pair" : "pairs",
-      status: flaggedRows.length > 0 ? "attention" : "ok",
+      status:
+        flaggedRows.length > 0 ? "attention" : anyPartial ? "unknown" : "ok",
+      ...(capped ? { hint: `Distinct blocked pairs${capHintSuffix}` } : {}),
       ...(dropSpark.length ? { sparkline: dropSpark } : {}),
     },
     {
@@ -3023,26 +3034,38 @@ export function buildDropsAnalysis(options: {
       value: topEnforcerEntry ? topEnforcerEntry[1].label : "Not covered",
       ...(topEnforcerEntry
         ? {
-            unit: `${formatCount(topEnforcerEntry[1].count)} ${topEnforcerEntry[1].count === 1 ? "drop" : "drops"}`,
+            unit: `${capPrefix}${formatCount(topEnforcerEntry[1].count)} ${topEnforcerEntry[1].count === 1 ? "drop" : "drops"}`,
           }
         : {}),
       status: topEnforcerEntry
         ? flaggedRows.length > 0
           ? "attention"
-          : "ok"
+          : anyPartial
+            ? "unknown"
+            : "ok"
         : "not_covered",
+      ...(topEnforcerEntry && capped
+        ? { hint: `Top enforcer drop count${capHintSuffix}` }
+        : {}),
       ...(topEnforcerSpark.length ? { sparkline: topEnforcerSpark } : {}),
     },
     {
       id: "dropped-packets",
       label: "Dropped Packets",
-      value: hasPacketCounts ? formatCount(totalPackets) : "Not covered",
+      value: hasPacketCounts
+        ? `${capPrefix}${formatCount(totalPackets)}`
+        : "Not covered",
       ...(hasPacketCounts ? { unit: totalPackets === 1 ? "pkt" : "pkts" } : {}),
       status: !hasPacketCounts
         ? "not_covered"
         : flaggedRows.length > 0
           ? "attention"
-          : "ok",
+          : anyPartial
+            ? "unknown"
+            : "ok",
+      ...(hasPacketCounts && capped
+        ? { hint: `Dropped packets observed${capHintSuffix}` }
+        : {}),
       ...(packetSpark.length ? { sparkline: packetSpark } : {}),
     },
   ];
@@ -3092,7 +3115,7 @@ export function buildDropsAnalysis(options: {
     matrixCells.push({
       row: lead.srcIp,
       col: lead.destIp,
-      status: anyCellAttention ? "attention" : "ok",
+      status: anyCellAttention ? "attention" : anyPartial ? "unknown" : "ok",
       value: cellValue,
       count: sumEvents,
       detail: groupRows

@@ -63,12 +63,7 @@ import type {
 const INPUT_LIMIT = EVIDENCE_LIMITS.input;
 const MAX_ZONE_OFFSET = 14 * 3600;
 
-const ASA_NAT_EXHAUSTION_IDS = new Set([
-  "202010",
-  "202011",
-  "305005",
-  "305006",
-]);
+const ASA_NAT_EXHAUSTION_IDS = new Set(["202010", "202011", "305006"]);
 const ASA_SESSION_IDS = new Set([
   "201002",
   "201003",
@@ -350,19 +345,32 @@ function classifyAwsNatGwRow(
   metricValue: number,
   metricUnit: string,
   utilizationPct: number | undefined,
+  statistic: string | undefined,
 ): {
   signalKind: NatSignalKind;
   status: "ok" | "attention" | "unknown";
   metricName: string;
   metricUnit: string;
   honestMeaning: string;
+  statisticValid: boolean;
 } {
   if (metricName === "ErrorPortAllocation") {
+    if (statistic !== "Sum" && statistic !== "Maximum") {
+      return {
+        signalKind: "nat_port_exhaustion",
+        status: "unknown",
+        metricName,
+        metricUnit,
+        statisticValid: false,
+        honestMeaning: `AWS NAT Gateway ErrorPortAllocation reported unsupported/missing statistic (${statistic ?? "none"}); port allocation errors cannot be verified.`,
+      };
+    }
     return {
       signalKind: "nat_port_exhaustion",
       status: metricValue > 0 ? "attention" : "ok",
       metricName,
       metricUnit,
+      statisticValid: true,
       honestMeaning:
         metricValue > 0
           ? `AWS NAT Gateway ErrorPortAllocation = ${metricValue} ${metricUnit}; ephemeral SNAT port exhaustion occurred on this gateway (overlaps cloudTransit aws_natgw).`
@@ -370,6 +378,16 @@ function classifyAwsNatGwRow(
     };
   }
   if (metricName === "ActiveConnectionCount") {
+    if (statistic !== "Maximum" && statistic !== "Average") {
+      return {
+        signalKind: "session_table_saturation",
+        status: "unknown",
+        metricName,
+        metricUnit,
+        statisticValid: false,
+        honestMeaning: `AWS NAT Gateway ActiveConnectionCount reported unsupported/missing statistic (${statistic ?? "none"}); connection count cannot be verified.`,
+      };
+    }
     const status: "ok" | "attention" | "unknown" =
       utilizationPct === undefined
         ? "unknown"
@@ -381,6 +399,7 @@ function classifyAwsNatGwRow(
       status,
       metricName,
       metricUnit,
+      statisticValid: true,
       honestMeaning:
         utilizationPct !== undefined
           ? `AWS NAT Gateway ActiveConnectionCount = ${metricValue} (${utilizationPct}% of reported limit); overlaps cloudTransit aws_natgw.`
@@ -533,9 +552,13 @@ export function normalizeNatSaturationEventEvidence(
         metricName: string;
         metricUnit: string;
         honestMeaning: string;
+        statisticValid?: boolean;
       };
       let statistic: string | undefined;
       let periodSeconds: number | undefined;
+      let effectiveActiveCount = activeCount;
+      let effectiveUtilizationPct = utilizationPct;
+      let effectiveErrorCount = errorCount;
 
       if (contract.natSource === "asa_nat") {
         if (!msgId) throw new Error("Missing ASA message ID.");
@@ -594,12 +617,19 @@ export function normalizeNatSaturationEventEvidence(
           text(row, "nat_period_seconds", 16),
           86400,
         );
-        classified = classifyAwsNatGwRow(
+        const awsClassified = classifyAwsNatGwRow(
           metricName,
           metricValue,
           metricUnit,
           utilizationPct,
+          statistic,
         );
+        classified = awsClassified;
+        if (!awsClassified.statisticValid) {
+          effectiveActiveCount = undefined;
+          effectiveUtilizationPct = undefined;
+          effectiveErrorCount = undefined;
+        }
       }
 
       const observerContext = buildObserverContext(
@@ -633,11 +663,17 @@ export function normalizeNatSaturationEventEvidence(
         ...(poolName !== undefined ? { poolName } : {}),
         metricName: classified.metricName,
         metricUnit: classified.metricUnit,
-        ...(activeCount !== undefined ? { activeCount } : {}),
+        ...(effectiveActiveCount !== undefined
+          ? { activeCount: effectiveActiveCount }
+          : {}),
         ...(peakCount !== undefined ? { peakCount } : {}),
         ...(limitCount !== undefined ? { limitCount } : {}),
-        ...(utilizationPct !== undefined ? { utilizationPct } : {}),
-        ...(errorCount !== undefined ? { errorCount } : {}),
+        ...(effectiveUtilizationPct !== undefined
+          ? { utilizationPct: effectiveUtilizationPct }
+          : {}),
+        ...(effectiveErrorCount !== undefined
+          ? { errorCount: effectiveErrorCount }
+          : {}),
         ...(statistic !== undefined ? { statistic } : {}),
         ...(periodSeconds !== undefined ? { periodSeconds } : {}),
         honestMeaning: classified.honestMeaning,

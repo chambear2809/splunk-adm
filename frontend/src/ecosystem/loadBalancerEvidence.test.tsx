@@ -163,7 +163,7 @@ describe("load balancer search contract", () => {
     expect(search).toContain(
       'search index=f5 sourcetype IN ("f5:bigip:ltm:http:irule","f5:bigip:ltm:lb:failed:irule","f5:bigip:ltm:failed:irule") host IN ("bigip-01")',
     );
-    expect(search).toContain('| rex field=_raw "^(?:<\\d{1,3}>)?');
+    expect(search).toContain('| rex field=_raw "^(?:<\\\\d{1,3}>)?');
     expect(search).toContain('http_user_agent=\\"[^\\"]{0,8192}\\"');
     expect(search).toContain('cidrmatch("10.40.1.15/32",f5_node)');
     expect(search).toContain("where lb_parse_ok=0 OR (");

@@ -1610,12 +1610,12 @@ export function buildEvpnOverlayAnalysis(options: {
   const peerStatus = new Map<string, ProtocolStatus>();
   for (const row of rows) {
     const curDev = devStatus.get(row.device);
-    if (row.attention || !curDev) {
-      devStatus.set(row.device, row.attention ? "attention" : row.status);
+    if (!curDev || statusRank[row.status] < statusRank[curDev]) {
+      devStatus.set(row.device, row.status);
     }
     const curPeer = peerStatus.get(row.peerLabel);
-    if (row.attention || !curPeer) {
-      peerStatus.set(row.peerLabel, row.attention ? "attention" : row.status);
+    if (!curPeer || statusRank[row.status] < statusRank[curPeer]) {
+      peerStatus.set(row.peerLabel, row.status);
     }
   }
   const adjacencyNodes: ProtocolAdjacencyNode[] = [
@@ -1648,26 +1648,65 @@ export function buildEvpnOverlayAnalysis(options: {
   const timelineEvents: ProtocolTimelineEvent[] = events
     .filter(({ event }) => event.timestamp > 0)
     .slice(0, 64)
-    .map(({ event }, idx) => ({
-      id: `${makeEvpnOverlayRowId(
-        event.sourceKind,
-        event.device,
-        event.recordKind === "nve_peer"
-          ? `nve__${event.nve ?? "nve"}__${event.nvePeer ?? "peer"}__${event.vni ?? "all"}`
-          : `bgp__${event.bgpPeer ?? "peer"}__${event.vrf ?? "default"}`,
-      )}\u001f${idx}`,
-      lane: `${event.device} · ${event.nvePeer ?? event.bgpPeer ?? event.vni ?? "EVPN"}`,
-      timestamp: event.timestamp,
-      kind: event.flagged ? "attention" : "ok",
-      label: event.flagged
-        ? (event.reasons[0] ?? `${event.sourceLabel} alert`)
-        : event.recordKind === "nve_peer"
-          ? `NVE up${event.vni ? ` · VNI ${event.vni}` : ""}`
-          : event.routeCount !== undefined
+    .map(({ event }, idx) => {
+      let kind: ProtocolTimelineEvent["kind"];
+      let label: string;
+      let fallbackDetail: string | undefined;
+
+      if (event.flagged) {
+        kind = "attention";
+        label = event.reasons[0] ?? `${event.sourceLabel} alert`;
+      } else if (event.recordKind === "nve_peer") {
+        if (event.nveState === "up") {
+          kind = "ok";
+          label = `NVE up${event.vni ? ` · VNI ${event.vni}` : ""}`;
+        } else if (event.nveState === "unknown") {
+          kind = "neutral";
+          label = `NVE state unknown${event.vni ? ` · VNI ${event.vni}` : ""}`;
+          fallbackDetail = "NVE peer state code is unrecognized.";
+        } else {
+          kind = "neutral";
+          label = `NVE state not covered${event.vni ? ` · VNI ${event.vni}` : ""}`;
+          fallbackDetail = "NVE peer state metric was not collected.";
+        }
+      } else if (event.bgpState === "established") {
+        kind = "ok";
+        label =
+          event.routeCount !== undefined
             ? `${formatCount(event.routeCount)} EVPN routes`
-            : "BGP EVPN established",
-      detail: event.reasons.join("; ") || undefined,
-    }));
+            : "BGP EVPN established";
+      } else if (event.bgpState === "unknown") {
+        kind = "neutral";
+        label =
+          event.routeCount !== undefined
+            ? `BGP EVPN state unknown · ${formatCount(event.routeCount)} routes`
+            : "BGP EVPN state unknown";
+        fallbackDetail =
+          "BGP EVPN session state code is unrecognized or unmapped.";
+      } else {
+        kind = "neutral";
+        label =
+          event.routeCount !== undefined
+            ? `${formatCount(event.routeCount)} EVPN routes (state not covered)`
+            : "BGP EVPN state not covered";
+        fallbackDetail = "BGP EVPN session state metric was not collected.";
+      }
+
+      return {
+        id: `${makeEvpnOverlayRowId(
+          event.sourceKind,
+          event.device,
+          event.recordKind === "nve_peer"
+            ? `nve__${event.nve ?? "nve"}__${event.nvePeer ?? "peer"}__${event.vni ?? "all"}`
+            : `bgp__${event.bgpPeer ?? "peer"}__${event.vrf ?? "default"}`,
+        )}\u001f${idx}`,
+        lane: `${event.device} · ${event.nvePeer ?? event.bgpPeer ?? event.vni ?? "EVPN"}`,
+        timestamp: event.timestamp,
+        kind,
+        label,
+        detail: event.reasons.join("; ") || fallbackDetail,
+      };
+    });
 
   // Single-sentence plain-language verdict
   const flaggedRows = rows.filter((r) => r.status === "attention");

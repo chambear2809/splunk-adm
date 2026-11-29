@@ -14,7 +14,9 @@ export interface DiagnosticBoundedSearch {
 }
 
 const MAX_BOUNDED_ROWS = EVIDENCE_LIMITS.input;
-const DEFAULT_MAX_ROWS = 256;
+/** Builders read `maxRows + 1` rows; more than `maxRows` rows means the search was truncated. */
+export const DIAGNOSTIC_DEFAULT_MAX_ROWS = 256;
+const DEFAULT_MAX_ROWS = DIAGNOSTIC_DEFAULT_MAX_ROWS;
 const MAX_EPOCH_SECONDS = 253402300799;
 const INDEX_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
 const IF_INDEX_RE = /^[1-9]\d{0,9}$/;

@@ -28,18 +28,23 @@ SHARED_ADAPTER_FILES = [
 
 # Explicit allowlist of builders (matched as `<module>.<fn>` or
 # `<module>.<fn> [variantPrefix]`) that intentionally refuse generic inputs.
-ALLOWLISTED_BUILD_FAILURES: dict[str, str] = {
+# Each entry maps key/prefix -> (rationale, expected error-reason substring).
+ALLOWLISTED_BUILD_FAILURES: dict[str, tuple[str, str]] = {
     "enterprise_l7.buildEnterpriseL7RowExpansionSearch": (
-        "Row-expansion query requires explicit single-row opt-in and non-empty selector."
+        "Row-expansion query requires explicit single-row opt-in and non-empty selector.",
+        "Invalid literal evidence selector.",
     ),
     "network_access.buildNetworkAccessRowExpansionSearch": (
-        "Row-expansion query requires explicit single-row opt-in."
+        "Row-expansion query requires explicit single-row opt-in.",
+        "network_access identity fields require explicit single-row expansion opt-in.",
     ),
     "remote_sase.buildRemoteSaseRowExpansionSearch": (
-        "Row-expansion query requires explicit single-row opt-in."
+        "Row-expansion query requires explicit single-row opt-in.",
+        "remote_sase identity fields require explicit single-row expansion opt-in.",
     ),
     "lb_health.buildLbHealthSearch [target=f5_icontrol": (
-        "F5 iControl REST is intentionally unqualified and fails closed."
+        "F5 iControl REST is intentionally unqualified and fails closed.",
+        "F5 iControl REST (Splunkbase 2680 v7.0.1) is unqualified",
     ),
 }
 
@@ -131,6 +136,14 @@ function optionVariantsFor(moduleKey, fn, base) {
   }
   if (moduleKey === 'evpn_overlay' && fn === 'buildEvpnTrendSpl') {
     return [{ tag: 'entity=leaf-101', extra: { entityValues: ['leaf-101'] } }];
+  }
+  if (moduleKey === 'optics_hardware' && fn === 'buildOpticsSc4snmpSummarySpl') {
+    return [
+      { tag: 'mib=entity,order=asc', extra: { ciscoEntityMib: false, rankOrder: 'asc' } },
+      { tag: 'mib=entity,order=desc', extra: { ciscoEntityMib: false, rankOrder: 'desc' } },
+      { tag: 'mib=cisco,order=asc', extra: { ciscoEntityMib: true, rankOrder: 'asc' } },
+      { tag: 'mib=cisco,order=desc', extra: { ciscoEntityMib: true, rankOrder: 'desc' } },
+    ];
   }
   if (moduleKey === 'optics_hardware' && fn === 'buildOpticsSc4snmpTrendSpl') {
     return [{ tag: 'entity=leaf-101', extra: { entityValues: ['leaf-101'] } }];
@@ -257,6 +270,53 @@ try {
       }
     }
   }
+
+  const probeSpecs = [
+    {
+      moduleKey: 'probe/runner.ts',
+      path: '/frontend/src/protocols/shared/runner.ts',
+      fn: 'buildIndexVisibilityProbeSpl',
+      arg: input.base.index,
+      variant: 'event_index',
+    },
+    {
+      moduleKey: 'probe/metricsRunner.ts',
+      path: '/frontend/src/protocols/shared/metricsRunner.ts',
+      fn: 'buildMetricsIndexVisibilityProbeSpl',
+      arg: input.base.metricsIndex,
+      variant: 'metrics_index',
+    },
+  ];
+  for (const spec of probeSpecs) {
+    try {
+      const mod = await vite.ssrLoadModule(spec.path);
+      const out = mod[spec.fn](spec.arg);
+      if (typeof out !== 'string' || !out.trim()) {
+        failures.push({
+          moduleKey: spec.moduleKey,
+          fn: spec.fn,
+          variant: spec.variant,
+          reason: `Returned ${typeof out}`,
+        });
+      } else {
+        generated.push({
+          lens: spec.moduleKey,
+          isLens: false,
+          isProbe: true,
+          fn: spec.fn,
+          variant: spec.variant,
+          spl: out,
+        });
+      }
+    } catch (err) {
+      failures.push({
+        moduleKey: spec.moduleKey,
+        fn: spec.fn,
+        variant: spec.variant,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 } finally {
   await vite.close();
 }
@@ -278,10 +338,17 @@ FILTERS = {
 def _is_allowlisted_failure(failure: dict) -> bool:
     full_key = f"{failure['moduleKey']}.{failure['fn']} [{failure['variant']}]"
     base_key = f"{failure['moduleKey']}.{failure['fn']}"
-    for prefix, reason in ALLOWLISTED_BUILD_FAILURES.items():
-        if not reason.strip():
+    reason = str(failure.get("reason", ""))
+    for prefix, (rationale, expected_reason) in ALLOWLISTED_BUILD_FAILURES.items():
+        if not rationale.strip() or not expected_reason.strip():
             continue
-        if base_key == prefix or full_key.startswith(prefix):
+        if "[" in prefix:
+            prefix_matches = full_key.startswith(prefix) and (
+                len(full_key) == len(prefix) or full_key[len(prefix)] in (",", "]")
+            )
+        else:
+            prefix_matches = base_key == prefix
+        if prefix_matches and expected_reason in reason:
             return True
     return False
 
@@ -341,9 +408,35 @@ class ProtocolSplSmokeTest(unittest.TestCase):
         )
         shared_modules = {f"shared/{f}" for f in SHARED_ADAPTER_FILES}
         self.assertEqual(
-            {item["lens"] for item in generated if not item["isLens"]},
+            {
+                item["lens"]
+                for item in generated
+                if not item["isLens"] and not item.get("isProbe")
+            },
             shared_modules,
             "shared/adapters SPL builders must be covered",
+        )
+        self.assertEqual(
+            {item["lens"] for item in generated if item.get("isProbe")},
+            {"probe/runner.ts", "probe/metricsRunner.ts"},
+            "visibility probe SPL builders must be covered",
+        )
+        optics_summary_variants = {
+            item["variant"].split(",order=")[0]
+            + ",order="
+            + item["variant"].split(",order=")[1].split(",")[0]
+            for item in generated
+            if item["lens"] == "optics_hardware"
+            and item["fn"] == "buildOpticsSc4snmpSummarySpl"
+        }
+        self.assertEqual(
+            optics_summary_variants,
+            {
+                "mib=entity,order=asc",
+                "mib=entity,order=desc",
+                "mib=cisco,order=asc",
+                "mib=cisco,order=desc",
+            },
         )
         mv_kinds = {
             item["variant"].split(",")[0]

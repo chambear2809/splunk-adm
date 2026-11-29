@@ -3,6 +3,7 @@ import {
   GNMI_PRODUCTION_SECURITY_POLICY,
   GNMI_RECEIVER_MATURITY,
   extractAuthorityIp,
+  gnmiMetricTimeAlias,
   stripForbiddenGnmiFields,
 } from "./search";
 import type {
@@ -423,16 +424,16 @@ export function normalizeGnmiRows(
       continue;
     }
 
-    const when = sampleTime(row._time ?? row.sampled_at ?? row.sampledAt);
-    if (!Number.isFinite(when)) {
+    const rowWhen = sampleTime(row._time ?? row.sampled_at ?? row.sampledAt);
+    if (!Number.isFinite(rowWhen)) {
       rejectedCount++;
       continue;
     }
-    if (when < minAllowedTime) {
+    if (rowWhen < minAllowedTime) {
       staleCount++;
       continue;
     }
-    if (when >= latest) {
+    if (rowWhen >= latest) {
       rejectedCount++;
       continue;
     }
@@ -449,6 +450,7 @@ export function normalizeGnmiRows(
       metricName: string,
       rawVal: unknown,
       rawState: string,
+      when: number,
     ) => {
       const sample = finiteNumber(rawVal);
 
@@ -838,7 +840,7 @@ export function normalizeGnmiRows(
     };
 
     if (metric) {
-      processPoint(metric, row.value, text(row, "state"));
+      processPoint(metric, row.value, text(row, "state"), rowWhen);
     } else {
       const aliasMap: Array<[string, string]> = [
         [
@@ -920,12 +922,28 @@ export function normalizeGnmiRows(
       ];
       for (const [alias, targetMetric] of aliasMap) {
         if (
-          row[alias] !== undefined &&
-          row[alias] !== null &&
-          row[alias] !== ""
+          row[alias] === undefined ||
+          row[alias] === null ||
+          row[alias] === ""
         ) {
-          processPoint(targetMetric, row[alias], text(row, "state"));
+          continue;
         }
+        // mstats rows carry one latest_time per metric; _time is only the
+        // freshest, so a stale value must be aged by its own sample time.
+        const ownTime = row[gnmiMetricTimeAlias(alias)];
+        let pointWhen = rowWhen;
+        if (ownTime !== undefined && ownTime !== null && ownTime !== "") {
+          pointWhen = sampleTime(ownTime);
+          if (!Number.isFinite(pointWhen) || pointWhen >= latest) {
+            rejectedCount++;
+            continue;
+          }
+          if (pointWhen < minAllowedTime) {
+            staleCount++;
+            continue;
+          }
+        }
+        processPoint(targetMetric, row[alias], text(row, "state"), pointWhen);
       }
     }
   }

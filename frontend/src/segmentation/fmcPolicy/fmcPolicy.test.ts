@@ -280,7 +280,9 @@ describe("fmcPolicy", () => {
       schemaQualified: true,
     });
 
-    expect(spl).not.toContain("_raw");
+    // _raw is only measured (spath cutoff detection), never projected.
+    expect(spl.replace("len(_raw)", "")).not.toMatch(/\b_raw\b/);
+    expect(spl.slice(spl.indexOf("| table "))).not.toMatch(/\b_raw\b/);
     expect(spl).not.toContain("cisco:sfw:estreamer");
     expect(spl).toContain('index="cisco_sfw_api"');
     expect(spl).toContain('sourcetype="cisco:sfw:policy"');
@@ -1095,6 +1097,12 @@ describe("fmcPolicy", () => {
     );
     expect(unordEval.conversationMatches[0].outcome).toBe("unknown_placement");
     expect(unordEval.shadowedRules).toHaveLength(0);
+    // No definite hits are possible in an unordered policy, so "0 hits" has no basis.
+    expect(unordEval.unhitRules).toEqual([]);
+    expect(unordEval.ruleSummaries[0]).toMatchObject({
+      matchedConversations: 0,
+      possibleConversations: 1,
+    });
 
     // Duplicate differing nested snapshots (newest first, as returned by Splunk)
     const dupNested = parseFmcPolicyRows([
@@ -1146,7 +1154,7 @@ describe("fmcPolicy", () => {
     expect(dupNested.warnings.some((w) => w.includes("differing"))).toBe(true);
   });
 
-  it("F6: parses aligned flattened rules{}.* multivalue arrays and rejects misaligned events fail-closed", () => {
+  it("F6: parses per-rule scalar rules{}.* columns, treats nested condition columns as unknown, and rejects misaligned events fail-closed", () => {
     const aligned = parseFmcPolicyRows([
       {
         _time: 1764288000,
@@ -1181,8 +1189,8 @@ describe("fmcPolicy", () => {
       ruleName: "Allow-Web",
       ruleIndex: 1,
       action: "allow",
-      source: { kind: "cidr", cidr: "10.20.1.0/24" },
-      destination: { kind: "cidr", cidr: "10.20.2.0/24" },
+      source: { kind: "named_object", name: "unparsed" },
+      destination: { kind: "named_object", name: "unparsed" },
     });
     expect(aligned.rules[1]).toMatchObject({
       ruleId: "mv-2",
@@ -1190,6 +1198,51 @@ describe("fmcPolicy", () => {
       ruleIndex: 2,
       action: "deny",
     });
+    for (const rule of aligned.rules) {
+      expect(rule.unmodelledConditions).toContain("flattened_rule_conditions");
+    }
+    expect(aligned.warnings.some((w) => w.includes("flattened"))).toBe(true);
+
+    // Nested columns hold one value per nested object, not per rule: here
+    // rule 1 has two source literals and rule 2 has none, yet the lengths
+    // equal the rule count. Index alignment would give rule 2 a source.
+    const shifted = parseFmcPolicyRows([
+      {
+        _time: 1764288000,
+        id: "acp-shift",
+        name: "Shifted-ACP",
+        "rules{}.id": ["s-1", "s-2"],
+        "rules{}.name": ["Allow-Two-Nets", "Allow-Any-To-DB"],
+        "rules{}.ruleIndex": ["1", "2"],
+        "rules{}.action": ["ALLOW", "ALLOW"],
+        "rules{}.enabled": ["true", "true"],
+        "rules{}.sourceNetworks.literals{}.value": [
+          "10.20.1.0/24",
+          "10.20.9.0/24",
+        ],
+      },
+    ]);
+    expect(shifted.rules).toHaveLength(2);
+    expect(shifted.rules[1].source).toEqual({
+      kind: "named_object",
+      name: "unparsed",
+    });
+    const shiftedEval = evaluateFmcRuleCoverage(
+      [
+        {
+          id: "c-db",
+          sourceAddresses: ["10.20.9.5"],
+          destinationAddresses: ["10.30.5.10"],
+          protocol: "tcp",
+          port: 5432,
+          directed: true,
+        },
+      ],
+      shifted.rules,
+    );
+    expect(shiftedEval.conversationMatches[0].outcome).toBe(
+      "unknown_placement",
+    );
 
     // Misaligned multivalue arrays must be rejected fail-closed with a reason
     const misaligned = parseFmcPolicyRows([
@@ -1222,5 +1275,150 @@ describe("fmcPolicy", () => {
     ]);
     expect(headerOnly.rules).toHaveLength(0);
     expect(headerOnly.rejected).toBe(1);
+  });
+
+  const conv8443: FmcConversationInput = {
+    id: "c-8443",
+    sourceAddresses: ["10.20.1.10"],
+    destinationAddresses: ["10.20.2.20"],
+    protocol: "tcp",
+    port: 8443,
+    directed: true,
+  };
+
+  it("F7: counts matches after an earlier unknown-placement rule as possible, never definite hits", () => {
+    const rules: FmcPolicyRule[] = [
+      makeRule({
+        ruleId: "r-unknown-deny",
+        ruleName: "Deny-Partner",
+        ruleIndex: 1,
+        action: "deny",
+        rawAction: "BLOCK",
+        source: { kind: "named_object", name: "Partner-Net" },
+      }),
+      makeRule({ ruleId: "r-allow", ruleName: "Allow-Web", ruleIndex: 2 }),
+    ];
+    const result = evaluateFmcRuleCoverage([conv8443], rules);
+    expect(result.conversationMatches[0].outcome).toBe("unknown_placement");
+    const allow = result.ruleSummaries.find((s) => s.ruleId === "r-allow");
+    expect(allow).toMatchObject({
+      matchedConversations: 0,
+      matchedConnections: 0,
+      possibleConversations: 1,
+    });
+    const unhitAllow = result.unhitRules.find((u) => u.ruleId === "r-allow");
+    expect(unhitAllow?.possibleMatches).toBe(1);
+    expect(unhitAllow?.reason).toContain("0 definite hits");
+  });
+
+  it("F8: evaluates HA-pair / multi-FMC snapshots sharing a policy UUID separately per authority", () => {
+    const twin = (authority: string) =>
+      makeRule({
+        policyId: "acp-shared-uuid",
+        ruleId: "r-1",
+        ruleName: "Allow-Web",
+        ruleIndex: 1,
+        authority,
+      });
+    const result = evaluateFmcRuleCoverage(
+      [conv8443],
+      [twin("fmc-a.example.invalid"), twin("fmc-b.example.invalid")],
+    );
+    expect(result.shadowedRules).toEqual([]);
+    expect(result.policyResults).toHaveLength(2);
+    expect(result.policyResults.map((p) => p.authority)).toEqual([
+      "fmc-a.example.invalid",
+      "fmc-b.example.invalid",
+    ]);
+    for (const policy of result.policyResults) {
+      expect(policy.ruleSummaries).toHaveLength(1);
+      expect(policy.ruleSummaries[0].matchedConversations).toBe(1);
+      expect(policy.conversationMatches[0]).toMatchObject({
+        outcome: "allow_intent",
+        authority: policy.authority,
+      });
+    }
+  });
+
+  it("F9: breaks equal-timestamp snapshot ties toward the first (newest) Splunk row", () => {
+    const row = (action: string, extraRule?: Record<string, unknown>) => ({
+      _time: 1764288000,
+      _indextime: 1764288001,
+      host: "fmc-dc1.example.invalid",
+      id: "acp-tie",
+      name: "Tie-ACP",
+      rules: [
+        { id: "r-1", name: "Rule-1", ruleIndex: 1, action, enabled: true },
+        ...(extraRule ? [extraRule] : []),
+      ],
+    });
+    const nested = parseFmcPolicyRows([
+      row("BLOCK"),
+      row("ALLOW", { id: "r-old", name: "Old", ruleIndex: 2, action: "ALLOW" }),
+    ]);
+    expect(nested.rules.map((r) => [r.ruleId, r.action])).toEqual([
+      ["r-1", "deny"],
+    ]);
+
+    const flat = (action: string) => ({
+      _time: 1764288000,
+      _indextime: 1764288001,
+      policy_id: "acp-flat-tie",
+      policy_name: "Flat-Tie-ACP",
+      rule_id: "r-1",
+      rule_name: "Rule-1",
+      rule_index: 1,
+      action,
+    });
+    const flatParsed = parseFmcPolicyRows([flat("BLOCK"), flat("ALLOW")]);
+    expect(flatParsed.rules).toHaveLength(1);
+    expect(flatParsed.rules[0].action).toBe("deny");
+  });
+
+  it("F10: fails closed when a policy event exceeds the spath extraction cutoff", () => {
+    const spl = buildFmcPolicySearch({
+      index: "cisco_sfw_api",
+      earliest: 1764287000,
+      latest: 1764289000,
+      schemaQualified: true,
+    });
+    expect(spl).toContain("adm_event_bytes=len(_raw)");
+    expect(FMC_POLICY_PROJECTED_FIELDS).toContain("adm_event_bytes");
+
+    const event = (bytes: string) => ({
+      _time: 1764288000,
+      host: "fmc-dc1.example.invalid",
+      policy_id: "acp-big",
+      policy_name: "Big-ACP",
+      rule_id: "r-1",
+      rule_name: "Allow-Web",
+      rule_index: 1,
+      action: "ALLOW",
+      enabled: true,
+      source_networks: ["10.20.1.0/24"],
+      destination_networks: ["10.20.2.0/24"],
+      destination_ports: ["tcp/8443"],
+      adm_event_bytes: bytes,
+    });
+
+    const small = parseFmcPolicyRows([event("4800")]);
+    expect(small.rules[0].snapshotIncompleteReason).toBeUndefined();
+    expect(
+      evaluateFmcRuleCoverage([conv8443], small.rules).conversationMatches[0]
+        .outcome,
+    ).toBe("allow_intent");
+
+    const big = parseFmcPolicyRows([event("6000")]);
+    expect(big.rules[0].snapshotIncompleteReason).toContain(
+      "extraction_cutoff",
+    );
+    expect(big.warnings.some((w) => w.includes("extraction_cutoff"))).toBe(
+      true,
+    );
+    const bigEval = evaluateFmcRuleCoverage([conv8443], big.rules);
+    expect(bigEval.conversationMatches[0].outcome).toBe("unknown_placement");
+    expect(bigEval.conversationMatches[0].reason).toContain("incomplete");
+    expect(bigEval.unhitRules).toEqual([]);
+    expect(bigEval.caveats.join(" ")).toContain("extraction_cutoff");
   });
 });

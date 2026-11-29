@@ -953,6 +953,7 @@ export interface NormalizedOpticsHardwareEvent {
   fanFault?: boolean;
   cpuPct?: number;
   memPct?: number;
+  storageTypeUnknown?: boolean;
   tcamAlert?: boolean;
   flagged: boolean;
   reasons: string[];
@@ -1143,13 +1144,15 @@ export function normalizeSc4snmpOpticsRow(
   const memRaw = asFiniteNumber(row.mem_pct);
   const storageUsed = asFiniteNumber(row.hr_storage_used);
   const storageSize = asFiniteNumber(row.hr_storage_size);
-  const storageHint =
-    `${asString(row.hrStorageDescr)} ${asString(row.hrStorageType)}`.trim();
+  const rawStorageType = asString(row.hrStorageType);
+  const storageType = rawStorageType === "-" ? "" : rawStorageType;
   const isRamStorage =
-    Boolean(storageHint) &&
-    /\b(?:ram|memory|hrstorageram)\b|1\.3\.6\.1\.2\.1\.25\.2\.1\.2/i.test(
-      storageHint,
-    );
+    Boolean(storageType) &&
+    (/^(?:HOST-RESOURCES-TYPES::)?hrStorageRam$/i.test(storageType) ||
+      /^\.?1\.3\.6\.1\.2\.1\.25\.2\.1\.2$/.test(storageType));
+  const hasStorageNumbers =
+    storageUsed !== undefined || storageSize !== undefined;
+  const storageTypeUnknown = hasStorageNumbers && !storageType;
   const computedMemPct =
     isRamStorage &&
     storageUsed !== undefined &&
@@ -1170,7 +1173,8 @@ export function normalizeSc4snmpOpticsRow(
     !hasSensorValue &&
     !hasPsu &&
     cpuPct === undefined &&
-    memPct === undefined
+    memPct === undefined &&
+    !storageTypeUnknown
   ) {
     return undefined;
   }
@@ -1317,6 +1321,11 @@ export function normalizeSc4snmpOpticsRow(
       `hrStorageUsed=${memRaw} raw units (hrStorageSize absent; mem % not covered)`,
     );
   }
+  if (storageTypeUnknown && memPct === undefined) {
+    nativeDetails.push(
+      "hrStorageType absent; storage pool cannot be confirmed as hrStorageRam (memory % unknown).",
+    );
+  }
 
   const subsystem =
     entPhysicalName ||
@@ -1324,7 +1333,7 @@ export function normalizeSc4snmpOpticsRow(
     transceiver ||
     (hasPsu
       ? "PSU"
-      : cpuPct !== undefined || memPct !== undefined
+      : cpuPct !== undefined || memPct !== undefined || storageTypeUnknown
         ? "Chassis"
         : "Sensor");
 
@@ -1361,6 +1370,7 @@ export function normalizeSc4snmpOpticsRow(
     ...(psu.label ? { psuStatus: psu.label, psuFault: psu.fault } : {}),
     ...(cpuPct !== undefined ? { cpuPct } : {}),
     ...(memPct !== undefined ? { memPct } : {}),
+    ...(storageTypeUnknown ? { storageTypeUnknown: true } : {}),
     flagged,
     reasons,
     nativeDetails,
@@ -2282,6 +2292,7 @@ export function buildOpticsHardwareAnalysis(options: {
     const memPct = memValues.length ? Math.max(...memValues) : undefined;
 
     const tcamAlert = bucket.events.some((e) => e.tcamAlert);
+    const storageTypeUnknown = bucket.events.some((e) => e.storageTypeUnknown);
     const anyFlagged = bucket.events.some((e) => e.flagged);
 
     // Status determination (Review Focus #4: threshold MIBs or scale/precision absent -> never OK)
@@ -2290,6 +2301,11 @@ export function buildOpticsHardwareAnalysis(options: {
 
     if (anyFlagged) {
       status = "attention";
+    } else if (storageTypeUnknown && memPct === undefined) {
+      status = "unknown";
+      reasonSet.add(
+        "hrStorageType is absent; storage pool cannot be confirmed as physical RAM (hrStorageRam).",
+      );
     } else if (isOpticalSensor && !hasOpticalCoverage) {
       status = "not_covered";
       reasonSet.add(
@@ -2483,6 +2499,7 @@ export function buildOpticsHardwareAnalysis(options: {
     (e) => e.cpuPct,
   );
 
+  const isDegradedSample = capped || anyPartial;
   const capPrefix = capped ? "≥ " : "";
   const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
   const trendHintSuffix = trendCapped
@@ -2504,7 +2521,9 @@ export function buildOpticsHardwareAnalysis(options: {
         : degradedOpticsCount > 0
           ? "attention"
           : opticalRows.some((r) => r.hasThresholdCoverage)
-            ? "ok"
+            ? isDegradedSample
+              ? "unknown"
+              : "ok"
             : "not_covered",
       hint: `Optics with Rx ≤ ${thresholds.rxWarnDbm} dBm, Tx ≤ ${thresholds.txWarnDbm} dBm, or Temp ≥ ${thresholds.tempWarnC}°C${capHintSuffix}${opticsSpark.length ? trendHintSuffix : ""}`,
       ...(opticsSpark.length ? { sparkline: opticsSpark } : {}),
@@ -2522,7 +2541,9 @@ export function buildOpticsHardwareAnalysis(options: {
         ? "not_covered"
         : psuFaultsCount > 0
           ? "attention"
-          : "ok",
+          : isDegradedSample
+            ? "unknown"
+            : "ok",
       hint: `Power modules reporting non-normal or disconnected state${capHintSuffix}${psuSpark.length ? trendHintSuffix : ""}`,
       ...(psuSpark.length ? { sparkline: psuSpark } : {}),
     },
@@ -2537,7 +2558,9 @@ export function buildOpticsHardwareAnalysis(options: {
         ? "not_covered"
         : cpuHotCount > 0
           ? "attention"
-          : "ok",
+          : isDegradedSample
+            ? "unknown"
+            : "ok",
       hint: `Hosts with CPU ≥ ${thresholds.cpuWarnPct}%${capHintSuffix}${cpuSpark.length ? trendHintSuffix : ""}`,
       ...(cpuSpark.length ? { sparkline: cpuSpark } : {}),
     },
@@ -2546,7 +2569,12 @@ export function buildOpticsHardwareAnalysis(options: {
       label: "Not covered sensors",
       value: `${capPrefix}${formatCount(notCoveredSensorsCount)}`,
       unit: notCoveredSensorsCount === 1 ? "sensor" : "sensors",
-      status: notCoveredSensorsCount > 0 ? "not_covered" : "ok",
+      status:
+        notCoveredSensorsCount > 0
+          ? "not_covered"
+          : isDegradedSample
+            ? "unknown"
+            : "ok",
       hint: `Sensors missing scale, precision, or vendor DOM threshold MIBs${capHintSuffix}`,
     },
   ];
@@ -2581,23 +2609,29 @@ export function buildOpticsHardwareAnalysis(options: {
   const matrixCells: ProtocolMatrixCell[] = [];
   for (const groupRows of cellBuckets.values()) {
     const lead = groupRows[0];
-    const cellStatus: ProtocolStatus = groupRows.some(
+    const rawCellStatus: ProtocolStatus = groupRows.some(
       (r) => r.status === "attention",
     )
       ? "attention"
-      : groupRows.some((r) => r.status === "ok")
-        ? "ok"
-        : "not_covered";
+      : groupRows.some((r) => r.status === "unknown")
+        ? "unknown"
+        : groupRows.some((r) => r.status === "ok")
+          ? "ok"
+          : "not_covered";
+    const cellStatus: ProtocolStatus =
+      rawCellStatus === "ok" && isDegradedSample ? "unknown" : rawCellStatus;
     const cellValue =
       cellStatus === "attention"
         ? formatAttentionCellLabel(lead)
         : cellStatus === "not_covered"
           ? "Not covered"
-          : lead.psuStatus
-            ? lead.psuStatus
-            : lead.cpuPct !== undefined
-              ? `CPU ${Math.round(lead.cpuPct)}%`
-              : "OK";
+          : cellStatus === "unknown"
+            ? "Unknown"
+            : lead.psuStatus
+              ? lead.psuStatus
+              : lead.cpuPct !== undefined
+                ? `CPU ${Math.round(lead.cpuPct)}%`
+                : "OK";
     matrixCells.push({
       row: lead.device,
       col: lead.subsystem,
@@ -2631,6 +2665,7 @@ export function buildOpticsHardwareAnalysis(options: {
 
   // Single-sentence verdict above the fold (no raw >= thresholds in verdict)
   const flaggedRows = rows.filter((r) => r.status === "attention");
+  const unknownRows = rows.filter((r) => r.status === "unknown");
   const coveredOkRows = rows.filter((r) => r.status === "ok");
   const notCoveredRows = rows.filter((r) => r.status === "not_covered");
   const anyUnqualified = rows.some((r) => r.unqualified);
@@ -2643,6 +2678,9 @@ export function buildOpticsHardwareAnalysis(options: {
     const noun = flaggedRows.length === 1 ? "subsystem" : "subsystems";
     verdict = `${flaggedRows.length} optical or hardware ${noun} need attention on ${devices.join(", ")}.`;
     verdictStatus = "attention";
+  } else if (unknownRows.length > 0) {
+    verdict = `${unknownRows.length} hardware ${unknownRows.length === 1 ? "subsystem has" : "subsystems have"} unknown storage/memory coverage (hrStorageType absent).`;
+    verdictStatus = "unknown";
   } else if (coveredOkRows.length > 0 && notCoveredRows.length === 0) {
     verdict = `All ${coveredOkRows.length} covered hardware subsystems are within expected bounds.`;
     verdictStatus = "ok";
@@ -2667,9 +2705,13 @@ export function buildOpticsHardwareAnalysis(options: {
 
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
-    : coveredOkRows.length === 0 && flaggedRows.length === 0
-      ? "not_covered"
-      : "ok";
+    : unknownRows.length > 0 &&
+        flaggedRows.length === 0 &&
+        coveredOkRows.length === 0
+      ? "unknown"
+      : coveredOkRows.length === 0 && flaggedRows.length === 0
+        ? "not_covered"
+        : "ok";
   const activeCount = outcomes.filter(
     (o) => o.state === "complete" || o.state === "partial",
   ).length;
@@ -2881,7 +2923,10 @@ export async function investigateOpticsHardware(
                   keySuffix: "sc4snmp_sensor_high",
                 })
                   .then((r) => r.rows)
-                  .catch(() => []),
+                  .catch((error) => {
+                    if (signal.aborted) throw error;
+                    return [];
+                  }),
               );
             }
             if (ciscoSensorRes.capped) {
@@ -2900,7 +2945,10 @@ export async function investigateOpticsHardware(
                   keySuffix: "sc4snmp_cisco_sensor_high",
                 })
                   .then((r) => r.rows)
-                  .catch(() => []),
+                  .catch((error) => {
+                    if (signal.aborted) throw error;
+                    return [];
+                  }),
               );
             }
             const highRows = (await Promise.all(highFollowUps)).flat();

@@ -1,11 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { HeatMatrix } from "./HeatMatrix";
 import { isSafeLink, ProtocolLensLayout } from "./ProtocolLensLayout";
+import { StatusChip } from "./StatusChip";
 
 interface Row {
   id: string;
   name: string;
   attention: boolean;
+  status?: "ok" | "attention" | "not_covered";
 }
 
 describe("isSafeLink", () => {
@@ -64,6 +67,220 @@ describe("ProtocolLensLayout verdict status under degraded sources", () => {
       "pl-verdict-unknown",
     );
     expect(renderVerdict("ok")).toContain("pl-verdict-ok");
+  });
+
+  it("downgrades ok chips nested inside lens-owned wrapper components under a partial banner", () => {
+    const WrappedChip = ({ status }: { status: "ok" | "attention" }) => (
+      <div className="lens-owned">
+        <StatusChip status={status} label="OK" />
+      </div>
+    );
+    const WrappedMatrix = () => (
+      <section>
+        <HeatMatrix
+          title="Matrix"
+          rowHeader="Row"
+          rows={["a"]}
+          columns={["c1"]}
+          cells={[{ row: "a", col: "c1", status: "ok", value: "0%" }]}
+        />
+      </section>
+    );
+    const render = (view: "overview" | "matrix") =>
+      renderToStaticMarkup(
+        <ProtocolLensLayout<Row>
+          title="Test Lens"
+          scope="prod:dc1"
+          scopes={["prod:dc1"]}
+          earliest={1700000000}
+          latest={1700003600}
+          view={view}
+          coverageStatus="attention"
+          coverageLabel="1 source"
+          verdict="Partial."
+          verdictStatus="unknown"
+          banner={{ state: "partial", reason: "One source was blocked." }}
+          kpis={[]}
+          rows={[{ id: "r", name: "row", attention: false }]}
+          columns={[
+            {
+              key: "status",
+              header: "Status",
+              render: () => <WrappedChip status="ok" />,
+            },
+          ]}
+          matrixView={<WrappedMatrix />}
+          onScopeChange={vi.fn()}
+          onViewChange={vi.fn()}
+          onInvestigate={vi.fn()}
+          onBackToHub={vi.fn()}
+        />,
+      );
+    const overview = render("overview");
+    expect(overview).toContain("lens-owned");
+    expect(overview).not.toContain("pl-status-ok");
+    expect(overview).toContain("pl-status-unknown");
+    expect(overview).not.toMatch(/>OK</);
+    const matrix = render("matrix");
+    expect(matrix).not.toContain("pl-cell-ok");
+    expect(matrix).toContain("pl-cell-unknown");
+  });
+
+  it("downgrades ok KPI tiles, table rows, and HeatMatrix cells to unknown under partial/blocked/loading banners while preserving attention and not_covered", () => {
+    const renderWithBanner = (
+      banner: { state: "partial" | "blocked"; reason?: string } | undefined,
+      view: "overview" | "matrix" = "overview",
+      testRows: Row[] = [
+        { id: "r-ok", name: "row-ok", attention: false, status: "ok" },
+        {
+          id: "r-nc",
+          name: "row-nc",
+          attention: false,
+          status: "not_covered",
+        },
+      ],
+    ) =>
+      renderToStaticMarkup(
+        <ProtocolLensLayout<Row>
+          title="Test Lens"
+          scope="prod:dc1"
+          scopes={["prod:dc1"]}
+          earliest={1700000000}
+          latest={1700003600}
+          view={view}
+          coverageStatus="attention"
+          coverageLabel="2 sources"
+          verdict="1 row needs attention."
+          verdictStatus="attention"
+          banner={banner}
+          kpis={[
+            {
+              id: "k-ok",
+              label: "Healthy Metric",
+              value: "10",
+              unit: "flows",
+              status: "ok",
+            },
+            {
+              id: "k-attn",
+              label: "Flagged Metric",
+              value: "2",
+              unit: "flows",
+              status: "attention",
+            },
+            {
+              id: "k-nc",
+              label: "Uncollected Metric",
+              value: "Not covered",
+              status: "not_covered",
+            },
+          ]}
+          rows={testRows}
+          columns={[
+            { key: "name", header: "Host", render: (r) => r.name },
+            {
+              key: "status",
+              header: "Status",
+              render: (r) => <StatusChip status={r.status ?? "ok"} />,
+            },
+          ]}
+          matrixView={
+            <>
+              <HeatMatrix
+                title="Matrix"
+                rowHeader="Row"
+                rows={["a"]}
+                columns={["c1", "c2", "c3"]}
+                cells={[
+                  { row: "a", col: "c1", status: "ok", value: "0%" },
+                  { row: "a", col: "c2", status: "attention", value: "5%" },
+                  {
+                    row: "a",
+                    col: "c3",
+                    status: "not_covered",
+                    value: "Not covered",
+                  },
+                ]}
+              />
+            </>
+          }
+          onScopeChange={vi.fn()}
+          onViewChange={vi.fn()}
+          onInvestigate={vi.fn()}
+          onBackToHub={vi.fn()}
+        />,
+      );
+
+    // Baseline complete render preserves ok
+    const cleanOverview = renderWithBanner(undefined, "overview");
+    expect(cleanOverview).toContain("pl-kpi-tile-ok");
+    expect(cleanOverview).toContain("pl-status-ok");
+
+    // Partial banner (non-cap) downgrades ok -> unknown on KPIs, rows, and matrix cells
+    const partialOverview = renderWithBanner(
+      { state: "partial", reason: "One source was blocked." },
+      "overview",
+    );
+    expect(partialOverview).not.toContain("pl-kpi-tile-ok");
+    expect(partialOverview).not.toContain("pl-kpi-icon-ok");
+    expect(partialOverview).not.toContain("pl-status-ok");
+    expect(partialOverview).toContain("pl-kpi-tile-unknown");
+    expect(partialOverview).toContain("pl-status-unknown");
+    expect(partialOverview).toContain("pl-kpi-tile-attention");
+    expect(partialOverview).toContain("pl-kpi-tile-not_covered");
+    expect(partialOverview).toContain("pl-status-not_covered");
+
+    // Flagged rows preserve attention under partial banner
+    const partialFlagged = renderWithBanner(
+      { state: "partial", reason: "One source was blocked." },
+      "overview",
+      [
+        {
+          id: "r-attn",
+          name: "row-attn",
+          attention: true,
+          status: "attention",
+        },
+      ],
+    );
+    expect(partialFlagged).toContain("pl-status-attention");
+    expect(partialFlagged).not.toContain("pl-status-ok");
+
+    const partialMatrix = renderWithBanner(
+      { state: "partial", reason: "One source was blocked." },
+      "matrix",
+    );
+    expect(partialMatrix).not.toContain("pl-cell-ok");
+    expect(partialMatrix).not.toContain("pl-status-ok");
+    expect(partialMatrix).toContain("pl-cell-unknown");
+    expect(partialMatrix).toContain("pl-cell-attention");
+    expect(partialMatrix).toContain("pl-cell-not_covered");
+
+    // Cap-only banner still shows rows and Capped pill, while never showing ok
+    const capOnlyOverview = renderWithBanner(
+      {
+        state: "partial",
+        reason: "Sample capped at 256 rows — narrow the UTC window or filter.",
+      },
+      "overview",
+    );
+    expect(capOnlyOverview).toContain("row-ok");
+    expect(capOnlyOverview).toContain('data-testid="protocol-cap-indicator"');
+    expect(capOnlyOverview).not.toContain(
+      'data-testid="protocol-state-banner"',
+    );
+    expect(capOnlyOverview).not.toContain("pl-kpi-tile-ok");
+    expect(capOnlyOverview).not.toContain("pl-status-ok");
+    expect(capOnlyOverview).toContain("pl-kpi-tile-unknown");
+    expect(capOnlyOverview).toContain("pl-status-unknown");
+
+    // Blocked banner hides body and never renders ok
+    const blockedOverview = renderWithBanner(
+      { state: "blocked", reason: "Access denied." },
+      "overview",
+    );
+    expect(blockedOverview).not.toContain("pl-kpi-tile-ok");
+    expect(blockedOverview).not.toContain("pl-status-ok");
   });
 });
 

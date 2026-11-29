@@ -47,6 +47,7 @@ interface ParsedAdapterHostEth {
   regDeviceMoid?: string;
   accountMoid?: string;
   ambiguous: boolean;
+  ts: number;
 }
 
 interface ParsedEtherPhysicalPort {
@@ -540,6 +541,7 @@ export function attachIntersightFiHops(
           regDeviceMoid: text(raw, "RegisteredDevice.Moid"),
           accountMoid: text(raw, "AccountMoid"),
           ambiguous,
+          ts,
         };
         const list = hostEthByMac.get(mac) ?? [];
         list.push(entry);
@@ -705,7 +707,9 @@ export function attachIntersightFiHops(
       ambiguousMacs.add(mac);
       continue;
     }
-    resolvedHostEthByMac.set(mac, entries[entries.length - 1]);
+    // Rows arrive newest first; keep the newest poll, first row on ties.
+    const newest = entries.reduce((best, e) => (e.ts > best.ts ? e : best));
+    resolvedHostEthByMac.set(mac, newest);
   }
 
   return hops.map((hop, idx) => {
@@ -716,16 +720,19 @@ export function attachIntersightFiHops(
 
     const { host: vswitchHost, vmnics: vswitchVmnics } =
       vswitchHostAndVmnics(vswitch);
-    const hostScopedEsxi = esxiVmnics.filter(
-      (item) =>
-        !vswitchHost ||
-        !item.host ||
-        item.host.toLowerCase() === vswitchHost.toLowerCase(),
-    );
-    const relevantVmnics =
-      hostScopedEsxi.length > 0
-        ? hostScopedEsxi
-        : hopInlineVmnics(hop, vswitch);
+    // Inventory vmnics are host-wide; without a known host they could belong
+    // to any ESXi host, so only hop-inline vmnic(MAC) pairs are usable.
+    const hostScopedEsxi = vswitchHost
+      ? esxiVmnics.filter(
+          (item) =>
+            !!item.host &&
+            item.host.toLowerCase() === vswitchHost.toLowerCase(),
+        )
+      : [];
+    const fromHostInventory = hostScopedEsxi.length > 0;
+    const relevantVmnics = fromHostInventory
+      ? hostScopedEsxi
+      : hopInlineVmnics(hop, vswitch);
 
     if (relevantVmnics.length === 0) {
       return markNotCovered(
@@ -963,7 +970,19 @@ export function attachIntersightFiHops(
       ["A"] | ["B"] | ["A", "B"];
     const uniqueUnresolved = [...new Set(unresolvedVmnics)].sort();
     const allVmnicsResolved = uniqueUnresolved.length === 0;
+    // Every resolved host vmnic on one fabric means the vSwitch uplinks (a
+    // subset) are too. Dual-fabric must come from this vSwitch's own uplinks:
+    // another vSwitch's vmnic on the other FI gives this path no redundancy.
     const singleFabric = fabrics.length === 1 && allVmnicsResolved;
+    const uplinkPins =
+      vswitchVmnics.size > 0
+        ? pins.filter((p) => p.vmnic && vswitchVmnics.has(p.vmnic))
+        : fromHostInventory
+          ? []
+          : pins;
+    const uplinkFabricCount = new Set(uplinkPins.map((p) => p.switchId)).size;
+    const dualFabric = uplinkFabricCount === 2;
+    const uplinksUnknown = vswitchVmnics.size === 0 && fromHostInventory;
     const presentFabric = fabrics[0];
     const missingFabric: IntersightFabricId = presentFabric === "A" ? "B" : "A";
 
@@ -997,11 +1016,17 @@ export function attachIntersightFiHops(
 
     const seenSet = new Set([...hop.seen, ...pinSummaries]);
     const sourcesSet = new Set([...hop.sources, "Cisco Intersight"]);
-    const partialReason = !allVmnicsResolved
-      ? fabrics.length === 1
-        ? `Resolved vmnics pin to FI-${presentFabric} only, but ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry; single-fabric status is unverified.`
-        : `Dual-fabric pinning observed across FI-A and FI-B, though ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry.`
-      : undefined;
+    const uplinkLabel = [...vswitchVmnics].sort().join(", ");
+    const partialReason =
+      !singleFabric && !dualFabric
+        ? uplinksUnknown
+          ? "Host vmnics pin to FI-A and FI-B, but the adjacent vSwitch uplinks are unknown; dual-fabric redundancy for this path is unverified."
+          : fabrics.length === 2
+            ? `Host vmnics pin to FI-A and FI-B, but vSwitch uplink(s) ${uplinkLabel || "(none listed)"} do not resolve to both fabrics; other vmnics may serve a different vSwitch, so dual-fabric redundancy for this path is unverified.`
+            : `Resolved vmnics pin to FI-${presentFabric} only, but ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry; single-fabric status is unverified.`
+        : !allVmnicsResolved
+          ? `Dual-fabric pinning observed across FI-A and FI-B, though ${uniqueUnresolved.join(", ")} lack complete ESXi/Intersight pinning telemetry.`
+          : undefined;
     const redundancyNote = singleFabric
       ? `Single-fabric pinning (FI-${presentFabric} only): no redundant FI-${missingFabric} path verified; FI-${presentFabric} failure poses an outage risk.`
       : (partialReason ?? "Dual-fabric pinning verified across FI-A and FI-B.");
@@ -1013,15 +1038,13 @@ export function attachIntersightFiHops(
       "Inventory pinning from Cisco Intersight (not packet observation).",
     ].filter(Boolean);
 
-    const coverage: IntersightHopAnnotation["coverage"] = allVmnicsResolved
-      ? "covered"
-      : "partial";
-    const redundancy: IntersightHopAnnotation["redundancy"] =
-      fabrics.length === 2
-        ? "dual_fabric"
-        : singleFabric
-          ? "single_fabric"
-          : "partial";
+    const redundancy: IntersightHopAnnotation["redundancy"] = dualFabric
+      ? "dual_fabric"
+      : singleFabric
+        ? "single_fabric"
+        : "partial";
+    const coverage: IntersightHopAnnotation["coverage"] =
+      allVmnicsResolved && redundancy !== "partial" ? "covered" : "partial";
 
     const annotation: IntersightHopAnnotation = {
       coverage,

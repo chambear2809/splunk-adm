@@ -1246,4 +1246,74 @@ describe("degraded coverage, capped-empty, and config recheck", () => {
     expect(res.verdictStatus).toBe("not_covered");
     expect(res.coverageStatus).toBe("not_covered");
   });
+
+  it("prefixes drops KPI counts with >= and lower-bound hint when capped, and marks non-flagged KPIs/rows/cells unknown when capped or partial", () => {
+    const ev = normalizeDropsRow(
+      {
+        _time: EARLIEST + 15,
+        host: "192.0.2.70",
+        sourcetype: "cisco:sfw:estreamer",
+        InitiatorIP: "10.30.40.25",
+        ResponderIP: "10.20.30.40",
+        ResponderPort: 443,
+        Protocol: "TCP",
+        AC_RuleAction: "Block",
+        AccessControlRuleName: "Deny-Web",
+        InitiatorPackets: 12,
+        Device: "ftd-edge",
+      },
+      "ftd",
+    )!;
+
+    const cappedAnalysis = buildDropsAnalysis({
+      events: [{ event: ev, indexName: "cisco_secure_fw" }],
+      thresholds: resolveDropsThresholds({
+        ...makeProfile(),
+        extra: { dropWarnCount: 10 },
+      }),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_drops",
+          profile: "drops-dc1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+
+    expect(cappedAnalysis.rows[0]?.status).toBe("unknown");
+    expect(cappedAnalysis.matrixCells[0]?.status).toBe("unknown");
+
+    const dropEventsKpi = cappedAnalysis.kpis.find(
+      (k) => k.id === "drop-events",
+    )!;
+    const blockedPairsKpi = cappedAnalysis.kpis.find(
+      (k) => k.id === "blocked-pairs",
+    )!;
+    const topEnforcerKpi = cappedAnalysis.kpis.find(
+      (k) => k.id === "top-enforcer",
+    )!;
+    const droppedPacketsKpi = cappedAnalysis.kpis.find(
+      (k) => k.id === "dropped-packets",
+    )!;
+
+    expect(dropEventsKpi.value).toBe("≥ 1");
+    expect(dropEventsKpi.status).toBe("unknown");
+    expect(dropEventsKpi.hint).toContain("(lower bound; sample capped)");
+
+    expect(blockedPairsKpi.value).toBe("≥ 1");
+    expect(blockedPairsKpi.status).toBe("unknown");
+    expect(blockedPairsKpi.hint).toContain("(lower bound; sample capped)");
+
+    expect(topEnforcerKpi.unit).toBe("≥ 1 drop");
+    expect(topEnforcerKpi.status).toBe("unknown");
+    expect(topEnforcerKpi.hint).toContain("(lower bound; sample capped)");
+
+    expect(droppedPacketsKpi.value).toBe("≥ 12");
+    expect(droppedPacketsKpi.status).toBe("unknown");
+    expect(droppedPacketsKpi.hint).toContain("(lower bound; sample capped)");
+  });
 });

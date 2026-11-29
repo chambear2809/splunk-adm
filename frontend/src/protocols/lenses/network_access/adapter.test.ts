@@ -330,15 +330,19 @@ describe("SPL safety, head-before-table, and overview privacy boundary", () => {
         includeRowExpansion: true,
       }),
     ).toThrow(/concrete NAS/i);
-    expect(() =>
-      buildNetworkAccessRowExpansionSearch({
-        index: "netauth",
-        sourceKind: "ise_monitoring",
-        nasSwitch: "access-sw-01",
-        nasPort: "GigabitEthernet1/0/12",
-        includeRowExpansion: true,
-      }),
-    ).toThrow(/outcome status, message code, or failure reason/i);
+    const unknownFallbackSpl = buildNetworkAccessRowExpansionSearch({
+      index: "netauth",
+      sourceKind: "ise_monitoring",
+      nasSwitch: "access-sw-01",
+      nasPort: "GigabitEthernet1/0/12",
+      includeRowExpansion: true,
+    });
+    expect(unknownFallbackSpl).toContain('network_device_name="access-sw-01"');
+    expect(unknownFallbackSpl).toContain('nas_port_id="GigabitEthernet1/0/12"');
+    expect(unknownFallbackSpl).toContain(
+      'ise_dataset="monitoring_auth_status"',
+    );
+    assertNoForbiddenFieldsInSpl("network_access", unknownFallbackSpl);
     expect(() =>
       buildNetworkAccessRowExpansionSearch({
         index: "netauth",
@@ -928,5 +932,138 @@ describe("reviewer fixes: failure-only search, drill-in fields, explicit code pr
           r.sourceKind === "ise_syslog" && r.indexName === "ise_branch_idx",
       ),
     ).toBe(true);
+  });
+
+  it("marks non-attention rows and matrixCells unknown when capped or partial, while keeping not_covered as-is", () => {
+    const passedEv = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 30,
+        sourcetype: "cisco:ise:syslog",
+        NetworkDeviceName: "access-sw-01",
+        NAS_Port_Id: "Gi1/0/1",
+        MESSAGE_CODE: "5200",
+        log_type: "Passed_Authentications",
+        AuthenticationMethod: "dot1x",
+      },
+      "ise_syslog",
+    )!;
+    const unknownEv = normalizeNetworkAccessRow(
+      {
+        _time: EARLIEST + 40,
+        sourcetype: "cisco:ise:monitoring",
+        ise_dataset: "monitoring_auth_status",
+        network_device_name: "campus-sw-unclassified",
+        nas_port_id: "Gi1/0/7",
+        authentication_method: "dot1x",
+      },
+      "ise_monitoring",
+    )!;
+
+    const capped = buildNetworkAccessAnalysis({
+      events: [
+        { event: passedEv, indexName: "netauth" },
+        { event: unknownEv, indexName: "netauth" },
+      ],
+      thresholds: resolveNetworkAccessThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_network_access",
+          profile: "na-1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+
+    const passedRow = capped.rows.find((r) => r.passedCount > 0)!;
+    const uncovRow = capped.rows.find(
+      (r) => r.passedCount === 0 && r.failureCount === 0,
+    )!;
+    expect(passedRow.status).toBe("unknown");
+    expect(uncovRow.status).toBe("not_covered");
+
+    const passedCell = capped.matrixCells.find(
+      (c) => c.row === "access-sw-01",
+    )!;
+    const uncovCell = capped.matrixCells.find(
+      (c) => c.row === "campus-sw-unclassified",
+    )!;
+    expect(passedCell.status).toBe("unknown");
+    expect(uncovCell.status).toBe("not_covered");
+  });
+
+  it("applies active src filter to row expansion, omits truncated '...' reason when rawFailureReasons is missing, and scopes raw-events URL to auth codes and outcome", async () => {
+    const search = vi.fn().mockResolvedValue({
+      rows: [],
+      warnings: [],
+      errors: [],
+    });
+
+    await fetchNetworkAccessRowExpansion(
+      { search },
+      {
+        profile: makeProfile(),
+        row: {
+          id: "sw1__Gi1_0_1__truncated",
+          sourceKind: "ise_syslog",
+          nasSwitch: "sw1",
+          nasIp: "10.10.1.1",
+          nasPort: "Gi1/0/1",
+          messageCodes: ["5400"],
+          failureCount: 2,
+          passedCount: 0,
+          reason: "Very long custom failure description that was trunc...",
+        },
+        filter: { src: "10.99.4.22" },
+        earliest: EARLIEST,
+        latest: LATEST,
+        signal: new AbortController().signal,
+      },
+    );
+
+    const spl = String(search.mock.calls[0]?.[0]?.search ?? "");
+    expect(spl).toContain('Framed_IP_Address="10.99.4.22"');
+    expect(spl).toContain('Remote_Address="10.99.4.22"');
+    expect(spl).toContain('MESSAGE_CODE IN ("5400")');
+    expect(spl).not.toContain("trunc...");
+
+    // Raw events URL matches summary auth message-code/log_type + outcome scope
+    const syslogRawUrl = buildNetworkAccessRawEventsUrl({
+      index: "netauth",
+      sourceKind: "ise_syslog",
+      sourcetypes: ["cisco:ise:syslog"],
+      nasSwitch: "sw1",
+      nasIp: "10.10.1.1",
+      nasPort: "Gi1/0/1",
+      messageCodes: ["12514"],
+      outcomeStatus: "failure",
+      filter: { src: "10.99.4.22" },
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const syslogQ =
+      new URL(syslogRawUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(syslogQ).toContain("MESSAGE_CODE IN");
+    expect(syslogQ).toContain('"Failed_Attempts"');
+    expect(syslogQ).toContain('MESSAGE_CODE IN ("12514")');
+    expect(syslogQ).toContain('NOT (MESSAGE_CODE IN ("5200"');
+
+    const monRawUrl = buildNetworkAccessRawEventsUrl({
+      index: "netauth",
+      sourceKind: "ise_monitoring",
+      sourcetypes: ["cisco:ise:monitoring"],
+      nasSwitch: "campus-sw-01",
+      nasPort: "Gi1/0/5",
+      outcomeStatus: "success",
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const monQ =
+      new URL(monRawUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(monQ).toContain('ise_dataset="monitoring_auth_status"');
+    expect(monQ).toContain('passed="true"');
   });
 });

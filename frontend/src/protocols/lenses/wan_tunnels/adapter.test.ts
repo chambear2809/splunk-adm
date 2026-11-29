@@ -1337,10 +1337,10 @@ describe("degraded coverage, blocked/unavailable, and config recheck", () => {
 });
 
 describe("reviewer fixes: per-device flap delta with resets, Meraki raw filters & ip dst, unqualified verdict cap, capped KPIs", () => {
-  it("groups flap counter deltas per device and treats decreases as counter resets (summing positive deltas)", () => {
-    // Device A: 10 -> 12 (+2) -> reset to 2 (+0) -> 5 (+3) => +5
+  it("groups flap counter deltas per device and treats decreases as counter resets (adding post-reset count)", () => {
+    // Device A: 10 -> 12 (+2) -> reset to 2 (+2) -> 5 (+3) => +7
     // Device B: 100 -> 102 (+2) => +2
-    // Total across both devices = 7 (not max-min 102-2 = 100!)
+    // Total across both devices = 9
     const devAEvents = [
       { offset: 0, flap_count: 10 },
       { offset: 60, flap_count: 12 },
@@ -1404,8 +1404,150 @@ describe("reviewer fixes: per-device flap delta with resets, Meraki raw filters 
       capped: false,
     });
     expect(analysis.rows).toHaveLength(1);
-    expect(analysis.rows[0].flapCount).toBe(7);
-    expect(analysis.kpis.find((k) => k.id === "tunnel-flaps")?.value).toBe("7");
+    expect(analysis.rows[0].flapCount).toBe(9);
+    expect(analysis.kpis.find((k) => k.id === "tunnel-flaps")?.value).toBe("9");
+  });
+
+  it("keys WAN counter series by remoteSystemIp and sourcetype and preserves first-sample and reset-to-zero behavior", () => {
+    const thresholds = resolveWanTunnelsThresholds();
+    // Interleaved peers on same device+localSystemIp must not cross-reset
+    const peerA = [
+      { offset: 0, flap_count: 10 },
+      { offset: 40, flap_count: 11 },
+    ].map(({ offset, flap_count }) => ({
+      event: normalizeWanTunnelsRow(
+        {
+          _time: EARLIEST + offset,
+          host: "edge-branch-01",
+          local_system_ip: "10.255.1.1",
+          remote_system_ip: "10.255.0.10",
+          sourcetype: "cisco:sdwan:tunnelhealth",
+          site_id: "site-peer-split",
+          color: "mpls",
+          tunnel_name: "shared-tunnel",
+          state: "up",
+          loss_percentage: 0.1,
+          latency: 15,
+          flap_count,
+        },
+        "catalyst_sdwan",
+      )!,
+      indexName: "cisco_sdwan",
+    }));
+    const peerB = [
+      { offset: 20, flap_count: 50 },
+      { offset: 60, flap_count: 51 },
+    ].map(({ offset, flap_count }) => ({
+      event: normalizeWanTunnelsRow(
+        {
+          _time: EARLIEST + offset,
+          host: "edge-branch-01",
+          local_system_ip: "10.255.1.1",
+          remote_system_ip: "10.255.0.20",
+          sourcetype: "cisco:sdwan:tunnelhealth",
+          site_id: "site-peer-split",
+          color: "mpls",
+          tunnel_name: "shared-tunnel",
+          state: "up",
+          loss_percentage: 0.1,
+          latency: 15,
+          flap_count,
+        },
+        "catalyst_sdwan",
+      )!,
+      indexName: "cisco_sdwan",
+    }));
+
+    const peerAnalysis = buildWanTunnelsAnalysis({
+      events: [...peerA, ...peerB],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-cat",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(peerAnalysis.rows[0].flapCount).toBe(2);
+
+    // Single non-zero sample keeps first-sample indeterminate behavior (undefined, not 4);
+    // reset-to-zero + subsequent increase (10 -> 0 -> 3) yields 0 + 3 = 3
+    const singleSample = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 10,
+        host: "edge-single",
+        local_system_ip: "10.255.2.1",
+        remote_system_ip: "10.255.0.30",
+        sourcetype: "cisco:sdwan:tunnelhealth",
+        site_id: "site-single",
+        color: "biz-internet",
+        tunnel_name: "single-tun",
+        state: "up",
+        loss_percentage: 0.1,
+        latency: 15,
+        flap_count: 4,
+      },
+      "catalyst_sdwan",
+    )!;
+    const singleAnalysis = buildWanTunnelsAnalysis({
+      events: [{ event: singleSample, indexName: "cisco_sdwan" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-cat",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(singleAnalysis.rows[0].flapCount).toBeUndefined();
+
+    const resetToZeroEvents = [
+      { offset: 0, flap_count: 10 },
+      { offset: 60, flap_count: 0 },
+      { offset: 120, flap_count: 3 },
+    ].map(({ offset, flap_count }) => ({
+      event: normalizeWanTunnelsRow(
+        {
+          _time: EARLIEST + offset,
+          host: "edge-reset-zero",
+          local_system_ip: "10.255.3.1",
+          remote_system_ip: "10.255.0.40",
+          sourcetype: "cisco:sdwan:tunnelhealth",
+          site_id: "site-reset-zero",
+          color: "mpls",
+          tunnel_name: "reset-zero-tun",
+          state: "up",
+          loss_percentage: 0.1,
+          latency: 15,
+          flap_count,
+        },
+        "catalyst_sdwan",
+      )!,
+      indexName: "cisco_sdwan",
+    }));
+    const resetToZeroAnalysis = buildWanTunnelsAnalysis({
+      events: resetToZeroEvents,
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wan_tunnels",
+          profile: "wan-cat",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(resetToZeroAnalysis.rows[0].flapCount).toBe(3);
   });
 
   it("filters Meraki SPL on raw field names with double-quoted brace paths and maps ip as destination", () => {
@@ -1500,5 +1642,160 @@ describe("reviewer fixes: per-device flap delta with resets, Meraki raw filters 
     expect(breachKpi.value).toBe("≥ 0");
     expect(breachKpi.status).toBe("unknown");
     expect(breachKpi.hint).toContain("lower bound");
+
+    // Unqualified-only Aruba and capped healthy rows/cells/KPIs/coverage never show ok
+    for (const kpi of unqualifiedOk.kpis) {
+      expect(kpi.status).not.toBe("ok");
+    }
+    expect(unqualifiedOk.coverageStatus).toBe("unknown");
+    expect(unqualifiedOk.rows[0].status).toBe("unknown");
+    expect(unqualifiedOk.matrixCells[0].status).toBe("unknown");
+
+    for (const kpi of cappedAnalysis.kpis) {
+      expect(kpi.status).not.toBe("ok");
+    }
+    expect(cappedAnalysis.rows[0].status).toBe("unknown");
+    expect(cappedAnalysis.matrixCells[0].status).toBe("unknown");
+  });
+
+  it("includes indexName in WAN row IDs and uses originating raw fields for Meraki and Catalyst raw-events URLs", () => {
+    const catIpFallback = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 10,
+        host: "edge-ip-fallback",
+        ip: "10.255.9.9",
+        sourcetype: "cisco:sdwan:tunnelhealth",
+        site_id: "site-ip",
+        color: "mpls",
+        tunnel_name: "tun-ip",
+        state: "up",
+        loss_percentage: 0.1,
+        latency: 15,
+      },
+      "catalyst_sdwan",
+    )!;
+    expect(catIpFallback.localIpFields).toEqual(["ip", "ip-address"]);
+
+    const idxAnalysis = buildWanTunnelsAnalysis({
+      events: [
+        { event: catIpFallback, indexName: "sdwan_east" },
+        { event: catIpFallback, indexName: "sdwan_west" },
+      ],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wan_tunnels", profile: "p1", state: "complete" },
+        { source: "protocol_wan_tunnels", profile: "p2", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(idxAnalysis.rows).toHaveLength(2);
+    expect(idxAnalysis.rows[0].id).not.toBe(idxAnalysis.rows[1].id);
+
+    const catRow = idxAnalysis.rows[0];
+    const catUrl = buildWanTunnelsRawEventsUrl({
+      index: catRow.indexName,
+      sourceFamily: catRow.sourceFamily,
+      sourcetypes: catRow.sourcetypes,
+      site: catRow.site,
+      transport: catRow.transport,
+      localSystemIp: catRow.localSystemIps[0],
+      siteFields: catRow.siteFields,
+      transportFields: catRow.transportFields,
+      localIpFields: catRow.localIpFields,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const catQ =
+      new URL(catUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(catQ).toContain('(ip="10.255.9.9" OR "ip-address"="10.255.9.9")');
+    expect(catQ).not.toContain('local_system_ip="10.255.9.9"');
+
+    // Meraki site fell back to host and transport fell back to default "wan"
+    const merakiDefault = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 10,
+        host: "mx-branch-host",
+        sourcetype: "meraki:applianceuplinksstatuses",
+        deviceSerial: "Q2QN-1234",
+        lossPercent: 0.2,
+        latencyMs: 12,
+      },
+      "meraki",
+    )!;
+    const merakiAnalysis = buildWanTunnelsAnalysis({
+      events: [{ event: merakiDefault, indexName: "meraki_idx" }],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wan_tunnels", profile: "p-m", state: "complete" },
+      ],
+      capped: false,
+    });
+    const merakiRow = merakiAnalysis.rows[0];
+    const merakiUrl = buildWanTunnelsRawEventsUrl({
+      index: merakiRow.indexName,
+      sourceFamily: merakiRow.sourceFamily,
+      sourcetypes: merakiRow.sourcetypes,
+      site: merakiRow.site,
+      transport: merakiRow.transport,
+      siteFields: merakiRow.siteFields,
+      transportFields: merakiRow.transportFields,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const merakiQ =
+      new URL(merakiUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(merakiQ).toContain('host="mx-branch-host"');
+    expect(merakiQ).not.toContain('networkName="mx-branch-host"');
+    expect(merakiQ).not.toContain('uplink="wan"');
+
+    // Meraki transport derived from senderUplink uses senderUplink, not uplink=
+    const merakiSenderUplink = normalizeWanTunnelsRow(
+      {
+        _time: EARLIEST + 20,
+        host: "mx-vpn-host",
+        sourcetype: "meraki:appliancesdwanstatistics",
+        networkName: "hq-branch",
+        merakiVpnPeers: [
+          {
+            networkName: "hub-01",
+            jitterSummaries: [{ avgJitter: 2, senderUplink: "wan2" }],
+            lossPercentageSummaries: [{ avgLossPercentage: 0.5 }],
+          },
+        ],
+      },
+      "meraki",
+    )!;
+    const senderAnalysis = buildWanTunnelsAnalysis({
+      events: [{ event: merakiSenderUplink, indexName: "meraki_idx" }],
+      thresholds: resolveWanTunnelsThresholds(),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wan_tunnels", profile: "p-m2", state: "complete" },
+      ],
+      capped: false,
+    });
+    const senderRow = senderAnalysis.rows[0];
+    const senderUrl = buildWanTunnelsRawEventsUrl({
+      index: senderRow.indexName,
+      sourceFamily: senderRow.sourceFamily,
+      sourcetypes: senderRow.sourcetypes,
+      site: senderRow.site,
+      transport: senderRow.transport,
+      siteFields: senderRow.siteFields,
+      transportFields: senderRow.transportFields,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+    const senderQ =
+      new URL(senderUrl, "https://splunk.local").searchParams.get("q") ?? "";
+    expect(senderQ).toContain(
+      '"merakiVpnPeers{}.jitterSummaries{}.senderUplink"="wan2"',
+    );
+    expect(senderQ).not.toContain('uplink="wan2"');
   });
 });

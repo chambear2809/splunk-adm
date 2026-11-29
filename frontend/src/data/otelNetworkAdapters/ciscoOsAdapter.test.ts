@@ -291,6 +291,7 @@ describe("ciscoOsAdapter", () => {
     );
     expect(unitless?.utilizationUnitBasis).toBe("unreported");
     expect(unitless?.cpuUtilizationPct).toBeUndefined();
+    expect(unitless?.status).toBe("unknown");
     expect(unitless?.limitations.join(" ")).toMatch(
       /omitted an explicit unit/i,
     );
@@ -298,6 +299,24 @@ describe("ciscoOsAdapter", () => {
     const explicitPct = normalized.rows.find((r) => r.host === "iosxe-pct-01");
     expect(explicitPct?.utilizationUnitBasis).toBe("percent");
     expect(explicitPct?.cpuUtilizationPct).toBeCloseTo(0.8);
+
+    // High unitless value (e.g. cpu_pct=99) with cisco_os_up=1 must also be "unknown", never "ok"
+    const unitlessHigh = normalizeCiscoOsDeviceRows(
+      [
+        {
+          _time: 1764246900,
+          host: "nxos-unitless-99",
+          "device.name": "nxos-unitless-99",
+          "cisco.os.type": "nxos",
+          cisco_os_up: 1,
+          cpu_pct: 99,
+        },
+      ],
+      { maxRows: 20 },
+    );
+    expect(unitlessHigh.rows[0].utilizationUnitBasis).toBe("unreported");
+    expect(unitlessHigh.rows[0].cpuUtilizationPct).toBeUndefined();
+    expect(unitlessHigh.rows[0].status).toBe("unknown");
   });
 
   it("normalizes fixture interface rows, tracks missing directions as not_covered, and clamps counter resets", () => {
@@ -354,5 +373,95 @@ describe("ciscoOsAdapter", () => {
     expect(eth3?.counterResetDetected).toBe(true);
     expect(eth3?.rxBytesRate).toBeUndefined();
     expect(eth3?.txBytesRate).toBe(500);
+  });
+
+  it("withholds single-sample cumulative counters as unknown and computes delta rates only across >=2 timestamped samples", () => {
+    const singleSample = normalizeCiscoOsInterfaceRows(
+      [
+        {
+          _time: 1764246900,
+          host: "nxos-leaf-01",
+          "device.name": "nxos-leaf-01",
+          "network.interface.name": "Ethernet1/4",
+          if_status: "up",
+          in_octets: 987654321,
+          out_octets: 123456789,
+          in_errors: 42,
+          in_discards: 7,
+        },
+      ],
+      { maxRows: 20 },
+    );
+    expect(singleSample.rows[0].status).toBe("unknown");
+    expect(singleSample.rows[0].rxBytesRate).toBeUndefined();
+    expect(singleSample.rows[0].txBytesRate).toBeUndefined();
+    expect(singleSample.rows[0].inErrorsRate).toBeUndefined();
+    expect(singleSample.rows[0].rxDropsRate).toBeUndefined();
+    expect(singleSample.rows[0].limitations.join(" ")).toMatch(
+      /Cumulative interface counter/i,
+    );
+
+    // Two samples where flat historical in_errors=42 / in_discards=7 stays flat -> 0 delta rate, status ok
+    const flatErrors = normalizeCiscoOsInterfaceRows(
+      [
+        {
+          _time: 1764246840,
+          host: "nxos-leaf-01",
+          "device.name": "nxos-leaf-01",
+          "network.interface.name": "Ethernet1/5",
+          if_status: "up",
+          in_octets: 100000,
+          out_octets: 200000,
+          in_errors: 42,
+          in_discards: 7,
+        },
+        {
+          _time: 1764246900,
+          host: "nxos-leaf-01",
+          "device.name": "nxos-leaf-01",
+          "network.interface.name": "Ethernet1/5",
+          if_status: "up",
+          in_octets: 160000,
+          out_octets: 230000,
+          in_errors: 42,
+          in_discards: 7,
+        },
+      ],
+      { maxRows: 20 },
+    );
+    expect(flatErrors.rows[0].rxBytesRate).toBe(1000);
+    expect(flatErrors.rows[0].txBytesRate).toBe(500);
+    expect(flatErrors.rows[0].inErrorsRate).toBe(0);
+    expect(flatErrors.rows[0].rxDropsRate).toBe(0);
+    expect(flatErrors.rows[0].status).toBe("ok");
+
+    // Increasing errors across window -> positive rate -> attention
+    const risingErrors = normalizeCiscoOsInterfaceRows(
+      [
+        {
+          _time: 1764246840,
+          host: "nxos-leaf-01",
+          "device.name": "nxos-leaf-01",
+          "network.interface.name": "Ethernet1/6",
+          if_status: "up",
+          in_octets: 100000,
+          out_octets: 200000,
+          in_errors: 42,
+        },
+        {
+          _time: 1764246900,
+          host: "nxos-leaf-01",
+          "device.name": "nxos-leaf-01",
+          "network.interface.name": "Ethernet1/6",
+          if_status: "up",
+          in_octets: 160000,
+          out_octets: 230000,
+          in_errors: 48,
+        },
+      ],
+      { maxRows: 20 },
+    );
+    expect(risingErrors.rows[0].inErrorsRate).toBeCloseTo(0.1);
+    expect(risingErrors.rows[0].status).toBe("attention");
   });
 });

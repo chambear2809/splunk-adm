@@ -112,6 +112,8 @@ function safeRawEventsUrl(options: {
   nasSwitch: string;
   nasIp?: string;
   nasPort?: string;
+  messageCodes?: readonly string[];
+  outcomeStatus?: "success" | "failure";
   filter?: ProtocolFilter;
   earliest: number;
   latest: number;
@@ -375,6 +377,7 @@ export function NetworkAccessLensPage({
       const expansion = await fetchNetworkAccessRowExpansion(client, {
         profile,
         row,
+        ...(filter ? { filter } : {}),
         earliest,
         latest,
         signal: controller.signal,
@@ -521,6 +524,15 @@ export function NetworkAccessLensPage({
       ? rowExpansionState
       : undefined;
 
+  const selectedRowOutcomeStatus =
+    selectedRow && selectedRow.failureCount > 0 && selectedRow.passedCount === 0
+      ? ("failure" as const)
+      : selectedRow &&
+          selectedRow.passedCount > 0 &&
+          selectedRow.failureCount === 0
+        ? ("success" as const)
+        : undefined;
+
   const rawEventsLink = selectedRow
     ? safeRawEventsUrl({
         index: selectedRow.indexName,
@@ -529,6 +541,10 @@ export function NetworkAccessLensPage({
         nasSwitch: selectedRow.nasSwitch,
         nasIp: selectedRow.nasIp,
         nasPort: selectedRow.nasPort,
+        messageCodes: selectedRow.messageCodes,
+        ...(selectedRowOutcomeStatus
+          ? { outcomeStatus: selectedRowOutcomeStatus }
+          : {}),
         filter,
         earliest,
         latest,

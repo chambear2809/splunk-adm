@@ -186,6 +186,7 @@ export class ToolkitSearchClient implements SearchClient {
     SearchJob.setBaseFetchInit(getDefaultFetchInit());
     request.onLifecycle?.({ state: "creating" });
     let job: ReturnType<typeof SearchJob.create>;
+    const dispatchedAt = Date.now();
     if (!request.optionalSource) optionalJobs.coreStarted();
     try {
       job = SearchJob.create(
@@ -234,6 +235,7 @@ export class ToolkitSearchClient implements SearchClient {
       let cleanupCheckInFlight = false;
       let unverifiedReported = false;
       let sidGraceTimer: ReturnType<typeof setTimeout> | undefined;
+      let unverifiedReleaseTimer: ReturnType<typeof setTimeout> | undefined;
       let sidSubscription: { unsubscribe(): void } | undefined;
       const release = () => {
         if (released) return;
@@ -241,16 +243,27 @@ export class ToolkitSearchClient implements SearchClient {
         sidSubscription?.unsubscribe();
         if (cleanupTimer) clearTimeout(cleanupTimer);
         if (sidGraceTimer) clearTimeout(sidGraceTimer);
+        if (unverifiedReleaseTimer) clearTimeout(unverifiedReleaseTimer);
         request.onLifecycle?.({ state: "released", sid });
       };
-      // Server-side cleanup could not be confirmed. Keep the native lease
-      // occupied until a late cancellation or terminal status is acknowledged.
+      // Server-side cleanup could not be confirmed. Emit cleanup_unverified and
+      // keep the lease until a late ack arrives or the server's max_time/auto_cancel
+      // expiry bound (serverSeconds*1000 + 5000 from dispatch) elapses.
       const reportUnverified = () => {
         if (released || unverifiedReported) return;
         unverifiedReported = true;
         if (cleanupTimer) clearTimeout(cleanupTimer);
         if (sidGraceTimer) clearTimeout(sidGraceTimer);
         request.onLifecycle?.({ state: "cleanup_unverified", sid });
+        if (request.budget) {
+          const remainingMs = Math.max(
+            0,
+            request.budget.serverSeconds * 1000 +
+              5000 -
+              (Date.now() - dispatchedAt),
+          );
+          unverifiedReleaseTimer = setTimeout(release, remainingMs);
+        }
       };
       const verifyCleanup = async () => {
         if (cleanupTimer) {

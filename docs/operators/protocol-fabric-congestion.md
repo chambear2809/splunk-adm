@@ -69,5 +69,6 @@ Configure isolated profiles per scope in `adm_protocol_profiles` (use `sourceKin
 ## 3. Coverage & Missing Telemetry Semantics
 
 - Subsystems that do not report congestion counters (for example, `cisco:dc:hyperfabric:inventory`, `cisco:dc:nd:mso`, or `arista_lanz` events without `lanz_queue`/`lanz_latency`/`queue_drops`) render **`Not covered`** rather than synthetic `0`.
+- Counter samples missing an interface or queue identity skip window-delta computation and report **`Unknown`** rather than merging distinct entities into false counter resets or deltas.
 - `blocked`, `unavailable`, or `capped` zero-row investigations return `unknown` coverage and never report `none_observed`.
 - **Arista LANZ (`1918`)** remains **unqualified** until the Splunkbase `1918` archive (`Arista Networks Telemetry For Splunk`) is downloaded, extracted under `research/extracted/`, and verified against a live EOS LANZ feed.

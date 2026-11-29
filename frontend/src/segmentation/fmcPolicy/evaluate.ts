@@ -676,15 +676,45 @@ export function evaluateFmcRuleCoverage(
     ? policyRules.filter((r) => r.policyId === options.policyId)
     : policyRules;
 
+  // Two FMCs (or an HA pair polled separately) can serve the same policy UUID;
+  // each snapshot is evaluated on its own so twins never shadow or merge.
+  const policyKey = (r: Pick<FmcPolicyRule, "authority" | "policyId">) =>
+    `${r.authority ?? ""}\u0000${r.policyId}`;
+  const ruleKey = (r: FmcPolicyRule) => `${policyKey(r)}\u0000${r.ruleId}`;
+  const authorityTag = (authority: string | undefined) =>
+    authority ? { authority } : {};
+
   const orderedRules = [...scopedRules].sort(
     (a, b) =>
+      (a.authority ?? "").localeCompare(b.authority ?? "") ||
       a.policyId.localeCompare(b.policyId) ||
       a.ruleIndex - b.ruleIndex ||
       a.ruleId.localeCompare(b.ruleId),
   );
 
+  // Policies whose top-down order or rule set cannot be trusted: evaluation
+  // fails closed to unknown_placement with this reason.
+  const failClosedPolicies = new Map<string, string>();
+  for (const r of orderedRules) {
+    const key = policyKey(r);
+    if (failClosedPolicies.has(key)) continue;
+    if (r.snapshotIncompleteReason) {
+      failClosedPolicies.set(
+        key,
+        `Policy "${r.policyName}" snapshot may be incomplete (${r.snapshotIncompleteReason}); top-down first-match intent cannot be determined.`,
+      );
+    } else if (r.unordered === true) {
+      failClosedPolicies.set(
+        key,
+        `Policy "${r.policyName}" contains rule(s) missing rule_index (unordered); top-down first-match intent cannot be determined.`,
+      );
+    }
+  }
   const unorderedPolicies = new Set<string>(
-    orderedRules.filter((r) => r.unordered === true).map((r) => r.policyId),
+    orderedRules.filter((r) => r.unordered === true).map(policyKey),
+  );
+  const incompletePolicies = new Set<string>(
+    orderedRules.filter((r) => r.snapshotIncompleteReason).map(policyKey),
   );
   const hasUnmodelledRules = orderedRules.some(
     (r) => (r.unmodelledConditions?.length ?? 0) > 0,
@@ -698,11 +728,11 @@ export function evaluateFmcRuleCoverage(
   for (let i = 0; i < orderedRules.length; i++) {
     const target = orderedRules[i];
     if (!target.enabled) continue;
-    if (unorderedPolicies.has(target.policyId)) continue;
+    if (failClosedPolicies.has(policyKey(target))) continue;
     for (let j = 0; j < i; j++) {
       const earlier = orderedRules[j];
       if (!earlier.enabled) continue;
-      if (earlier.policyId !== target.policyId) continue;
+      if (policyKey(earlier) !== policyKey(target)) continue;
       if (!isTerminatingAction(earlier.action)) continue;
       if ((earlier.unmodelledConditions?.length ?? 0) > 0) continue;
       if (
@@ -718,6 +748,7 @@ export function evaluateFmcRuleCoverage(
         const finding: ShadowedRuleFinding = {
           policyId: target.policyId,
           policyName: target.policyName,
+          ...authorityTag(target.authority),
           ruleId: target.ruleId,
           ruleName: target.ruleName,
           ruleIndex: target.ruleIndex,
@@ -734,7 +765,7 @@ export function evaluateFmcRuleCoverage(
             : `Rule "${target.ruleName}" (#${target.ruleIndex}, ${target.action}) is fully covered by earlier rule "${earlier.ruleName}" (#${earlier.ruleIndex}, ${earlier.action}) and cannot be reached.`,
         };
         shadowedRules.push(finding);
-        shadowedByMap.set(`${target.policyId}\u0000${target.ruleId}`, finding);
+        shadowedByMap.set(ruleKey(target), finding);
         break;
       }
     }
@@ -764,10 +795,11 @@ export function evaluateFmcRuleCoverage(
         : isPermitAction(rule.action)
           ? "high"
           : "medium";
-    broadRuleKeys.add(`${rule.policyId}\u0000${rule.ruleId}`);
+    broadRuleKeys.add(ruleKey(rule));
     overlyBroadRules.push({
       policyId: rule.policyId,
       policyName: rule.policyName,
+      ...authorityTag(rule.authority),
       ruleId: rule.ruleId,
       ruleName: rule.ruleName,
       ruleIndex: rule.ruleIndex,
@@ -790,7 +822,6 @@ export function evaluateFmcRuleCoverage(
 
   // 3. Evaluate conversations top-down independently per policyId (never
   // stopping across policies or comparing ruleIndex across policies).
-  const ruleKey = (r: FmcPolicyRule) => `${r.policyId}\u0000${r.ruleId}`;
   const matchedConvs = new Map<string, number>();
   const matchedConns = new Map<string, number>();
   const possibleConvs = new Map<string, number>();
@@ -800,9 +831,9 @@ export function evaluateFmcRuleCoverage(
     matchedConvs.set(key, 0);
     matchedConns.set(key, 0);
     possibleConvs.set(key, 0);
-    const list = rulesByPolicy.get(rule.policyId) ?? [];
+    const list = rulesByPolicy.get(policyKey(rule)) ?? [];
     list.push(rule);
-    rulesByPolicy.set(rule.policyId, list);
+    rulesByPolicy.set(policyKey(rule), list);
   }
 
   const conversationMatches: FmcConversationMatch[] = [];
@@ -815,8 +846,10 @@ export function evaluateFmcRuleCoverage(
   };
 
   type PolicyAccum = {
+    key: string;
     policyId: string;
     policyName: string;
+    authority?: string;
     rules: FmcPolicyRule[];
     conversationMatches: FmcConversationMatch[];
     waveBlockers: PreMigrationWaveBlockerFinding[];
@@ -829,10 +862,12 @@ export function evaluateFmcRuleCoverage(
   };
 
   const policyAccums = new Map<string, PolicyAccum>();
-  for (const [policyId, rules] of rulesByPolicy) {
-    policyAccums.set(policyId, {
-      policyId,
-      policyName: rules[0]?.policyName ?? policyId,
+  for (const [key, rules] of rulesByPolicy) {
+    policyAccums.set(key, {
+      key,
+      policyId: rules[0].policyId,
+      policyName: rules[0].policyName,
+      ...authorityTag(rules[0].authority),
       rules,
       conversationMatches: [],
       waveBlockers: [],
@@ -860,7 +895,11 @@ export function evaluateFmcRuleCoverage(
         Boolean(conv.serverGroup) &&
         conv.clientGroup !== conv.serverGroup);
     const policyTag = policyAccum
-      ? { policyId: policyAccum.policyId, policyName: policyAccum.policyName }
+      ? {
+          policyId: policyAccum.policyId,
+          policyName: policyAccum.policyName,
+          ...authorityTag(policyAccum.authority),
+        }
       : {};
     const targetCounts = policyAccum?.counts;
     const recordMatch = (match: FmcConversationMatch) => {
@@ -872,8 +911,20 @@ export function evaluateFmcRuleCoverage(
       policyAccum?.waveBlockers.push(blocker);
     };
 
-    if (policyAccum && unorderedPolicies.has(policyAccum.policyId)) {
-      const reason = `Policy "${policyAccum.policyName}" contains rule(s) missing rule_index (unordered); top-down first-match intent cannot be determined.`;
+    const failClosedReason = policyAccum
+      ? failClosedPolicies.get(policyAccum.key)
+      : undefined;
+    if (policyAccum && failClosedReason) {
+      const reason = failClosedReason;
+      // Without a trusted order any non-excluded rule could be the first
+      // match, so each one is a possible (never definite) hit.
+      for (const rule of policyRulesForPolicy) {
+        if (!rule.enabled) continue;
+        if (matchPolicyRuleToConversation(rule, conv).placement !== "outside") {
+          const key = ruleKey(rule);
+          possibleConvs.set(key, (possibleConvs.get(key) ?? 0) + 1);
+        }
+      }
       counts.unknownPlacement++;
       if (targetCounts) targetCounts.unknownPlacement++;
       recordMatch({
@@ -902,7 +953,7 @@ export function evaluateFmcRuleCoverage(
           basis: FMC_POLICY_BASIS,
           isObservedEnforcement: false,
           runtimeEnforcementSource: FMC_ESTREAMER_SOURCETYPE,
-          explanation: `Pre-migration cross-group dependency cannot be evaluated against unordered policy "${policyAccum.policyName}": ${reason}`,
+          explanation: `Pre-migration cross-group dependency cannot be evaluated against policy "${policyAccum.policyName}": ${reason}`,
         });
       }
       return;
@@ -924,11 +975,17 @@ export function evaluateFmcRuleCoverage(
       const key = ruleKey(rule);
 
       if (result.placement === "inside") {
-        matchedConvs.set(key, (matchedConvs.get(key) ?? 0) + 1);
-        matchedConns.set(
-          key,
-          (matchedConns.get(key) ?? 0) + endpoints.connections,
-        );
+        // An earlier rule with unknown placement may already have been the
+        // first match, so a later inside match is only a possible hit.
+        if (firstUnknown) {
+          possibleConvs.set(key, (possibleConvs.get(key) ?? 0) + 1);
+        } else {
+          matchedConvs.set(key, (matchedConvs.get(key) ?? 0) + 1);
+          matchedConns.set(
+            key,
+            (matchedConns.get(key) ?? 0) + endpoints.connections,
+          );
+        }
         if (isTerminatingAction(rule.action)) {
           matchedRule = rule;
           break;
@@ -1226,6 +1283,7 @@ export function evaluateFmcRuleCoverage(
     ruleSummaries.push({
       policyId: rule.policyId,
       policyName: rule.policyName,
+      ...authorityTag(rule.authority),
       ruleId: rule.ruleId,
       ruleName: rule.ruleName,
       ruleIndex: rule.ruleIndex,
@@ -1238,10 +1296,17 @@ export function evaluateFmcRuleCoverage(
       overlyBroad: broad,
     });
 
-    if (rule.enabled && hits === 0) {
+    // Fail-closed policies never produce definite hits, so "0 hits" there has
+    // no basis and is not reported as an unhit finding.
+    if (
+      rule.enabled &&
+      hits === 0 &&
+      !failClosedPolicies.has(policyKey(rule))
+    ) {
       unhitRules.push({
         policyId: rule.policyId,
         policyName: rule.policyName,
+        ...authorityTag(rule.authority),
         ruleId: rule.ruleId,
         ruleName: rule.ruleName,
         ruleIndex: rule.ruleIndex,
@@ -1262,21 +1327,24 @@ export function evaluateFmcRuleCoverage(
 
   const policyResults: FmcPerPolicyCoverageResult[] = [
     ...policyAccums.values(),
-  ].map((accum) => ({
-    policyId: accum.policyId,
-    policyName: accum.policyName,
-    totalRules: accum.rules.length,
-    enabledRules: accum.rules.filter((r) => r.enabled).length,
-    shadowedRules: shadowedRules.filter((s) => s.policyId === accum.policyId),
-    unhitRules: unhitRules.filter((u) => u.policyId === accum.policyId),
-    overlyBroadRules: overlyBroadRules.filter(
-      (b) => b.policyId === accum.policyId,
-    ),
-    waveBlockers: accum.waveBlockers,
-    ruleSummaries: ruleSummaries.filter((r) => r.policyId === accum.policyId),
-    conversationMatches: accum.conversationMatches,
-    counts: accum.counts,
-  }));
+  ].map((accum) => {
+    const inPolicy = (f: { authority?: string; policyId: string }) =>
+      policyKey(f) === accum.key;
+    return {
+      policyId: accum.policyId,
+      policyName: accum.policyName,
+      ...authorityTag(accum.authority),
+      totalRules: accum.rules.length,
+      enabledRules: accum.rules.filter((r) => r.enabled).length,
+      shadowedRules: shadowedRules.filter(inPolicy),
+      unhitRules: unhitRules.filter(inPolicy),
+      overlyBroadRules: overlyBroadRules.filter(inPolicy),
+      waveBlockers: accum.waveBlockers,
+      ruleSummaries: ruleSummaries.filter(inPolicy),
+      conversationMatches: accum.conversationMatches,
+      counts: accum.counts,
+    };
+  });
 
   return {
     basis: FMC_POLICY_BASIS,
@@ -1295,6 +1363,16 @@ export function evaluateFmcRuleCoverage(
       ...(unorderedPolicies.size > 0
         ? [
             "One or more policies contain rule(s) missing rule_index (unordered); evaluations for those policies fail closed to unknown_placement.",
+          ]
+        : []),
+      ...(incompletePolicies.size > 0
+        ? [
+            "One or more policy snapshots may be incomplete (e.g. truncated by spath extraction_cutoff); evaluations for those policies fail closed to unknown_placement.",
+          ]
+        : []),
+      ...(failClosedPolicies.size > 0
+        ? [
+            "Unhit-rule findings are not reported for fail-closed policies because no definite hit can be established.",
           ]
         : []),
     ],

@@ -15,6 +15,11 @@ import {
 
 export const FMC_POLICY_DEFAULT_MAX_ROWS = 256;
 export const FMC_POLICY_MAX_ROWS = 10000;
+/**
+ * Default limits.conf [spath] extraction_cutoff. Bare `| spath` extracts only
+ * this many leading bytes, so larger policy events may silently lose rules.
+ */
+export const FMC_SPATH_EXTRACTION_CUTOFF_BYTES = 5000;
 const MAX_EPOCH_SECONDS = 253402300799;
 const INDEX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 
@@ -65,6 +70,7 @@ export const FMC_POLICY_PROJECTED_FIELDS = [
   "unmodelled_conditions",
   "adm_has_url_condition",
   "adm_has_user_condition",
+  "adm_event_bytes",
   "log_begin",
   "log_end",
   "send_events_to_fmc",
@@ -169,7 +175,8 @@ function validateIndexes(index: string | readonly string[]): string[] {
 /**
  * Build a bounded, allowlisted SPL query against `cisco:sfw:policy` for
  * configured Access Control Policy intent. Never queries `cisco:sfw:estreamer`
- * and never projects `_raw`.
+ * and never projects `_raw` (only its length, `adm_event_bytes`, so the
+ * parser can fail closed on events beyond the spath extraction cutoff).
  */
 export function buildFmcPolicySearch(options: FmcPolicySearchOptions): string {
   if (options.schemaQualified !== true) {
@@ -232,7 +239,7 @@ export function buildFmcPolicySearch(options: FmcPolicySearchOptions): string {
     `search ${filters.join(" ")} ` +
     `| head ${headLimit} ` +
     `| spath ` +
-    `| eval adm_has_url_condition=${URL_CONDITION_EVAL}, adm_has_user_condition=${USER_CONDITION_EVAL} ` +
+    `| eval adm_has_url_condition=${URL_CONDITION_EVAL}, adm_has_user_condition=${USER_CONDITION_EVAL}, adm_event_bytes=len(_raw) ` +
     `| table ${FMC_POLICY_PROJECTED_FIELDS.join(" ")}`
   );
 }
@@ -816,6 +823,11 @@ function normalizeSingleRuleRow(
 }
 
 const RULES_MV_PREFIX = "rules{}.";
+/**
+ * Scalar per-rule columns: one value per rule, so index i is rule i. Nested
+ * columns (e.g. `rules{}.sourceNetworks.literals{}.value`) hold one value per
+ * nested object across all rules and can never be attributed to a rule.
+ */
 const CORE_RULE_MV_SUFFIXES = new Set([
   "id",
   "name",
@@ -825,6 +837,8 @@ const CORE_RULE_MV_SUFFIXES = new Set([
   "enabled",
   "section",
 ]);
+
+const FLATTENED_CONDITIONS_UNMODELLED = "flattened_rule_conditions";
 
 function hasFlattenedRulesColumns(row: Record<string, unknown>): boolean {
   return Object.keys(row).some((key) => {
@@ -884,7 +898,8 @@ function snapshotSortOrder(
   const ia = a.indexedTime ?? -Infinity;
   const ib = b.indexedTime ?? -Infinity;
   if (ia !== ib) return ia - ib;
-  return a.rowOrder - b.rowOrder;
+  // Splunk returns newest first, so the lower row order is the newer row.
+  return b.rowOrder - a.rowOrder;
 }
 
 /**
@@ -935,6 +950,31 @@ export function parseFmcPolicyRows(
     const rowAuthority = firstMatchingText(row.host, 255);
     const rowReceiptTime = parseEpochSeconds(row._time);
     const rowIndexedTime = parseEpochSeconds(row._indextime);
+    const rawBytes = parseNumber(
+      Array.isArray(row.adm_event_bytes)
+        ? row.adm_event_bytes[0]
+        : row.adm_event_bytes,
+    );
+    const incompleteReason =
+      rawBytes !== undefined && rawBytes > FMC_SPATH_EXTRACTION_CUTOFF_BYTES
+        ? `event is ${rawBytes} bytes, beyond the ${FMC_SPATH_EXTRACTION_CUTOFF_BYTES}-byte spath extraction_cutoff`
+        : undefined;
+    const markIncomplete = (rules: FmcPolicyRule[]): FmcPolicyRule[] =>
+      incompleteReason
+        ? rules.map((r) => ({
+            ...r,
+            snapshotIncompleteReason: incompleteReason,
+          }))
+        : rules;
+    if (incompleteReason) {
+      const label =
+        firstMatchingText(row.name, 255) ??
+        firstMatchingText(row.policy_name, 255) ??
+        `row ${index + 1}`;
+      warnings.push(
+        `FMC policy event "${label}" ${incompleteReason}; rules may be missing, so the policy fails closed to unknown_placement.`,
+      );
+    }
 
     if (Array.isArray(row.rules)) {
       const policyId =
@@ -985,7 +1025,7 @@ export function parseFmcPolicyRows(
         receiptTime: rowReceiptTime,
         indexedTime: rowIndexedTime,
         rowOrder: index,
-        rules: batchRules,
+        rules: markIncomplete(batchRules),
         warnings: batchWarnings,
       });
       return;
@@ -1002,28 +1042,26 @@ export function parseFmcPolicyRows(
         policyId;
 
       const columns: Array<{ suffix: string; values: string[] }> = [];
+      let nestedColumns = 0;
       for (const [key, val] of Object.entries(row)) {
         if (!key.startsWith(RULES_MV_PREFIX)) continue;
         const suffix = key.slice(RULES_MV_PREFIX.length);
-        const arr = toFlattenedColumnArray(
-          val,
-          CORE_RULE_MV_SUFFIXES.has(suffix),
-        );
-        if (arr !== undefined) {
-          columns.push({ suffix, values: arr });
-        }
+        const isCore = CORE_RULE_MV_SUFFIXES.has(suffix);
+        const arr = toFlattenedColumnArray(val, isCore);
+        if (arr === undefined) continue;
+        if (isCore) columns.push({ suffix, values: arr });
+        else nestedColumns += 1;
       }
 
       if (!columns.length) {
         rejected += 1;
         warnings.push(
-          `Rejected FMC policy event "${policyName}": flattened rules{}.* columns were empty.`,
+          `Rejected FMC policy event "${policyName}": flattened rules{}.* had no per-rule id/name/index/action/enabled columns.`,
         );
         return;
       }
 
-      const coreCol =
-        columns.find((c) => CORE_RULE_MV_SUFFIXES.has(c.suffix)) ?? columns[0];
+      const coreCol = columns[0];
       const expectedCount = coreCol.values.length;
       const mismatched = columns.find((c) => c.values.length !== expectedCount);
       if (expectedCount === 0 || mismatched) {
@@ -1059,6 +1097,7 @@ export function parseFmcPolicyRows(
           else if (col.suffix === "name") merged.rule_name = val;
           else merged[col.suffix] = val;
         }
+        merged.unmodelled_conditions = FLATTENED_CONDITIONS_UNMODELLED;
         const normalized = normalizeSingleRuleRow(merged, i + 1, {
           fromOrderedArray: false,
         });
@@ -1066,6 +1105,9 @@ export function parseFmcPolicyRows(
         if (normalized.rule) batchRules.push(normalized.rule);
         else rejected += 1;
       }
+      batchWarnings.push(
+        `FMC policy event "${policyName}" was flattened to rules{}.* columns; rule match conditions${nestedColumns ? ` (${nestedColumns} nested column(s))` : ""} cannot be attributed per rule and are treated as unknown.`,
+      );
 
       snapshotBatches.push({
         snapshotKey: `${rowAuthority ?? ""}\u0000${policyId}`,
@@ -1074,7 +1116,7 @@ export function parseFmcPolicyRows(
         receiptTime: rowReceiptTime,
         indexedTime: rowIndexedTime,
         rowOrder: index,
-        rules: batchRules,
+        rules: markIncomplete(batchRules),
         warnings: batchWarnings,
       });
       return;
@@ -1085,7 +1127,7 @@ export function parseFmcPolicyRows(
     });
     if (normalized.rule) {
       flatCandidates.push({
-        rule: normalized.rule,
+        rule: markIncomplete([normalized.rule])[0],
         rowOrder: index,
         warnings: normalized.warnings,
       });

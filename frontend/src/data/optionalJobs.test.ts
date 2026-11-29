@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { OptionalJobBudget } from "./optionalJobs";
 import type { SearchClient, SearchRequest } from "./searchClient";
-import { queuedSearchSignal } from "../protocols/shared/searchDeadline";
+import {
+  SEARCH_QUEUE_LIMIT_MS,
+  queuedSearchSignal,
+} from "../protocols/shared/searchDeadline";
 
 const result = { rows: [], warnings: [], errors: [] };
 const request = (signal = new AbortController().signal): SearchRequest => ({
@@ -258,5 +261,78 @@ describe("optional DNS native execution admission", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("notifies queued optional consumers on coreStarted/coreFinished transitions so queue timers reset", async () => {
+    vi.useFakeTimers();
+    try {
+      const budget = new OptionalJobBudget();
+      let resolve!: (value: typeof result) => void;
+      const client: SearchClient = {
+        search: vi.fn((req) => {
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<typeof result>((yes) => {
+            resolve = yes;
+          });
+        }),
+      };
+      const q = queuedSearchSignal(
+        new AbortController().signal,
+        SEARCH_QUEUE_LIMIT_MS,
+        budget,
+      );
+      budget.coreStarted();
+      const pending = budget.run("dns_stream", "core-transition", client, {
+        ...request(q.signal),
+        onLifecycle: q.onLifecycle,
+      });
+      await vi.advanceTimersByTimeAsync(40_000);
+      budget.coreFinished();
+      // Without coreStarted/coreFinished calling notify(), the 60s stall timer would trip at 60s.
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(q.queueTimedOut()).toBe(false);
+      expect(q.signal.aborted).toBe(false);
+      resolve(result);
+      await expect(pending).resolves.toEqual(result);
+      q.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not coalesce a late joiner onto an inflight task whose signal is already aborted", async () => {
+    const budget = new OptionalJobBudget();
+    const controllers: AbortController[] = [];
+    const client: SearchClient = {
+      search: vi.fn((req) => {
+        req.onLifecycle?.({ state: "creating" });
+        if (controllers.length === 0) {
+          controllers.push(new AbortController());
+          return new Promise<typeof result>((_resolve, reject) => {
+            req.signal.addEventListener("abort", () => {
+              reject(Error("cancelled"));
+            });
+          });
+        }
+        return Promise.resolve(result);
+      }),
+    };
+    const firstCtrl = new AbortController();
+    const first = budget
+      .run("dns_stream", "rejoin-key", client, request(firstCtrl.signal))
+      .catch(() => "aborted");
+    await tick();
+    // Abort the first consumer so the inflight task's controller is aborted before releasing.
+    firstCtrl.abort();
+    await expect(first).resolves.toBe("aborted");
+
+    const second = budget.run("dns_stream", "rejoin-key", client, request());
+    await tick();
+    // Simulate native release of the first cancelled job so the new task dispatches cleanly.
+    const firstSearchReq = (client.search as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as SearchRequest;
+    firstSearchReq.onLifecycle?.({ state: "released", sid: "old-sid" });
+    await expect(second).resolves.toEqual(result);
+    expect(client.search).toHaveBeenCalledTimes(2);
   });
 });

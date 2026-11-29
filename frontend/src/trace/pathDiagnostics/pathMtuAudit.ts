@@ -1,5 +1,6 @@
 import { normalizeIp } from "../../data/evidence";
 import type { TraceHop } from "../../data/pathTrace";
+import { DIAGNOSTIC_DEFAULT_MAX_ROWS } from "./search";
 import type {
   DiagnosticScopeOptions,
   DiagnosticTraceHop,
@@ -194,6 +195,50 @@ function parseAciIfaceFromDn(dn: string | undefined): string | undefined {
   if (!dn) return undefined;
   const match = /phys-\[([^\]]+)\]/i.exec(dn);
   return match?.[1]?.trim();
+}
+
+/** Which bounded MTU/wire-signal search (see search.ts builders) a row came from. */
+function mtuSearchFamily(row: Record<string, unknown>): string | undefined {
+  const st = text(row, "sourcetype")?.toLowerCase() ?? "";
+  const metric = text(row, "metric_name") ?? "";
+  if (st === "otel:gnmi" || st === "otel:gnmireverse") {
+    return metric.endsWith(".mtu") ? "otel_gnmi" : undefined;
+  }
+  if (
+    st === "sc4snmp:event" ||
+    st === "sc4snmp_metrics" ||
+    metric === "sc4snmp.IF-MIB.ifMtu"
+  ) {
+    return "sc4snmp_ifmib";
+  }
+  if (st === "vmware:inv:hostsystem") return "vmware_vds";
+  if (
+    st === "cisco:dc:nexus9k:dme" ||
+    st === "cisco:dc:aci:class" ||
+    st === "cisco:dc:nexus9k"
+  ) {
+    return "dme_l1physif";
+  }
+  if (st === "stream:icmp") return "stream_icmp";
+  if (st === "stream:tcp") return "stream_tcp";
+  return undefined;
+}
+
+/** Families whose search returned more than `limit` rows (builders read limit+1). */
+function truncatedMtuFamilies(
+  rows: readonly unknown[],
+  limit: number,
+): string[] {
+  const counts = new Map<string, number>();
+  for (const raw of rows) {
+    if (!isObject(raw)) continue;
+    const family = mtuSearchFamily(raw);
+    if (family) counts.set(family, (counts.get(family) ?? 0) + 1);
+  }
+  return [...counts]
+    .filter(([, n]) => n > limit)
+    .map(([family]) => family)
+    .sort();
 }
 
 function extractGnmiAuthority(
@@ -875,25 +920,37 @@ export function auditPathMtu(
   }
 
   const allHopsCovered = coveredMtus.length === hops.length;
+  const truncatedFamilies = truncatedMtuFamilies(
+    rows,
+    opts.maxRows ?? DIAGNOSTIC_DEFAULT_MAX_ROWS,
+  );
+  const truncated = truncatedFamilies.length > 0;
   const status: PathMtuAuditResult["status"] =
     mismatchedHopCount > 0
       ? "mismatch"
-      : !allHopsCovered || icmpPtbObserved
+      : !allHopsCovered || icmpPtbObserved || tcpStallObserved || truncated
         ? "partial"
         : "ok";
 
   const summary =
-    status === "mismatch"
-      ? `Hop MTU mismatch detected across ${coveredMtus.length} of ${hops.length} hop${hops.length === 1 ? "" : "s"} (min ${minPathMtu} B vs max ${maxPathMtu} B)${icmpPtb.length ? ` with ${icmpPtb.length} ICMP Packet Too Big signal${icmpPtb.length === 1 ? "" : "s"}` : ""}${tcpStalls.length ? ` and ${tcpStalls.length} TCP stall indicator${tcpStalls.length === 1 ? "" : "s"}` : ""}.`
-      : status === "partial"
-        ? icmpPtbObserved
-          ? `Attention — ICMP Packet Too Big observed (${icmpPtb.length} event${icmpPtb.length === 1 ? "" : "s"}) while ${coveredMtus.length} of ${hops.length} covered hops show non-mismatched configured MTU (min ${minPathMtu} B, max ${maxPathMtu} B); check uncovered or downstream segments.`
-          : minPathMtu === maxPathMtu
-            ? `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with matching configured MTU (${minPathMtu} B).`
-            : `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`
-        : minPathMtu === maxPathMtu
-          ? `All ${coveredMtus.length} covered hop${coveredMtus.length === 1 ? "" : "s"} report matching configured MTU (${minPathMtu} B).`
-          : `All ${coveredMtus.length} covered hops report heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`;
+    status === "partial" && truncated && !icmpPtbObserved
+      ? `Partial MTU audit: ${truncatedFamilies.join(", ")} search results exceeded the row limit, so MTU readings and wire signals are incomplete (${coveredMtus.length} of ${hops.length} hops covered).`
+      : status === "partial" &&
+          tcpStallObserved &&
+          !icmpPtbObserved &&
+          allHopsCovered
+        ? `Attention — ${tcpStalls.length} stream:tcp stall/retransmit signal${tcpStalls.length === 1 ? "" : "s"} observed while all ${coveredMtus.length} hops report non-mismatched configured MTU (min ${minPathMtu} B, max ${maxPathMtu} B); PMTUD health is not confirmed.`
+        : status === "mismatch"
+          ? `Hop MTU mismatch detected across ${coveredMtus.length} of ${hops.length} hop${hops.length === 1 ? "" : "s"} (min ${minPathMtu} B vs max ${maxPathMtu} B)${icmpPtb.length ? ` with ${icmpPtb.length} ICMP Packet Too Big signal${icmpPtb.length === 1 ? "" : "s"}` : ""}${tcpStalls.length ? ` and ${tcpStalls.length} TCP stall indicator${tcpStalls.length === 1 ? "" : "s"}` : ""}.`
+          : status === "partial"
+            ? icmpPtbObserved
+              ? `Attention — ICMP Packet Too Big observed (${icmpPtb.length} event${icmpPtb.length === 1 ? "" : "s"}) while ${coveredMtus.length} of ${hops.length} covered hops show non-mismatched configured MTU (min ${minPathMtu} B, max ${maxPathMtu} B); check uncovered or downstream segments.`
+              : minPathMtu === maxPathMtu
+                ? `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with matching configured MTU (${minPathMtu} B).`
+                : `Partial MTU audit: ${coveredMtus.length} of ${hops.length} hops covered with heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`
+            : minPathMtu === maxPathMtu
+              ? `All ${coveredMtus.length} covered hop${coveredMtus.length === 1 ? "" : "s"} report matching configured MTU (${minPathMtu} B).`
+              : `All ${coveredMtus.length} covered hops report heterogeneous configured MTU (min ${minPathMtu} B vs max ${maxPathMtu} B) without a corroborated constriction below the effective path requirement; this is not a mismatch.`;
 
   return {
     status,
@@ -907,6 +964,11 @@ export function auditPathMtu(
     limitations: [
       "Configured MTU comparison covers only hops with matching DME, VMware VDS, SC4SNMP, or gNMI telemetry.",
       "ICMP Type 3 Code 4 / ICMPv6 Type 2 indicates a PMTUD candidate, not confirmed downstream packet loss.",
+      ...(truncated
+        ? [
+            `Search results for ${truncatedFamilies.join(", ")} exceeded the row limit; missing rows may hold lower MTUs or Packet Too Big signals.`,
+          ]
+        : []),
     ],
   };
 }

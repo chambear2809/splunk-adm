@@ -1,9 +1,10 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useRef, useState, type KeyboardEvent } from "react";
 import {
   STATUS_LABELS,
   type ProtocolMatrixCell,
   type ProtocolStatus,
 } from "../contract";
+import { DegradedStatusContext, degradeStatus } from "./degradedStatus";
 import { StatusChip } from "./StatusChip";
 
 export function HeatMatrix({
@@ -29,6 +30,7 @@ export function HeatMatrix({
   selectedCell?: { row: string; col: string };
   onSelectCell?: (cell: ProtocolMatrixCell) => void;
 }) {
+  const degraded = useContext(DegradedStatusContext);
   const byKey = new Map<string, ProtocolMatrixCell>();
   for (const cell of cells) byKey.set(`${cell.row}\0${cell.col}`, cell);
   const refs = useRef<(HTMLButtonElement | null)[][]>([]);
@@ -110,13 +112,14 @@ export function HeatMatrix({
                   status: missingStatus,
                   value: STATUS_LABELS[missingStatus],
                 };
+                const status = degradeStatus(cell.status, degraded);
                 const isSelected =
                   selectedCell?.row === row && selectedCell?.col === col;
                 const isTabStop = clampedActiveR === r && clampedActiveC === c;
                 return (
                   <td
                     key={col}
-                    className={`pl-cell pl-cell-${cell.status}${isSelected ? " pl-cell-selected" : ""}`}
+                    className={`pl-cell pl-cell-${status}${isSelected ? " pl-cell-selected" : ""}`}
                   >
                     <button
                       ref={(el) => {
@@ -127,7 +130,7 @@ export function HeatMatrix({
                       tabIndex={isTabStop ? 0 : -1}
                       aria-pressed={isSelected}
                       className="pl-cell-btn"
-                      aria-label={`${row} to ${col}: ${cell.value || STATUS_LABELS[cell.status]} (${STATUS_LABELS[cell.status]})`}
+                      aria-label={`${row} to ${col}: ${cell.value || STATUS_LABELS[status]} (${STATUS_LABELS[status]})`}
                       title={cell.detail}
                       onFocus={() => setActivePos({ r, c })}
                       onKeyDown={(e) => handleKeyDown(e, r, c)}

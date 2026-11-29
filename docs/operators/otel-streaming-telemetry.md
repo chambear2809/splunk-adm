@@ -9,27 +9,27 @@ Application Atlas supports optional OpenConfig streaming telemetry from the **Sp
 
 ## Maturity & Qualification Labels
 
-| Receiver / Path | Collector Version | Stability / Maturity | Live Qualification Status |
-| --- | --- | --- | --- |
-| `gnmi` (dial-in pilot: `atlas:gnmi:pilot`) | `splunk-otel-collector` `0.161.0+` | **Alpha** (OTel Contrib `gnmireceiver`) | Pilot interface counters (`oper-status`, `in-discards`, `out-discards`, `carrier-transitions`) validated in k3s/NX-OS pilot; bounded by `adm_path_trace_gnmi_context(3)` |
-| `gnmi` (`yang_modules` auto-typing + `gnmireverse` dial-out) | `splunk-otel-collector` `0.163.1+` | **Alpha** (OTel Contrib `gnmireceiver`) | **UNQUALIFIED** for Arista EOS, Juniper Junos, Nokia SR Linux / SR OS, SONiC, and multi-vendor Cisco BGP / DOM / QoS paths until verified in a live deployed feed |
-| `yang_grpc` (Cisco MDT dial-out) | `splunk-otel-collector` `0.163.1+` | **Alpha** (OTel Contrib `yanggrpcreceiver`) | **UNQUALIFIED** until verified in a live deployed Cisco MDT feed |
+| Receiver / Path                                              | Collector Version                  | Stability / Maturity                        | Live Qualification Status                                                                                                                                                |
+| ------------------------------------------------------------ | ---------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gnmi` (dial-in pilot: `atlas:gnmi:pilot`)                   | `splunk-otel-collector` `0.161.0+` | **Alpha** (OTel Contrib `gnmireceiver`)     | Pilot interface counters (`oper-status`, `in-discards`, `out-discards`, `carrier-transitions`) validated in k3s/NX-OS pilot; bounded by `adm_path_trace_gnmi_context(3)` |
+| `gnmi` (`yang_modules` auto-typing + `gnmireverse` dial-out) | `splunk-otel-collector` `0.163.1+` | **Alpha** (OTel Contrib `gnmireceiver`)     | **UNQUALIFIED** for Arista EOS, Juniper Junos, Nokia SR Linux / SR OS, SONiC, and multi-vendor Cisco BGP / DOM / QoS paths until verified in a live deployed feed        |
+| `yang_grpc` (Cisco MDT dial-out)                             | `splunk-otel-collector` `0.163.1+` | **Alpha** (OTel Contrib `yanggrpcreceiver`) | **UNQUALIFIED** until verified in a live deployed Cisco MDT feed                                                                                                         |
 
 ## Path Trace Boundary & Honest Evidence
 
 - **Never creates or orders Path Trace hops:** In production Path Trace, `attachGnmiContext()` (`frontend/src/trace/gnmi/attach.ts`) attaches interface context strictly to already-observed switches (`hop.device === authority`). The un-wired library helper `attachGnmiExtendedContext()` extends this contract to BGP, DOM, and QoS telemetry on matched switches only; unmatched gNMI rows never emit hops.
-- **Fail-closed window & ambiguity:** Samples older than `maxSampleAge` (`30s` default) or outside `[earliest, latest)` expire; conflicting `interface` names on the same `(authority, ifIndex)` or conflicting `peer-as` on a BGP neighbor fail closed and are omitted.
+- **Fail-closed window & ambiguity:** Samples older than `maxSampleAge` (`30s` default) or outside `[earliest, latest)` expire. `| mstats` rows keep one `latest_time` per metric (`<alias>_time`, for example `oper_status_state_time`); `_time` is only the freshest of them, so each value is aged by its own sample time and a stale `oper-status` is dropped even when the row's counters are fresh; conflicting `interface` names on the same `(authority, ifIndex)` or conflicting `peer-as` on a BGP neighbor fail closed and are omitted.
 - **No sensitive projections & bounded `| mstats` jobs:** `_raw`, `credentials`, `password`, `token`, `community`, `varbind_list`, `src_user`, `dest_user`, `http_url`, and `cookie` are never projected in the library/lab-verified SPL builders (`buildGnmiMstatsSearchJob`, `buildGnmiMstatsSearch`, `buildGnmiEventSearch`) and are stripped during normalization. Callers dispatching `| mstats` queries must use `buildGnmiMstatsSearchJob()` so `earliest` and `latest` are passed to the Splunk search job rather than omitted.
 - **Default inert macro:** `adm_path_trace_gnmi_context(3)` ships inert (`makeresults | where 1=0`) in `splunk_app/splunk_adm/default/macros.conf`. `adm_index_otel_metrics` ships fail-closed as `index=unconfigured_optional`.
 
 ## Supported OpenConfig Paths (`gnmi` / `gnmireverse`)
 
-| Family | OpenConfig YANG Path | Key Metrics / Leaves |
-| --- | --- | --- |
-| Interface counters | `/interfaces/interface/state/counters`, `.../oper-status` | `in-discards`, `out-discards`, `carrier-transitions`, `oper-status` |
-| BGP neighbor state | `/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state` | `session-state`, `peer-as`, `local-as`, `established-transitions`, `prefixes/received`, `prefixes/sent` |
-| Transceiver DOM | `/components/component/transceiver` | `input-power/instant`, `output-power/instant`, `laser-bias-current/instant`, `temperature/instant`, `supply-voltage/instant` |
-| QoS output queues | `/qos/interfaces/interface/output/queues/queue/state` | `dropped-pkts`, `dropped-octets`, `transmit-pkts`, `transmit-octets` |
+| Family             | OpenConfig YANG Path                                                                  | Key Metrics / Leaves                                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Interface counters | `/interfaces/interface/state/counters`, `.../oper-status`                             | `in-discards`, `out-discards`, `carrier-transitions`, `oper-status`                                                          |
+| BGP neighbor state | `/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state` | `session-state`, `peer-as`, `local-as`, `established-transitions`, `prefixes/received`, `prefixes/sent`                      |
+| Transceiver DOM    | `/components/component/transceiver`                                                   | `input-power/instant`, `output-power/instant`, `laser-bias-current/instant`, `temperature/instant`, `supply-voltage/instant` |
+| QoS output queues  | `/qos/interfaces/interface/output/queues/queue/state`                                 | `dropped-pkts`, `dropped-octets`, `transmit-pkts`, `transmit-octets`                                                         |
 
 ### Multi-Vendor Collector Notes (UNQUALIFIED)
 

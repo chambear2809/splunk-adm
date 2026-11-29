@@ -315,5 +315,65 @@ describe("obiFlowAdapter", () => {
     if (spanObs.status === "ok") {
       expect(spanObs.latencyMs).toBe(14.2);
     }
+
+    // Sub-millisecond ("us", "µs", "ns") and unknown duration units
+    const usObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        http_server_latency: 500,
+        unit: "us",
+      },
+      baseOpts,
+    );
+    expect(usObs.status).toBe("ok");
+    if (usObs.status === "ok") {
+      expect(usObs.latencyMs).toBe(0.5);
+    }
+
+    const microSignObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        http_server_latency: 1250,
+        unit: "µs",
+      },
+      baseOpts,
+    );
+    expect(microSignObs.status).toBe("ok");
+    if (microSignObs.status === "ok") {
+      expect(microSignObs.latencyMs).toBe(1.25);
+    }
+
+    const nsUnitObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        http_server_latency: 2500000,
+        unit: "ns",
+      },
+      baseOpts,
+    );
+    expect(nsUnitObs.status).toBe("ok");
+    if (nsUnitObs.status === "ok") {
+      expect(nsUnitObs.latencyMs).toBe(2.5);
+    }
+
+    const unknownUnitObs = normalizeObiObservation(
+      {
+        "k8s.cluster.name": "calico-prod-west",
+        "service.name": "checkout",
+        http_server_latency: 500,
+        unit: "ticks",
+      },
+      baseOpts,
+    );
+    expect(unknownUnitObs.status).toBe("ok");
+    if (unknownUnitObs.status === "ok") {
+      expect(unknownUnitObs.latencyMs).toBeUndefined();
+      expect(unknownUnitObs.limitations.join(" ")).toMatch(
+        /Unsupported OBI duration unit/i,
+      );
+    }
   });
 });

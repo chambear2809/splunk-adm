@@ -1679,3 +1679,134 @@ describe("pathDiagnostics SPL builders", () => {
     expect(sflowSpl).not.toContain("_raw");
   });
 });
+
+describe("capped and truncated diagnostic evidence", () => {
+  const SRC = "10.10.20.11";
+  const DST = "203.0.113.10";
+  const observation = (
+    observer: string,
+    direction: "forward" | "reverse",
+    extra: Record<string, unknown> = {},
+  ) => ({
+    row_type: "observation",
+    scope: "dc1:prod",
+    flow_source: "netflow",
+    observer,
+    observer_device: observer,
+    direction,
+    src: direction === "forward" ? SRC : DST,
+    dst: direction === "forward" ? DST : SRC,
+    records: 1,
+    observers_capped: "0",
+    records_capped: "0",
+    ...extra,
+  });
+
+  it("never reports symmetric_observed when adm_path_trace capped its observers", () => {
+    const bidirectional = [
+      observation("leaf-101", "forward"),
+      observation("leaf-101", "reverse"),
+      observation("leaf-102", "forward"),
+      observation("leaf-102", "reverse"),
+    ];
+    const opts = { src: SRC, dst: DST, scope: "dc1:prod" };
+    expect(auditAsymmetricRouting(baseHops, bidirectional, opts).status).toBe(
+      "symmetric_observed",
+    );
+
+    const observersCapped = bidirectional.map((r, i) =>
+      i === 0 ? { ...r, observers_capped: "1" } : r,
+    );
+    const capped = auditAsymmetricRouting(baseHops, observersCapped, opts);
+    expect(capped.status).toBe("partial");
+    expect(capped.summary).toMatch(/capped/);
+    expect(capped.limitations.join(" ")).toMatch(/capped/);
+
+    const recordsCapped = bidirectional.map((r, i) =>
+      i === 3 ? { ...r, records_capped: 1 } : r,
+    );
+    expect(auditAsymmetricRouting(baseHops, recordsCapped, opts).status).toBe(
+      "partial",
+    );
+  });
+
+  it("returns partial when a raw observer search returned more than maxRows rows", () => {
+    const rows = [
+      { src_ip: SRC, dest_ip: DST, _time: 100 },
+      { src_ip: DST, dest_ip: SRC, _time: 101 },
+      { src_ip: SRC, dest_ip: DST, _time: 102 },
+    ].map((r) => ({
+      ...r,
+      sourcetype: "stream:netflow",
+      exporter_ip: "10.1.1.1",
+    }));
+    const opts = { src: SRC, dst: DST, scope: "dc1:prod" };
+    expect(
+      auditAsymmetricRouting(baseHops, rows, { ...opts, maxRows: 3 }).status,
+    ).toBe("symmetric_observed");
+    expect(
+      auditAsymmetricRouting(baseHops, rows, { ...opts, maxRows: 2 }).status,
+    ).toBe("partial");
+  });
+
+  const leafHop: TraceHop = {
+    kind: "switch",
+    device: "leaf-101",
+    label: "leaf-101",
+    in: "Ethernet1/1",
+    evidence: "observed",
+    sources: ["Stream NetFlow"],
+    seen: ["Ethernet1/1"],
+  };
+  const dmeRow = (t: number) => ({
+    sourcetype: "cisco:dc:nexus9k:dme",
+    scope: "dc1:prod",
+    _time: t,
+    host: "leaf-101",
+    component: "l1PhysIf",
+    interface: "Ethernet1/1",
+    mtu: 9216,
+  });
+  const mtuOpts = {
+    src: SRC,
+    dst: DST,
+    scope: "dc1:prod",
+    earliest: 50,
+    latest: 150,
+  };
+
+  it("returns partial (never ok) when an MTU search exceeded its row limit", () => {
+    const rows = [dmeRow(100), dmeRow(101), dmeRow(102)];
+    expect(
+      auditPathMtu([leafHop], rows, { ...mtuOpts, maxRows: 3 }).status,
+    ).toBe("ok");
+    const truncated = auditPathMtu([leafHop], rows, {
+      ...mtuOpts,
+      maxRows: 2,
+    });
+    expect(truncated.status).toBe("partial");
+    expect(truncated.summary).toMatch(/row limit/);
+    expect(truncated.limitations.join(" ")).toMatch(/dme_l1physif/);
+  });
+
+  it("returns partial (never ok) when TCP stalls accompany fully covered matching MTUs", () => {
+    const result = auditPathMtu(
+      [leafHop],
+      [
+        dmeRow(100),
+        {
+          sourcetype: "stream:tcp",
+          src_ip: SRC,
+          dest_ip: DST,
+          duplicate_packets_out: 4,
+          _time: 105,
+        },
+      ],
+      mtuOpts,
+    );
+    expect(result.tcpStallCount).toBe(1);
+    expect(result.mismatchedHopCount).toBe(0);
+    expect(result.status).toBe("partial");
+    expect(result.summary).toMatch(/stall/);
+  });
+});

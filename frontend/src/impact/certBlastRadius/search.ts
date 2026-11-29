@@ -370,11 +370,20 @@ export function buildCertExpirySearch(
       predicates.push(`sni="${literal(options.sni, 128)}"`);
     }
     const dedupKeyEval =
-      '| eval adm_k_ip=coalesce(dest_ip,src_ip,""), adm_k_port=coalesce(dest_port,""), adm_k_sni=coalesce(sni,""), adm_k_subj=coalesce(ssl_subject,ssl_cert_subject,ssl_subject_common_name,"")';
-    const statsAggs = STREAM_TCP_CERT_PROJECTED_FIELDS.map(
-      (field) => `latest(${field}) AS ${field}`,
-    ).join(" ");
-    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_sni adm_k_subj | sort 0 - _time | head ${headLimit} | table ${STREAM_TCP_CERT_PROJECTED_FIELDS.join(" ")}`;
+      '| eval adm_k_ip=coalesce(dest_ip,src_ip,""), adm_k_port=coalesce(dest_port,""), adm_k_sni=coalesce(sni,""), adm_k_subj=coalesce(ssl_subject,ssl_cert_subject,ssl_subject_common_name,""), adm_not_after_raw=coalesce(ssl_validity_end,ssl_cert_not_after,ssl_end_time)';
+    const expiryEval =
+      '| eval adm_expiry_epoch=coalesce(if(match(tostring(adm_not_after_raw),"^\\\\d{10,13}(?:\\\\.\\\\d+)?$"),if(tonumber(adm_not_after_raw)>100000000000,floor(tonumber(adm_not_after_raw)/1000),floor(tonumber(adm_not_after_raw))),null()),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%SZ"),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%S.%fZ"),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%S%z"),strptime(adm_not_after_raw." +0000","%Y-%m-%d %H:%M:%S %z"),if(isnotnull(ssl_cert_days_remaining) AND isnum(tonumber(ssl_cert_days_remaining)),floor(tonumber(_time)+tonumber(ssl_cert_days_remaining)*86400),null()))';
+    const statsAggs = [
+      ...STREAM_TCP_CERT_PROJECTED_FIELDS.map(
+        (field) => `latest(${field}) AS ${field}`,
+      ),
+      "min(adm_expiry_epoch) AS adm_expiry_epoch",
+    ].join(" ");
+    const tableFields = [
+      ...STREAM_TCP_CERT_PROJECTED_FIELDS,
+      "adm_expiry_epoch",
+    ];
+    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} ${expiryEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_sni adm_k_subj | sort 0 - _time | head ${headLimit} | table ${tableFields.join(" ")}`;
     assertSafeCertOverviewSpl(spl);
     return spl;
   }
@@ -396,11 +405,17 @@ export function buildCertExpirySearch(
       );
     }
     const dedupKeyEval =
-      '| eval adm_k_ip=coalesce(Device_IP_Address,DestinationIPAddress,host,""), adm_k_port=coalesce(NAS_Port_Id,""), adm_k_code=coalesce(MESSAGE_CODE,""), adm_k_subj=coalesce(ssl_subject,"")';
-    const statsAggs = CISCO_ISE_CERT_OVERVIEW_FIELDS.map(
-      (field) => `latest(${field}) AS ${field}`,
-    ).join(" ");
-    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_code adm_k_subj | sort 0 - _time | head ${headLimit} | table ${CISCO_ISE_CERT_OVERVIEW_FIELDS.join(" ")}`;
+      '| eval adm_k_ip=coalesce(Device_IP_Address,DestinationIPAddress,host,""), adm_k_port=coalesce(NAS_Port_Id,""), adm_k_code=coalesce(MESSAGE_CODE,""), adm_k_subj=coalesce(ssl_subject,""), adm_not_after_raw=coalesce(ssl_validity_end,ssl_cert_not_after)';
+    const expiryEval =
+      '| eval adm_expiry_epoch=coalesce(if(match(tostring(adm_not_after_raw),"^\\\\d{10,13}(?:\\\\.\\\\d+)?$"),if(tonumber(adm_not_after_raw)>100000000000,floor(tonumber(adm_not_after_raw)/1000),floor(tonumber(adm_not_after_raw))),null()),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%SZ"),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%S.%fZ"),strptime(adm_not_after_raw,"%Y-%m-%dT%H:%M:%S%z"),strptime(adm_not_after_raw." +0000","%Y-%m-%d %H:%M:%S %z"),if(isnotnull(ssl_cert_days_remaining) AND isnum(tonumber(ssl_cert_days_remaining)),floor(tonumber(_time)+tonumber(ssl_cert_days_remaining)*86400),null()))';
+    const statsAggs = [
+      ...CISCO_ISE_CERT_OVERVIEW_FIELDS.map(
+        (field) => `latest(${field}) AS ${field}`,
+      ),
+      "min(adm_expiry_epoch) AS adm_expiry_epoch",
+    ].join(" ");
+    const tableFields = [...CISCO_ISE_CERT_OVERVIEW_FIELDS, "adm_expiry_epoch"];
+    const spl = `search ${predicates.join(" ")} ${dedupKeyEval} ${expiryEval} | stats ${statsAggs} by adm_k_ip adm_k_port adm_k_code adm_k_subj | sort 0 - _time | head ${headLimit} | table ${tableFields.join(" ")}`;
     assertSafeCertOverviewSpl(spl);
     return spl;
   }

@@ -270,6 +270,11 @@ export const GNMI_FAMILY_METRICS: Record<
   },
 };
 
+/** mstats `latest_time(...)` field carrying the sample time of one metric alias. */
+export function gnmiMetricTimeAlias(alias: string): string {
+  return `${alias}_time`;
+}
+
 export function extractAuthorityIp(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
@@ -418,11 +423,11 @@ export function buildGnmiMstatsSearchJob(
   const spec = GNMI_FAMILY_METRICS[options.family];
   const timeAliases: string[] = [];
   const aggParts: string[] = [];
-  spec.metrics.forEach((m, idx) => {
+  spec.metrics.forEach((m) => {
     if (!METRIC_NAME_RE.test(m.metric)) {
       throw new Error(`Invalid metric name "${m.metric}".`);
     }
-    const tAlias = `_t${idx}`;
+    const tAlias = gnmiMetricTimeAlias(m.alias);
     timeAliases.push(tAlias);
     aggParts.push(`${m.agg}("${m.metric}") AS ${m.alias}`);
     aggParts.push(`latest_time("${m.metric}") AS ${tAlias}`);
@@ -452,10 +457,11 @@ export function buildGnmiMstatsSearchJob(
 
   const byClause = spec.dimensions.map((d) => `"${d}"`).join(" ");
   const whereClause = whereTerms.filter(Boolean).join(" AND ");
+  // Per-metric times stay on the row: _time is only the freshest of them, and
+  // each value's age must be checked against its own sample time.
   const spl =
     `| mstats fillnull_value="-" ${aggClause} WHERE ${whereClause} BY ${byClause} ` +
     `| eval _time=max(${timeAliases.join(",")}) ` +
-    `| fields - ${timeAliases.join(" ")} ` +
     `| sort 0 - _time | head ${headLimit}`;
   assertNoForbiddenGnmiFields(spl);
   return { search: spl, earliest, latest };

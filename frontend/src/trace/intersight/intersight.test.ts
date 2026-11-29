@@ -259,7 +259,7 @@ describe("attachIntersightFiHops", () => {
     expect(extractIntersightRedundancyFlags(out)).toHaveLength(1);
   });
 
-  it("2c. uses all host vmnics from inventory even when adjacent vswitch.out only lists the flow uplink", () => {
+  it("2c. stays partial (neither dual nor single) when vswitch.out lists only one uplink and another host vmnic pins to the other fabric", () => {
     const hops = makeDualVdsAndFiHops().map((h) =>
       h.kind === "virtual_switch" ? { ...h, out: "vmnic2" } : h,
     );
@@ -269,11 +269,102 @@ describe("attachIntersightFiHops", () => {
       latest: LATEST,
     });
 
-    expect(out[1].intersight?.coverage).toBe("covered");
-    expect(out[1].intersight?.redundancy).toBe("dual_fabric");
+    expect(out[1].intersight?.coverage).toBe("partial");
+    expect(out[1].intersight?.redundancy).toBe("partial");
     expect(out[1].intersight?.fabrics).toEqual(["A", "B"]);
     expect(out[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(out[1].intersight?.reason).toContain("vmnic2");
     expect(extractIntersightRedundancyFlags(out)).toEqual([]);
+  });
+
+  it("2e. never reports dual_fabric when only a vmnic on another vSwitch reaches the second fabric", () => {
+    // Data vDS uplinks vmnic2 + vmnic4 both pin to FI-A; storage vSwitch vmnic3 pins to FI-B.
+    const hops = makeDualVdsAndFiHops().map((h) =>
+      h.kind === "virtual_switch" ? { ...h, out: "vmnic2, vmnic4" } : h,
+    );
+    const rows = [
+      ...makeDualFabricRows(),
+      {
+        _time: WITHIN,
+        row_type: "esxi_vmnic",
+        host: "esx-03",
+        vmnic: "vmnic4",
+        mac: "00:25:B5:0A:00:02",
+        scope: SCOPE,
+      },
+      {
+        _time: WITHIN,
+        sourcetype: "cisco:intersight:networkobjects",
+        source: "adapterHostEthInterface",
+        Moid: "ahei-003",
+        AccountMoid: "acct-1",
+        RegisteredDevice: { Moid: "reg-fi-pair-1" },
+        MacAddress: "00:25:b5:0a:00:02",
+        OperState: "up",
+        Vethernet: {
+          PinnedInterface: { Moid: "epp-a-1-10", SlotId: 1, PortId: 10 },
+          NetworkElement: { SwitchId: "A" },
+        },
+      },
+      {
+        _time: WITHIN,
+        sourcetype: "cisco:intersight:networkobjects",
+        source: "etherPhysicalPort",
+        Moid: "epp-a-1-10",
+        AccountMoid: "acct-1",
+        RegisteredDevice: { Moid: "reg-fi-pair-1" },
+        SwitchId: "A",
+        SlotId: 1,
+        PortId: 10,
+        OperState: "up",
+      },
+    ];
+    const out = attachIntersightFiHops(hops, rows, {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+
+    expect(out[1].intersight?.redundancy).toBe("partial");
+    expect(out[1].intersight?.coverage).toBe("partial");
+    expect(out[1].intersight?.singleFabricFlag).toBeUndefined();
+    expect(out[1].intersight?.reason).toMatch(/vmnic2, vmnic4/);
+  });
+
+  it("2f. requires a known vSwitch host before using host-wide inventory vmnics", () => {
+    const hops = makeDualVdsAndFiHops().map((h) =>
+      h.kind === "virtual_switch"
+        ? { ...h, detail: "VDS · inferred portgroup" }
+        : h,
+    );
+    const out = attachIntersightFiHops(hops, makeDualFabricRows(), {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+
+    expect(out[1].intersight?.coverage).toBe("not_covered");
+    expect(out[1].intersight?.redundancy).toBe("not_covered");
+    expect(extractIntersightRedundancyFlags(out)).toEqual([]);
+  });
+
+  it("2g. resolves repeated adapterHostEthInterface polls to the newest row, not the last row", () => {
+    const hops = makeDualVdsAndFiHops();
+    const base = makeDualFabricRows();
+    const olderB = base.find((r) => "Moid" in r && r.Moid === "ahei-002")!;
+    // Splunk returns newest first: the newer poll (vNIC down) precedes the older one.
+    const rows = [
+      { ...olderB, _time: WITHIN + 60, OperState: "down" },
+      ...base,
+    ];
+    const out = attachIntersightFiHops(hops, rows, {
+      scope: SCOPE,
+      earliest: EARLIEST,
+      latest: LATEST,
+    });
+
+    expect(out[1].intersight?.redundancy).toBe("single_fabric");
+    expect(out[1].intersight?.singleFabricFlag?.presentFabric).toBe("A");
   });
 
   it("2d. emits partial (never single_fabric outage) when a host vmnic lacks Intersight hostEth or port telemetry", () => {

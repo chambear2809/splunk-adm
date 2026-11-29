@@ -11,7 +11,8 @@ export type CertSourceKind =
 
 export type CertSeverity = "critical" | "warning" | "info" | "not_covered";
 
-export type CertCoverageState = "covered" | "partial" | "not_covered";
+export type CertCoverageState =
+  "covered" | "partial" | "not_covered" | "unknown";
 
 export interface CertExpirySearchOptions {
   source: CertSourceKind;
@@ -123,6 +124,12 @@ export interface UnqualifiedCertSource {
   reason: string;
 }
 
+export interface UnavailableCertSource {
+  source: CertSourceKind;
+  status: "unavailable";
+  reason: string;
+}
+
 export interface CertBlastRadiusItem {
   cert: NormalizedCertRecord;
   daysRemaining: number | undefined;
@@ -146,6 +153,7 @@ export interface CertBlastRadiusResult {
   coverage: CertCoverageState;
   items: CertBlastRadiusItem[];
   unqualifiedSources: UnqualifiedCertSource[];
+  unavailableSources: UnavailableCertSource[];
   counts: CertBlastRadiusCounts;
   summary: string;
   caveats: string[];

@@ -1233,6 +1233,65 @@ describe("reviewer regression fixes (trend cap, dual-rank, memory fail-closed, M
       hr_storage_size: 1000,
     });
     expect(ungrounded?.memPct).toBeUndefined();
+    expect(ungrounded?.storageTypeUnknown).toBe(true);
+
+    // Net-SNMP pseudo-pools must NOT be treated as physical RAM even when hrStorageDescr contains "memory".
+    for (const [descr, type] of [
+      ["Virtual memory", "hrStorageVirtualMemory"],
+      ["Cached memory", "hrStorageOther"],
+      ["Memory buffers", "hrStorageOther"],
+      ["Shared memory", "HOST-RESOURCES-TYPES::hrStorageOther"],
+    ]) {
+      const nonRam = normalizeSc4snmpOpticsRow({
+        _time: EARLIEST + 60,
+        host: "leaf1.dc1.example",
+        psu_status: 1,
+        hrStorageDescr: descr,
+        hrStorageType: type,
+        hr_storage_used: 950,
+        hr_storage_size: 1000,
+      });
+      expect(nonRam?.memPct).toBeUndefined();
+      expect(nonRam?.storageTypeUnknown).toBeUndefined();
+    }
+
+    // Even without hrStorageDescr, hrStorageRam OID (.1.3.6.1.2.1.25.2.1.2) is accepted.
+    const ramOidRow = normalizeSc4snmpOpticsRow({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      psu_status: 1,
+      hrStorageType: ".1.3.6.1.2.1.25.2.1.2",
+      hr_storage_used: 800,
+      hr_storage_size: 1000,
+    });
+    expect(ramOidRow?.memPct).toBeCloseTo(80.0, 1);
+
+    // Without hrStorageType, hrStorageDescr="Physical memory" fails closed to unknown (no memPct).
+    const descrOnlyRow = normalizeSc4snmpOpticsRow({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      psu_status: 1,
+      hrStorageDescr: "Physical memory",
+      hr_storage_used: 950,
+      hr_storage_size: 1000,
+    });
+    expect(descrOnlyRow?.memPct).toBeUndefined();
+    expect(descrOnlyRow?.storageTypeUnknown).toBe(true);
+    const descrOnlyAnalysis = buildOpticsHardwareAnalysis({
+      events: [{ event: descrOnlyRow!, indexName: "netmetrics" }],
+      thresholds: resolveOpticsHardwareThresholds(makeProfile()),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_optics_hardware",
+          profile: "optics-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(descrOnlyAnalysis.rows[0]?.status).toBe("unknown");
 
     const ramRow = normalizeSc4snmpOpticsRow({
       _time: EARLIEST + 60,
@@ -1244,6 +1303,109 @@ describe("reviewer regression fixes (trend cap, dual-rank, memory fail-closed, M
       hr_storage_size: 1000,
     });
     expect(ramRow?.memPct).toBeCloseTo(75.0, 1);
+  });
+
+  it("maps healthy KPI tiles and matrix cells from ok to unknown when sample is capped or partial", () => {
+    const healthyOptic = normalizeMerakiOpticsRows({
+      _time: EARLIEST + 60,
+      host: "ms390-core-01",
+      sourcetype: "meraki:portstransceiversreadingshistorybyswitch",
+      ifName: "50",
+      readings: [
+        {
+          metric: "rxPower",
+          value: -2.5,
+          thresholds: {
+            warning: { lower: -10, upper: 2 },
+            critical: { lower: -15, upper: 5 },
+          },
+        },
+      ],
+    })[0];
+    const healthyChassis = normalizeSc4snmpOpticsRow({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      psu_status: 1,
+      cpu_pct: 20,
+    })!;
+    const analysis = buildOpticsHardwareAnalysis({
+      events: [
+        { event: healthyOptic, indexName: "meraki_idx" },
+        { event: healthyChassis, indexName: "netmetrics" },
+      ],
+      thresholds: resolveOpticsHardwareThresholds(
+        makeProfile({ extra: { sourceKind: "meraki_optics" } }),
+      ),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_optics_hardware",
+          profile: "optics-dc1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+    for (const id of [
+      "degraded-optics",
+      "psu-faults",
+      "cpu-hot",
+      "not-covered-sensors",
+    ]) {
+      expect(analysis.kpis.find((k) => k.id === id)?.status).toBe("unknown");
+    }
+    expect(analysis.matrixCells[0]?.status).toBe("unknown");
+    expect(analysis.matrixCells[0]?.value).toBe("Unknown");
+  });
+
+  it("rethrows when the SC4SNMP desc follow-up search is aborted", async () => {
+    const abortController = new AbortController();
+    const cappedSensorRows = Array.from({ length: 257 }, (_, i) => ({
+      _time: EARLIEST + 60,
+      host: "leaf1.dc1.example",
+      entPhysicalIndex: String(1000 + i),
+      entPhySensorValue: -200,
+      entPhySensorType: 8,
+      entPhySensorScale: 9,
+      entPhySensorPrecision: 1,
+      entPhySensorOperStatus: 1,
+    }));
+    const client: SearchClient = {
+      search: vi.fn(async (req: { search: string }) => {
+        if (
+          req.search.includes("ENTITY-SENSOR-MIB.entPhySensorValue") &&
+          req.search.includes("| sort 0 - entPhySensorValue")
+        ) {
+          abortController.abort();
+          throw new Error("Search cancelled.");
+        }
+        if (req.search.includes("ENTITY-SENSOR-MIB.entPhySensorValue")) {
+          return {
+            rows: cappedSensorRows,
+            warnings: [],
+            errors: [],
+          };
+        }
+        return { rows: [], warnings: [], errors: [] };
+      }),
+    };
+    await expect(
+      investigateOpticsHardware(
+        client,
+        makeRequest(),
+        makeConfig([
+          makeProfile({
+            id: "optics-sc4snmp",
+            index: "adm_metrics",
+            extra: { sourceKind: "sc4snmp_metrics" },
+          }),
+        ]),
+        abortController.signal,
+        { skipConfigRecheck: true },
+      ),
+    ).rejects.toThrow(/cancelled/i);
   });
 
   it("extracts Meraki DOM scalar values from readings{} arrays in SPL without invented readings.rxPower (M17)", () => {

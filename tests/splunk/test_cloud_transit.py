@@ -213,9 +213,110 @@ class CloudTransitLabTest(unittest.TestCase):
             )
             for row in records:
                 self.assertNotIn("_raw", row)
+                self.assertEqual(str(row.get("ct_parse_ok")), "1")
+                self.assertEqual(str(row.get("ct_source_match")), "1")
                 self.assertEqual(row.get("ct_provider"), provider)
                 self.assertTrue(row.get("ct_metric_name"))
                 self.assertTrue(row.get("ct_metric_unit"))
+                self.assertTrue(row.get("ct_statistic"))
+
+            by_metric = {r.get("ct_metric_name"): r for r in records}
+            if transit_source == "aws_dx":
+                self.assertEqual(
+                    by_metric["VirtualInterfaceBgpStatus"].get("ct_statistic"),
+                    "Minimum",
+                )
+                self.assertEqual(
+                    by_metric["VirtualInterfaceBgpEvent"].get("ct_statistic"),
+                    "Event",
+                )
+                self.assertEqual(
+                    by_metric["VirtualInterfaceBgpEvent"].get("ct_bgp_state"),
+                    "down",
+                )
+            elif transit_source == "aws_tgw":
+                self.assertEqual(
+                    by_metric["PacketDropCountBlackhole"].get("ct_statistic"),
+                    "Sum",
+                )
+                self.assertEqual(by_metric["BytesIn"].get("ct_statistic"), "Sum")
+            elif transit_source == "aws_natgw":
+                self.assertEqual(
+                    by_metric["ErrorPortAllocation"].get("ct_statistic"),
+                    "Sum",
+                )
+                self.assertEqual(
+                    by_metric["ActiveConnectionCount"].get("ct_statistic"),
+                    "Maximum",
+                )
+            elif transit_source == "azure_expressroute":
+                self.assertEqual(
+                    by_metric["BgpAvailability"].get("ct_statistic"),
+                    "Average",
+                )
+                self.assertEqual(
+                    by_metric["BitsInPerSecond"].get("ct_statistic"),
+                    "Average",
+                )
+            elif transit_source == "azure_vwan":
+                self.assertEqual(
+                    by_metric["BgpPeerStatus"].get("ct_statistic"),
+                    "Average",
+                )
+                self.assertEqual(
+                    by_metric["PacketDropCount"].get("ct_statistic"),
+                    "Total",
+                )
+            elif transit_source == "gcp_cloud_router":
+                self.assertEqual(
+                    by_metric["router.googleapis.com/bgp/session_up"].get(
+                        "ct_statistic"
+                    ),
+                    "GAUGE",
+                )
+                self.assertEqual(
+                    by_metric["router.googleapis.com/bgp/session_up"].get(
+                        "ct_bgp_state"
+                    ),
+                    "up",
+                )
+                self.assertEqual(
+                    by_metric["router.googleapis.com/nat/allocated_ports"].get(
+                        "ct_statistic"
+                    ),
+                    "GAUGE",
+                )
+                self.assertEqual(
+                    by_metric["router.googleapis.com/nat/port_usage"].get(
+                        "ct_statistic"
+                    ),
+                    "GAUGE",
+                )
+                self.assertEqual(
+                    by_metric[
+                        "router.googleapis.com/nat/dropped_sent_packets_count"
+                    ].get("ct_statistic"),
+                    "DELTA",
+                )
+                self.assertEqual(
+                    by_metric[
+                        "router.googleapis.com/nat/dropped_sent_packets_count"
+                    ].get("ct_status_detail"),
+                    "OUT_OF_RESOURCES",
+                )
+            elif transit_source == "gcp_interconnect":
+                self.assertEqual(
+                    by_metric[
+                        "interconnect.googleapis.com/network/attachment/operational_status"
+                    ].get("ct_statistic"),
+                    "GAUGE",
+                )
+                self.assertEqual(
+                    by_metric[
+                        "interconnect.googleapis.com/network/interconnect/dropped_packets_count"
+                    ].get("ct_statistic"),
+                    "DELTA",
+                )
 
 
 if __name__ == "__main__":

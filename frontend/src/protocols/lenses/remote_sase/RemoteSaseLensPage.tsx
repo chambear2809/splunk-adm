@@ -386,6 +386,7 @@ export function RemoteSaseLensPage({
       const expansion = await fetchRemoteSaseRowExpansion(client, {
         profile,
         row,
+        filter,
         earliest,
         latest,
         signal: controller.signal,

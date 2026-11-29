@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   literal,
   normalizeIp,
+  splQuoted,
   validateSelection,
   validateWindow,
   type EvidenceSelection,
@@ -21,6 +22,17 @@ export const selection: EvidenceSelection = {
   configurationFingerprint: "a".repeat(64),
 };
 describe("evidence contracts and completion", () => {
+  it("quotes SPL strings so backslashes and quotes cannot close the string", () => {
+    const splUnquote = (quoted: string) =>
+      quoted.slice(1, -1).replace(/\\(["\\])/g, "$1");
+    for (const value of ['a"b', "trailing\\", '\\"', "^(?<n>\\d{1,3})\\s"]) {
+      const quoted = splQuoted(value);
+      expect(quoted).toMatch(/^"(?:[^"\\]|\\["\\])*"$/);
+      expect(splUnquote(quoted)).toBe(value);
+    }
+    expect(splQuoted("trailing\\")).toBe('"trailing\\\\"');
+    expect(() => splQuoted("a\nb")).toThrow();
+  });
   it("canonicalizes IPv6 and mapped IPs", () => {
     expect(normalizeIp("::ffff:c000:201")).toBe("192.0.2.1");
     expect(normalizeIp("2001:0DB8:0:0::1")).toBe("2001:db8::1");

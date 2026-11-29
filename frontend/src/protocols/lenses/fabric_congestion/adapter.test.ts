@@ -1251,4 +1251,62 @@ describe("reviewer regression fixes (ND cleared/flagged, single counter sample, 
     expect(congestionFault.flagged).toBe(true);
     expect(congestionFault.signalLabel).toContain("congestion");
   });
+
+  it("skips delta computation and marks unknown when counter events lack interfaceOrQueue", () => {
+    const thresholds = resolveFabricCongestionThresholds(
+      makeProfile({ extra: { pfcWarnCount: 1 } }),
+    );
+    // Two different unknown-entity counter samples increasing from 100 -> 500 would falsely trigger
+    // delta=400 >= warn threshold (attention) if merged under key "".
+    const c1 = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 30,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1",
+        switchName: "leaf-101.dc1.example",
+        counterName: "pfcPauseCount",
+        event_value: 100,
+      },
+      "nd_congestion",
+      thresholds,
+    )!;
+    const c2 = normalizeFabricCongestionRow(
+      {
+        _time: EARLIEST + 60,
+        host: "nd-01",
+        sourcetype: "cisco:dc:nd:congestion",
+        fabricName: "dc1",
+        switchName: "leaf-101.dc1.example",
+        counterName: "pfcPauseCount",
+        event_value: 500,
+      },
+      "nd_congestion",
+      thresholds,
+    )!;
+    const analysis = buildFabricCongestionAnalysis({
+      events: [
+        { event: c1, indexName: "cisco_dc" },
+        { event: c2, indexName: "cisco_dc" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_fabric_congestion",
+          profile: "fc-dc1",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows[0].status).toBe("unknown");
+    expect(analysis.rows[0].pfcCount).toBeUndefined();
+    expect(analysis.rows[0].reasons.join(" ")).toContain(
+      "Counter entity identity (interface or queue) is missing",
+    );
+    expect(analysis.verdictStatus).toBe("unknown");
+    expect(analysis.matrixCells[0]?.status).toBe("unknown");
+  });
 });

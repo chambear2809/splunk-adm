@@ -18,6 +18,7 @@ import type {
   ProtocolViewMode,
 } from "../contract";
 import { formatUtcWindow } from "../format";
+import { DegradedStatusContext } from "./degradedStatus";
 import { KpiStrip } from "./KpiStrip";
 import { ProtocolStateBanner, type BannerState } from "./ProtocolStateBanner";
 import { StatusChip } from "./StatusChip";
@@ -332,6 +333,10 @@ export function ProtocolLensLayout<
     (!isLocallyFiltered && visibleRows.length < sortedRows.length);
 
   const isLoading = banner?.state === "loading";
+  const downgradeOkToUnknown =
+    banner?.state === "partial" ||
+    banner?.state === "blocked" ||
+    banner?.state === "loading";
   const isCapOnlyBanner =
     banner?.state === "partial" &&
     rows.length > 0 &&
@@ -339,6 +344,18 @@ export function ProtocolLensLayout<
   const hideBody = banner ? HIDE_BODY_STATES.has(banner.state) : false;
   const muteBody =
     banner && !isCapOnlyBanner ? MUTE_BODY_STATES.has(banner.state) : false;
+
+  const effectiveKpis = useMemo(
+    () =>
+      downgradeOkToUnknown
+        ? kpis.map((tile) =>
+            tile.status === "ok"
+              ? { ...tile, status: "unknown" as const }
+              : tile,
+          )
+        : kpis,
+    [downgradeOkToUnknown, kpis],
+  );
 
   const effectiveVerdictStatus: ProtocolStatus =
     banner?.state === "loading"
@@ -730,8 +747,8 @@ export function ProtocolLensLayout<
           <div className="pl-skeleton-card" />
         </div>
       ) : hideBody ? null : (
-        <>
-          <KpiStrip tiles={kpis} />
+        <DegradedStatusContext.Provider value={downgradeOkToUnknown}>
+          <KpiStrip tiles={effectiveKpis} />
 
           <div
             className={`pl-body${drawerOpen ? " pl-body-with-drawer" : ""}${muteBody ? " pl-body-muted" : ""}`}
@@ -812,37 +829,46 @@ export function ProtocolLensLayout<
                       </thead>
                       <tbody>
                         {visibleRows.length ? (
-                          visibleRows.map((row) => (
-                            <tr
-                              key={row.id}
-                              className={
-                                row.attention ? "pl-row-attention" : undefined
-                              }
-                              tabIndex={onSelectRow ? 0 : undefined}
-                              onClick={() => onSelectRow?.(row)}
-                              onKeyDown={(e) => {
-                                if (
-                                  onSelectRow &&
-                                  (e.key === "Enter" || e.key === " ")
-                                ) {
-                                  e.preventDefault();
-                                  onSelectRow(row);
+                          visibleRows.map((row) => {
+                            const effectiveRow =
+                              downgradeOkToUnknown &&
+                              (row as { status?: unknown }).status === "ok"
+                                ? ({ ...row, status: "unknown" } as RowT)
+                                : row;
+                            return (
+                              <tr
+                                key={row.id}
+                                className={
+                                  row.attention ? "pl-row-attention" : undefined
                                 }
-                              }}
-                            >
-                              {safeColumns.map((col) => (
-                                <td
-                                  key={col.key}
-                                  data-pl-data="true"
-                                  className={
-                                    col.align === "right" ? "pl-num" : undefined
+                                tabIndex={onSelectRow ? 0 : undefined}
+                                onClick={() => onSelectRow?.(row)}
+                                onKeyDown={(e) => {
+                                  if (
+                                    onSelectRow &&
+                                    (e.key === "Enter" || e.key === " ")
+                                  ) {
+                                    e.preventDefault();
+                                    onSelectRow(row);
                                   }
-                                >
-                                  {col.render(row)}
-                                </td>
-                              ))}
-                            </tr>
-                          ))
+                                }}
+                              >
+                                {safeColumns.map((col) => (
+                                  <td
+                                    key={col.key}
+                                    data-pl-data="true"
+                                    className={
+                                      col.align === "right"
+                                        ? "pl-num"
+                                        : undefined
+                                    }
+                                  >
+                                    {col.render(effectiveRow)}
+                                  </td>
+                                ))}
+                              </tr>
+                            );
+                          })
                         ) : (
                           <tr>
                             <td
@@ -930,7 +956,7 @@ export function ProtocolLensLayout<
               </aside>
             ) : null}
           </div>
-        </>
+        </DegradedStatusContext.Provider>
       )}
     </main>
   );

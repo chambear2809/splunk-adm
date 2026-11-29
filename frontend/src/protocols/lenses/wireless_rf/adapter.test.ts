@@ -1093,5 +1093,137 @@ describe("reviewer fixes: Air Marshal wiredMacs/RSSI, pooled packet loss, WLC la
     expect(highLossKpi.status).toBe("unknown");
     expect(highLossKpi.hint).toContain("lower bound");
     expect(cappedAnalysis.verdictStatus).not.toBe("ok");
+
+    for (const kpi of cappedAnalysis.kpis) {
+      expect(kpi.status).not.toBe("ok");
+    }
+    expect(cappedAnalysis.rows[0].status).toBe("unknown");
+    expect(cappedAnalysis.matrixCells[0].status).toBe("unknown");
+  });
+
+  it("never marks unqualified-only Aruba RF rows, KPIs, matrix cells, or coverage ok", () => {
+    const thresholds = resolveWirelessRfThresholds();
+    const arubaHealthy = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "aruba:syslog",
+        host: "aruba-wlc-01",
+        ap_name: "ap-aruba-01",
+        rssi: -58,
+        snr: 32,
+        retry_pct: 2,
+      },
+      "aruba_rf",
+      thresholds,
+    )!;
+
+    const analysis = buildWirelessRfAnalysis({
+      events: [{ event: arubaHealthy, indexName: "aruba_idx" }],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_wireless_rf",
+          profile: "wrf-aruba",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(analysis.verdictStatus).toBe("unknown");
+    expect(analysis.coverageStatus).toBe("unknown");
+    expect(analysis.rows[0].status).toBe("unknown");
+    expect(analysis.matrixCells[0].status).toBe("unknown");
+    for (const kpi of analysis.kpis) {
+      expect(kpi.status).not.toBe("ok");
+    }
+  });
+
+  it("includes indexName in wireless RF row IDs so different indexes do not merge", () => {
+    const thresholds = resolveWirelessRfThresholds();
+    const ev = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 10,
+        sourcetype: "meraki:wirelessdevicespacketlossbydevice",
+        host: "meraki-org-01",
+        serial: "Q2MD-OK-01",
+        name: "ap-healthy-01",
+        "downstream.total": 1000,
+        "downstream.lost": 1,
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    const analysis = buildWirelessRfAnalysis({
+      events: [
+        { event: ev, indexName: "meraki_east" },
+        { event: ev, indexName: "meraki_west" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wireless_rf", profile: "p1", state: "complete" },
+        { source: "protocol_wireless_rf", profile: "p2", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(analysis.rows).toHaveLength(2);
+    expect(analysis.rows[0].id).not.toBe(analysis.rows[1].id);
+    expect(analysis.rows.map((r) => r.indexName).sort()).toEqual([
+      "meraki_east",
+      "meraki_west",
+    ]);
+  });
+
+  it("does not let meraki:wirelessdeviceswirelesscontrollersbydevice overwrite earlier offline availability history", () => {
+    const thresholds = resolveWirelessRfThresholds();
+    const offlineEv = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 100,
+        sourcetype: "meraki:wirelesscontrolleravailabilitieschangehistory",
+        host: "meraki-org-01",
+        networkId: "L_12345",
+        controllerSerial: "Q2HP-CTRL-01",
+        status: "offline",
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    const controllerMapEv = normalizeWirelessRfRow(
+      {
+        _time: EARLIEST + 200,
+        sourcetype: "meraki:wirelessdeviceswirelesscontrollersbydevice",
+        host: "meraki-org-01",
+        networkId: "L_12345",
+        controllerSerial: "Q2HP-CTRL-01",
+        serial: "Q2MD-AP-01",
+        name: "Q2HP-CTRL-01",
+        status: "online",
+      },
+      "meraki_wireless",
+      thresholds,
+    )!;
+    expect(offlineEv.apDownObserved).toBe(true);
+    expect(offlineEv.apIsDown).toBe(true);
+    expect(controllerMapEv.apDownObserved).toBe(false);
+    expect(controllerMapEv.apIsDown).toBe(false);
+
+    const analysis = buildWirelessRfAnalysis({
+      events: [
+        { event: controllerMapEv, indexName: "meraki_idx" },
+        { event: offlineEv, indexName: "meraki_idx" },
+      ],
+      thresholds,
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        { source: "protocol_wireless_rf", profile: "wrf-m", state: "complete" },
+      ],
+      capped: false,
+    });
+    expect(analysis.kpis.find((k) => k.id === "aps-down")?.value).toBe("1");
+    expect(analysis.rows.some((r) => r.apIsDown)).toBe(true);
   });
 });

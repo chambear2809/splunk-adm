@@ -254,7 +254,9 @@ function TransitSourceSection({
                         ? "Attention"
                         : record.status === "unknown"
                           ? "Unknown"
-                          : "OK"}
+                          : record.status === "informational"
+                            ? "Informational"
+                            : "OK"}
                     </span>
                     {record.bgpState && <small>BGP {record.bgpState}</small>}
                   </td>

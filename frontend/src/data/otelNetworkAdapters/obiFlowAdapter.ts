@@ -616,11 +616,12 @@ export function normalizeObiObservation(
       ? statusVal
       : undefined;
 
+  const extraLimitations: string[] = [];
   const latencyMs = (() => {
     const directMs = nonNegativeNumber(clean.duration_ms);
     if (directMs !== undefined) return directMs;
 
-    const semconvSeconds = nonNegativeNumber(
+    const semconvDuration = nonNegativeNumber(
       pickFirst(
         clean,
         "http_server_latency",
@@ -633,15 +634,39 @@ export function normalizeObiObservation(
         "db.client.operation.duration",
       ),
     );
-    if (semconvSeconds !== undefined) {
+    if (semconvDuration !== undefined) {
       const unit = scalarString(
         pickFirst(clean, "unit", "metric_unit"),
         16,
       )?.toLowerCase();
-      if (unit === "ms") return semconvSeconds;
-      if (unit === "ns")
-        return Math.round((semconvSeconds / 1e6) * 1000) / 1000;
-      return Math.round(semconvSeconds * 1000 * 1000) / 1000;
+      if (
+        !unit ||
+        unit === "s" ||
+        unit === "sec" ||
+        unit === "second" ||
+        unit === "seconds"
+      ) {
+        return Math.round(semconvDuration * 1000 * 1000) / 1000;
+      }
+      if (unit === "ms" || unit === "millisecond" || unit === "milliseconds") {
+        return Math.round(semconvDuration * 1000) / 1000;
+      }
+      if (
+        unit === "us" ||
+        unit === "µs" ||
+        unit === "μs" ||
+        unit === "microsecond" ||
+        unit === "microseconds"
+      ) {
+        return Math.round((semconvDuration / 1000) * 1000) / 1000;
+      }
+      if (unit === "ns" || unit === "nanosecond" || unit === "nanoseconds") {
+        return Math.round((semconvDuration / 1e6) * 1000) / 1000;
+      }
+      extraLimitations.push(
+        `Unsupported OBI duration unit "${unit}"; latencyMs withheld instead of assuming seconds.`,
+      );
+      return undefined;
     }
 
     const ns = nonNegativeNumber(clean.duration_ns);
@@ -702,6 +727,7 @@ export function normalizeObiObservation(
     limitations: [
       "OBI eBPF socket observations are unqualified alpha signals; never sum with Hubble, NetFlow, or sFlow.",
       "Socket-level eBPF probes cannot prove physical network delivery or L3/L4 policy enforcement.",
+      ...extraLimitations,
     ],
   };
 }

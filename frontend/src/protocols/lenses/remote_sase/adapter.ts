@@ -1,4 +1,4 @@
-import { literal } from "../../../data/evidence";
+import { literal, splQuoted } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import type {
   BaseProtocolProfile,
@@ -260,10 +260,18 @@ export function makeRemoteSaseRowId(
   gateway: string,
   tunnel: string,
   reasonKey: string,
+  indexName?: string,
 ): string {
   const cleanPart = (val: string) =>
     val.replace(/[^A-Za-z0-9._:/-]/g, "_") || "unknown";
-  const sanitized = `${sourceKind}__${cleanPart(gateway)}__${cleanPart(tunnel)}__${cleanPart(reasonKey)}`;
+  const parts = [
+    sourceKind,
+    ...(indexName ? [cleanPart(indexName)] : []),
+    cleanPart(gateway),
+    cleanPart(tunnel),
+    cleanPart(reasonKey),
+  ];
+  const sanitized = parts.join("__");
   const base = /^[A-Za-z0-9]/.test(sanitized) ? sanitized : `rs_${sanitized}`;
   if (base.length <= 128) return base;
   let hash = 2166136261;
@@ -448,6 +456,10 @@ const ASA_VPN_ID_LIST = ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(", ");
 const ASA_VPN_SOURCE_PREDICATE =
   `sourcetype="cisco:asa" (mnemonics IN (${ASA_VPN_ID_LIST}) OR message_id IN (${ASA_VPN_ID_LIST}) OR ` +
   `(${ASA_VPN_MESSAGE_IDS.map((id) => `"${id}"`).join(" OR ")}))`;
+const ASA_MESSAGE_GATE =
+  `| rex "%(?:ASA|FTD)-(?<asa_sev>[0-7])-(?<asa_id>\\d{6}):" ` +
+  `| eval mnemonics=coalesce(mnemonics, message_id, asa_id) ` +
+  `| where isnotnull(mnemonics) AND mnemonics IN (${ASA_VPN_ID_LIST})`;
 
 export function buildRemoteSaseAsaVpnSearch(options: {
   index: string;
@@ -467,9 +479,7 @@ export function buildRemoteSaseAsaVpnSearch(options: {
   );
   return (
     `search ${predicates.join(" ")} ` +
-    `| rex "%(?:ASA|FTD)-(?<asa_sev>[0-7])-(?<asa_id>\\d{6}):" ` +
-    `| eval mnemonics=coalesce(mnemonics, message_id, asa_id) ` +
-    `| where isnotnull(mnemonics) AND mnemonics IN (${ASA_VPN_ID_LIST}) ` +
+    `${ASA_MESSAGE_GATE} ` +
     `| head ${headLimit} ` +
     `| eval category=coalesce(category, "ASA_VPN"), ` +
     `severity_id=coalesce(severity_id, asa_sev), ` +
@@ -591,6 +601,70 @@ const TUN_FIELDS_BY_KIND: Record<RemoteSaseConcreteKind, readonly string[]> = {
   nvm: ["tunnel", "iid", "src_interface", "ds", "flow_dns_suffix"],
 };
 
+function buildExpansionActionReasonGate(options: {
+  sourceKind: RemoteSaseConcreteKind;
+  action?: string;
+  reason?: string;
+}): string {
+  const actionVal = options.action?.trim();
+  const reasonVal = options.reason?.trim();
+  if (!actionVal && !reasonVal) return "";
+
+  const whereParts: string[] = [];
+  if (actionVal) {
+    whereParts.push(`action=${splQuoted(actionVal, 128)}`);
+  }
+  if (reasonVal && reasonVal !== "Observed") {
+    const hadRapid = reasonVal.endsWith(" (rapid reconnect)");
+    const baseReason = hadRapid
+      ? reasonVal.slice(0, -" (rapid reconnect)".length)
+      : reasonVal;
+    if (baseReason.endsWith("...") && baseReason.length > 3) {
+      const prefix = baseReason.slice(0, -3);
+      whereParts.push(
+        `substr(reason, 1, ${prefix.length})=${splQuoted(prefix, 128)}`,
+      );
+    } else if (hadRapid && baseReason.length === 30) {
+      whereParts.push(`substr(reason, 1, 30)=${splQuoted(baseReason, 128)}`);
+    } else if (baseReason) {
+      whereParts.push(`reason=${splQuoted(baseReason, 128)}`);
+    }
+  }
+  if (!whereParts.length) return "";
+
+  let evalExpr: string;
+  switch (options.sourceKind) {
+    case "umbrella":
+      evalExpr =
+        `action=coalesce(action, vendor_action, eventid, "observed"), ` +
+        `reason=coalesce(reason, Categories, Policy, Rule, action)`;
+      break;
+    case "zscaler":
+      evalExpr =
+        `action=coalesce(action, vendor_action, eventid, "observed"), ` +
+        `reason=coalesce(reason, threatname, rulelabel, status_reason, action)`;
+      break;
+    case "asa_vpn":
+      evalExpr =
+        `action=coalesce(action, vendor_action, case(mnemonics IN ("722022","722033","722034","722051","716001","113039","602303","713049","713120","713228","751025"), "connected", mnemonics IN ("722023","722028","722037","716002","113019","602304","713050"), "disconnected", true(), "session")), ` +
+        `reason=coalesce(reason, action)`;
+      break;
+    case "globalprotect":
+      evalExpr =
+        `action=coalesce(action, vendor_action, eventid, stage, status, "observed"), ` +
+        `reason=coalesce(reason, error, fail_reason, action)`;
+      break;
+    case "nvm":
+      evalExpr =
+        `descr=if(isnotnull(pn) AND pn!="" AND match(pn, "^[A-Za-z0-9._ -]{1,64}$") AND NOT match(pn, "\\\\s-"), pn, null()), ` +
+        `action=coalesce(action, "flow"), ` +
+        `reason=coalesce(reason, if(isnotnull(descr), "Process: " + descr, "NVM flow"))`;
+      break;
+  }
+
+  return `| eval ${evalExpr} | where ${whereParts.join(" AND ")} `;
+}
+
 /**
  * Builds an explicit single-row opt-in drawer expansion SPL query that projects
  * ONLY the 4 `LENS_ROW_EXPANSION_ONLY_FIELDS.remote_sase` identity fields
@@ -602,6 +676,9 @@ export function buildRemoteSaseRowExpansionSearch(options: {
   sourceKind: RemoteSaseConcreteKind;
   gateway: string;
   tunnel?: string;
+  action?: string;
+  reason?: string;
+  filter?: ProtocolFilter;
   includeRowExpansion: true;
   maxRows?: number;
 }): string {
@@ -649,6 +726,12 @@ export function buildRemoteSaseRowExpansionSearch(options: {
       "remote_sase row expansion requires a concrete gateway or tunnel key.",
     );
   }
+  predicates.push(
+    ...buildFilterPredicates(
+      options.filter,
+      FILTER_SPEC_BY_KIND[options.sourceKind],
+    ),
+  );
 
   const userEval =
     options.sourceKind === "nvm"
@@ -656,14 +739,16 @@ export function buildRemoteSaseRowExpansionSearch(options: {
       : `| eval gateway=coalesce(gateway, datacenter, portal, dvc, host), tunnel=coalesce(tunnel, tunnel_group, Group, tunneltype, tunnel_type, vpn) `;
 
   const asaMessageGate =
-    options.sourceKind === "asa_vpn"
-      ? `| rex "%(?:ASA|FTD)-(?<asa_sev>[0-7])-(?<asa_id>\\d{6}):" ` +
-        `| eval mnemonics=coalesce(mnemonics, message_id, asa_id) ` +
-        `| where isnotnull(mnemonics) AND mnemonics IN (${ASA_VPN_ID_LIST}) `
-      : "";
+    options.sourceKind === "asa_vpn" ? `${ASA_MESSAGE_GATE} ` : "";
+  const actionReasonGate = buildExpansionActionReasonGate({
+    sourceKind: options.sourceKind,
+    action: options.action,
+    reason: options.reason,
+  });
   return (
     `search ${predicates.join(" ")} ` +
     asaMessageGate +
+    actionReasonGate +
     `| head ${headLimit} ` +
     userEval +
     tableClause
@@ -689,14 +774,14 @@ export function buildRemoteSaseRawEventsUrl(options: {
   const stClause =
     options.sourceKind === "asa_vpn"
       ? ASA_VPN_SOURCE_PREDICATE
-      : sts.length
-        ? sourcetypeOrClause(sts)
-        : options.sourceKind === "umbrella"
-          ? sourcetypeOrClause(UMBRELLA_SOURCETYPES)
-          : options.sourceKind === "zscaler"
-            ? sourcetypeOrClause(ZSCALER_SOURCETYPES)
-            : options.sourceKind === "globalprotect"
-              ? `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`
+      : options.sourceKind === "globalprotect"
+        ? `(sourcetype="pan:globalprotect" OR (sourcetype="pan:system" subtype="vpn"))`
+        : sts.length
+          ? sourcetypeOrClause(sts)
+          : options.sourceKind === "umbrella"
+            ? sourcetypeOrClause(UMBRELLA_SOURCETYPES)
+            : options.sourceKind === "zscaler"
+              ? sourcetypeOrClause(ZSCALER_SOURCETYPES)
               : `sourcetype="cisco:nvm:flowdata:v2"`;
 
   const predicates: string[] = [`index=${index}`, stClause];
@@ -722,7 +807,9 @@ export function buildRemoteSaseRawEventsUrl(options: {
     ),
   );
 
-  const q = `search ${predicates.join(" ")}`;
+  const asaGate =
+    options.sourceKind === "asa_vpn" ? ` ${ASA_MESSAGE_GATE}` : "";
+  const q = `search ${predicates.join(" ")}${asaGate}`;
   const params = new URLSearchParams({
     q,
     earliest: String(Math.trunc(options.earliest)),
@@ -1290,8 +1377,9 @@ export function buildRemoteSaseAnalysis(options: {
     isUnqualifiedNotSearchedOutcome,
   );
   const anyPartialOutcome = outcomes.some((o) => o.state === "partial");
+  const isCapped = capped || outcomes.some((o) => Boolean(o.capped));
   const anyDegraded = anyBlocked || anyUnavailable;
-  const anyPartial = anyPartialOutcome || capped || anyDegraded;
+  const anyPartial = anyPartialOutcome || isCapped || anyDegraded;
 
   if (!events.length) {
     if (anyBlocked) {
@@ -1487,6 +1575,7 @@ export function buildRemoteSaseAnalysis(options: {
       ev.gateway,
       ev.tunnel,
       ev.reasonKey,
+      entry.indexName,
     );
     const existing = groups.get(id);
     if (existing) {
@@ -1541,11 +1630,15 @@ export function buildRemoteSaseAnalysis(options: {
       lossCount > 0 ||
       highLatency;
     const isNvmFlowContext = group.sourceKind === "nvm" && !attention;
+    const isUnqualifiedRow =
+      unqualifiedOnly && UNQUALIFIED_SASE_KINDS.has(group.sourceKind);
     const status: ProtocolStatus = attention
       ? "attention"
       : isNvmFlowContext
         ? "not_covered"
-        : "ok";
+        : anyPartial || isUnqualifiedRow
+          ? "unknown"
+          : "ok";
 
     const rowReasons: string[] = [];
     if (blockedCount >= thresholds.blockWarnCount) {
@@ -1656,6 +1749,15 @@ export function buildRemoteSaseAnalysis(options: {
       e.sourceKind === "umbrella",
   );
   const nvmEvents = allEvents.filter((e) => e.sourceKind === "nvm");
+  const healthEvents = allEvents.filter((e) => e.sourceKind !== "nvm");
+  const unqualifiedHealthOnlyEvents =
+    unqualifiedOnly &&
+    healthEvents.length > 0 &&
+    healthEvents.every((e) => UNQUALIFIED_SASE_KINDS.has(e.sourceKind));
+  const allSourcesUnqualified =
+    unqualifiedOnly &&
+    allEvents.length > 0 &&
+    allEvents.every((e) => UNQUALIFIED_SASE_KINDS.has(e.sourceKind));
 
   const totalBlocked = allEvents.filter(
     (e) => e.outcomeCategory === "blocked",
@@ -1684,8 +1786,8 @@ export function buildRemoteSaseAnalysis(options: {
         )
       : [];
 
-  const capPrefix = capped ? "≥ " : "";
-  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+  const capPrefix = isCapped ? "≥ " : "";
+  const capHintSuffix = isCapped ? " (lower bound; sample capped)" : "";
 
   const kpis: ProtocolKpi[] = [
     {
@@ -1701,10 +1803,10 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : totalBlocked >= thresholds.blockWarnCount
           ? "attention"
-          : capped
+          : anyPartial || unqualifiedHealthOnlyEvents
             ? "unknown"
             : "ok",
-      ...(capped
+      ...(isCapped
         ? { hint: `Blocked or denied SASE/VPN sessions${capHintSuffix}` }
         : {}),
       ...(blockSpark.length && policySourcesPresent
@@ -1724,10 +1826,10 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : totalFlaps >= thresholds.flapWarnCount
           ? "attention"
-          : capped
+          : anyPartial || unqualifiedHealthOnlyEvents
             ? "unknown"
             : "ok",
-      ...(capped
+      ...(isCapped
         ? { hint: `Abnormal VPN disconnects and flaps${capHintSuffix}` }
         : {}),
       ...(flapSpark.length && vpnSourcesPresent
@@ -1747,10 +1849,10 @@ export function buildRemoteSaseAnalysis(options: {
         ? "not_covered"
         : gatewaysWithLoss > 0
           ? "attention"
-          : capped
+          : anyPartial || unqualifiedHealthOnlyEvents
             ? "unknown"
             : "ok",
-      ...(capped
+      ...(isCapped
         ? { hint: `Gateways reporting packet loss${capHintSuffix}` }
         : {}),
       ...(lossSpark.length && vpnSourcesPresent
@@ -1763,8 +1865,13 @@ export function buildRemoteSaseAnalysis(options: {
       value:
         nvmCount > 0 ? `${capPrefix}${formatCount(nvmCount)}` : "Not covered",
       ...(nvmCount > 0 ? { unit: nvmCount === 1 ? "flow" : "flows" } : {}),
-      status: nvmCount > 0 ? (capped ? "unknown" : "ok") : "not_covered",
-      ...(capped ? { hint: `Cisco NVM flow records${capHintSuffix}` } : {}),
+      status:
+        nvmCount > 0
+          ? anyPartial || allSourcesUnqualified
+            ? "unknown"
+            : "ok"
+          : "not_covered",
+      ...(isCapped ? { hint: `Cisco NVM flow records${capHintSuffix}` } : {}),
       ...(nvmSpark.length ? { sparkline: nvmSpark } : {}),
     },
   ];
@@ -1823,11 +1930,18 @@ export function buildRemoteSaseAnalysis(options: {
     const lead = groupRows[0];
     const anyAttention = groupRows.some((r) => r.attention);
     const allNotCovered = groupRows.every((r) => r.status === "not_covered");
+    const anyUnknown = groupRows.some((r) => r.status === "unknown");
     const totalCount = groupRows.reduce((acc, r) => acc + r.eventCount, 0);
     matrixCells.push({
       row: lead.gateway,
       col: lead.actionReason,
-      status: anyAttention ? "attention" : allNotCovered ? "not_covered" : "ok",
+      status: anyAttention
+        ? "attention"
+        : allNotCovered
+          ? "not_covered"
+          : anyPartial || anyUnknown
+            ? "unknown"
+            : "ok",
       value: formatCount(totalCount),
       count: totalCount,
       detail: groupRows
@@ -1844,12 +1958,13 @@ export function buildRemoteSaseAnalysis(options: {
   const timelineEvents: ProtocolTimelineEvent[] = effectiveEvents
     .filter(({ event }) => event.timestamp > 0)
     .slice(0, 64)
-    .map(({ event }, idx) => {
+    .map(({ event, indexName }, idx) => {
       const rowId = makeRemoteSaseRowId(
         event.sourceKind,
         event.gateway,
         event.tunnel,
         event.reasonKey,
+        indexName,
       );
       const isBad =
         event.outcomeCategory === "blocked" ||
@@ -1877,10 +1992,10 @@ export function buildRemoteSaseAnalysis(options: {
     nvmCount > 0 &&
     flaggedRows.length === 0;
   const anyUnqualified =
-    !REMOTE_SASE_SCHEMA_QUALIFIED &&
+    unqualifiedOnly &&
     rows.some((r) => UNQUALIFIED_SASE_KINDS.has(r.sourceKind));
   const unqualifiedHealthOnly =
-    !REMOTE_SASE_SCHEMA_QUALIFIED &&
+    unqualifiedOnly &&
     healthCoveredRows.length > 0 &&
     healthCoveredRows.every((r) => UNQUALIFIED_SASE_KINDS.has(r.sourceKind));
 
@@ -1940,7 +2055,9 @@ export function buildRemoteSaseAnalysis(options: {
     ? "attention"
     : nvmOnly
       ? "not_covered"
-      : "ok";
+      : unqualifiedHealthOnly
+        ? "unknown"
+        : "ok";
   const activeCount = outcomes.filter(
     (o) => o.state === "complete" || o.state === "partial",
   ).length;
@@ -1973,7 +2090,7 @@ export function buildRemoteSaseAnalysis(options: {
     matrixCells,
     timelineEvents,
     outcomes,
-    capped,
+    capped: isCapped,
     ...(anyPartial
       ? {
           bannerState: "partial" as const,
@@ -2170,7 +2287,9 @@ export async function fetchRemoteSaseRowExpansion(
   client: SearchClient,
   options: {
     profile: BaseProtocolProfile;
-    row: Pick<RemoteSaseRow, "id" | "sourceKind" | "gateway" | "tunnel">;
+    row: Pick<RemoteSaseRow, "id" | "sourceKind" | "gateway" | "tunnel"> &
+      Partial<Pick<RemoteSaseRow, "action" | "reason">>;
+    filter?: ProtocolFilter;
     earliest: number;
     latest: number;
     signal: AbortSignal;
@@ -2181,6 +2300,9 @@ export async function fetchRemoteSaseRowExpansion(
     sourceKind: options.row.sourceKind,
     gateway: options.row.gateway,
     tunnel: options.row.tunnel,
+    action: options.row.action,
+    reason: options.row.reason,
+    filter: options.filter,
     includeRowExpansion: true,
     maxRows: 16,
   });

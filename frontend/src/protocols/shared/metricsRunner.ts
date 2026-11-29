@@ -443,32 +443,42 @@ export function buildBoundedMstatsTrendSpl(
 
 const MSTATS_FILLNULL_SENTINEL = "-";
 
-const metricsIndexVisibility = new Map<string, Promise<boolean>>();
+const metricsIndexVisibility = new Map<
+  string,
+  Promise<"visible" | "unknown">
+>();
 
 /**
- * Checks whether a Splunk metrics index is visible to the caller's role.
- *
- * Uses `/services/data/indexes` with `datatype=metric` rather than:
- * - `| eventcount summarize=false`, which does not reliably inventory
- *   `datatype=metric` indexes across Splunk roles/versions, or
- * - `| mcatalog`, which returns 0 rows for an empty-but-visible metrics index.
- *
- * Cached per session; probe failures (e.g. missing REST capability) fall back
- * to `true` and clear the cache so empty visible indexes are never falsely
- * reported as blocked.
+ * Builds the role-scoped REST probe used to check whether a metrics index
+ * appears in the local search head's `datatype=metric` listing.
  */
-async function isMetricsIndexVisible(
+export function buildMetricsIndexVisibilityProbeSpl(index: string): string {
+  return `| rest /services/data/indexes datatype=metric count=0 | search title="${literal(index, 80)}" disabled!=1 disabled!="true" | head 1 | table title`;
+}
+
+/**
+ * Probes whether a Splunk metrics index is visible in the search head's REST
+ * `/services/data/indexes datatype=metric` listing.
+ *
+ * In distributed deployments, non-admin roles often lack
+ * `dispatch_rest_to_indexers`, so indexes defined only on indexers are absent
+ * from the search head listing. Consequently, an empty probe result yields
+ * `"unknown"` (never `"blocked"`), while probe errors (e.g. missing REST
+ * capability) fall back to `"visible"` and clear the cache so empty visible
+ * indexes are never falsely reported as blocked.
+ */
+async function probeMetricsIndexVisibility(
   client: SearchClient,
   lens: ProtocolLensId,
   index: string,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<"visible" | "unknown"> {
   const cached = metricsIndexVisibility.get(index);
   if (cached) return cached;
   const probeQueued = queuedSearchSignal(signal);
   const probe = optionalJobs
     .run(sourceForLens(lens), `metrics-index-visibility:${index}`, client, {
-      search: `| rest /services/data/indexes datatype=metric count=0 | search title="${literal(index, 80)}" disabled!=1 disabled!="true" | head 1 | table title`,
+      search: buildMetricsIndexVisibilityProbeSpl(index),
       earliest: "0",
       latest: "now",
       maxRows: 1,
@@ -477,7 +487,9 @@ async function isMetricsIndexVisible(
       signal: probeQueued.signal,
       onLifecycle: probeQueued.onLifecycle,
     })
-    .then((result) => result.rows.length > 0)
+    .then((result): "visible" | "unknown" =>
+      result.rows.length > 0 ? "visible" : "unknown",
+    )
     .finally(() => {
       probeQueued.dispose();
     });
@@ -487,7 +499,7 @@ async function isMetricsIndexVisible(
   } catch (error) {
     metricsIndexVisibility.delete(index);
     if (signal.aborted) throw error;
-    return true;
+    return "visible";
   }
 }
 
@@ -578,15 +590,20 @@ async function dispatchMetricsSpl(
     if (
       rows.length === 0 &&
       client.verifiesIndexVisibility &&
-      !(await isMetricsIndexVisible(client, lens, profile.index, signal))
+      (await probeMetricsIndexVisibility(
+        client,
+        lens,
+        profile.index,
+        signal,
+      )) === "unknown"
     ) {
       return {
         rows: [],
         capped: false,
         outcome: {
           ...outcomeBase,
-          state: "blocked",
-          detail: `Metrics index ${profile.index} is not visible to your role; check its searchable indexes.`,
+          state: "unavailable",
+          detail: `Cannot confirm visibility of metrics index ${profile.index}; it may be empty, defined only on indexers without REST dispatch, or outside your role's searchable indexes.`,
         },
       };
     }

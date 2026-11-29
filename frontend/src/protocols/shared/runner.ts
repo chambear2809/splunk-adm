@@ -113,6 +113,11 @@ export function selectActiveProfiles(
 
 const indexVisibility = new Map<string, Promise<boolean>>();
 
+/** Builds the `| eventcount` index visibility probe SPL for event indexes. */
+export function buildIndexVisibilityProbeSpl(index: string): string {
+  return `| eventcount summarize=false index=${literal(index)} | head 1`;
+}
+
 /**
  * Splunk returns zero events, not an error, for indexes outside the caller's
  * searchable set. `eventcount` lists only indexes the role can search (with
@@ -130,7 +135,7 @@ async function isIndexVisible(
   const probeQueued = queuedSearchSignal(signal);
   const probe = optionalJobs
     .run(sourceForLens(lens), `index-visibility:${index}`, client, {
-      search: `| eventcount summarize=false index=${literal(index)} | head 1`,
+      search: buildIndexVisibilityProbeSpl(index),
       earliest: "0",
       latest: "now",
       maxRows: 1,

@@ -456,7 +456,7 @@ export type ChangeMarkerSource =
   "pan_config" | "snow" | "aci_audit" | "catalyst_audit" | "sdwan_audit";
 
 export type ChangeOverlayCoverage =
-  "covered" | "none_observed" | "not_covered" | "disabled";
+  "covered" | "none_observed" | "not_covered" | "unknown" | "disabled";
 
 export interface NormalizedChangeMarker {
   id: string;
@@ -1489,6 +1489,7 @@ export function buildStateEventsAnalysis(options: {
   changeMarkers?: readonly NormalizedChangeMarker[];
   includeChangeMarkers?: boolean;
   changeOverlayNotCovered?: boolean;
+  changeOverlayCapped?: boolean;
 }): StateEventsInvestigationResult {
   const {
     events,
@@ -1533,13 +1534,16 @@ export function buildStateEventsAnalysis(options: {
     return a.changeId.localeCompare(b.changeId);
   });
 
+  const isOverlayCapped = options.changeOverlayCapped ?? capped;
   const changeOverlayCoverage: ChangeOverlayCoverage = !includeChangeMarkers
     ? "disabled"
     : filteredMarkers.length > 0
       ? "covered"
-      : options.changeOverlayNotCovered
-        ? "not_covered"
-        : "none_observed";
+      : isOverlayCapped
+        ? "unknown"
+        : options.changeOverlayNotCovered
+          ? "not_covered"
+          : "none_observed";
 
   if (!filteredEvents.length) {
     if (anyBlocked) {
@@ -1842,7 +1846,7 @@ export function buildStateEventsAnalysis(options: {
     const attention = reasons.length > 0;
     const status: ProtocolStatus = attention
       ? "attention"
-      : hasUnknownSeverity
+      : hasUnknownSeverity || anyPartial
         ? "unknown"
         : "ok";
     if (!attention && hasUnknownSeverity) {
@@ -1930,53 +1934,63 @@ export function buildStateEventsAnalysis(options: {
       e.severity <= thresholds.maxSeverityAttention,
   );
 
+  const capPrefix = capped ? "≥ " : "";
+  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+
   const kpis: ProtocolKpi[] = [
     {
       id: "total-events",
       label: "State Events",
-      value: formatCount(totalEvents),
+      value: `${capPrefix}${formatCount(totalEvents)}`,
       unit: totalEvents === 1 ? "event" : "events",
       status:
         flaggedRows.length > 0
           ? "attention"
-          : anyUnknownSeverity
+          : anyUnknownSeverity || anyPartial
             ? "unknown"
             : "ok",
+      ...(capped
+        ? { hint: `State change events observed${capHintSuffix}` }
+        : {}),
       ...(eventSpark.length ? { sparkline: eventSpark } : {}),
     },
     {
       id: "devices",
       label: "Devices",
-      value: formatCount(rows.length),
+      value: `${capPrefix}${formatCount(rows.length)}`,
       unit: rows.length === 1 ? "device" : "devices",
       status:
         flaggedRows.length > 0
           ? "attention"
-          : anyUnknownSeverity
+          : anyUnknownSeverity || anyPartial
             ? "unknown"
             : "ok",
+      ...(capped
+        ? { hint: `Devices with state change events${capHintSuffix}` }
+        : {}),
     },
     {
       id: "critical-events",
       label: "Critical / Error",
-      value: formatCount(criticalEventsCount),
+      value: `${capPrefix}${formatCount(criticalEventsCount)}`,
       unit: criticalEventsCount === 1 ? "event" : "events",
       status:
         criticalEventsCount > 0
           ? "attention"
-          : anyUnknownSeverity
+          : anyUnknownSeverity || anyPartial
             ? "unknown"
             : "ok",
-      hint: `Syslog or ACI severity ≤ ${thresholds.maxSeverityAttention}`,
+      hint: `Syslog or ACI severity ≤ ${thresholds.maxSeverityAttention}${capHintSuffix}`,
       ...(critSpark.length ? { sparkline: critSpark } : {}),
     },
     {
       id: "burst-devices",
       label: "Burst Devices",
-      value: formatCount(burstDevicesCount),
+      value: `${capPrefix}${formatCount(burstDevicesCount)}`,
       unit: burstDevicesCount === 1 ? "device" : "devices",
-      status: burstDevicesCount > 0 ? "attention" : "ok",
-      hint: `Devices with ≥ ${thresholds.burstWarnCount} events`,
+      status:
+        burstDevicesCount > 0 ? "attention" : anyPartial ? "unknown" : "ok",
+      hint: `Devices with ≥ ${thresholds.burstWarnCount} events${capHintSuffix}`,
     },
   ];
 
@@ -2035,7 +2049,7 @@ export function buildStateEventsAnalysis(options: {
       col: bucket.domainLabel,
       status: isCellAttention
         ? "attention"
-        : hasCellUnknownSev
+        : hasCellUnknownSev || anyPartial
           ? "unknown"
           : "ok",
       value,
@@ -2130,7 +2144,7 @@ export function buildStateEventsAnalysis(options: {
           unit: "events",
           status: (hasCrit || hasBurst
             ? "attention"
-            : hasUnknownSev
+            : hasUnknownSev || anyPartial
               ? "unknown"
               : "ok") as ProtocolStatus,
         },
@@ -2273,6 +2287,7 @@ export async function investigateStateEvents(
     let anyIncludeAci = false;
     let anyIncludeChangeMarkers = false;
     let changeOverlayNotCovered = false;
+    let changeOverlayCapped = false;
     const primaryThresholds = resolveStateEventsThresholds(scoped[0]);
 
     for (const profile of scoped) {
@@ -2587,6 +2602,12 @@ export async function investigateStateEvents(
           ) {
             changeOverlayNotCovered = true;
           }
+          if (
+            jobResult.res.capped ||
+            jobResult.res.outcome.state === "partial"
+          ) {
+            changeOverlayCapped = true;
+          }
           jobResult.res.rows.forEach((row, idx) => {
             const marker = normalizeChangeMarkerRow(row, idx, {
               earliest: request.earliest,
@@ -2626,6 +2647,7 @@ export async function investigateStateEvents(
       changeMarkers,
       includeChangeMarkers: anyIncludeChangeMarkers,
       changeOverlayNotCovered,
+      changeOverlayCapped,
     });
   };
 

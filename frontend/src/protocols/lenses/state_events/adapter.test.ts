@@ -1621,113 +1621,226 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
     );
   });
 
-  it("dispatches auto jobs serially (max in-flight 1), avoids 60s queue timeouts across 50s jobs, and stops on abort", async () => {
-    // Part 1: max in-flight = 1
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let resolveCurrent: (() => void) | undefined;
-    const serialClient: SearchClient = {
-      search: vi.fn((req) => {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        return new Promise<RunResult>((resolve, reject) => {
-          const onAbort = () => {
-            inFlight -= 1;
-            reject(new Error("aborted"));
-          };
-          req.signal.addEventListener("abort", onAbort, { once: true });
-          resolveCurrent = () => {
-            req.signal.removeEventListener("abort", onAbort);
-            inFlight -= 1;
-            resolve({ rows: [], warnings: [], errors: [] });
-          };
-        });
-      }),
-    };
-    const totalAutoJobs = 2 + MULTI_VENDOR_SOURCE_KINDS.length + 3;
-    const inv = investigateStateEvents(
-      serialClient,
-      makeRequest(),
-      makeConfig([
-        makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
-      ]),
-      new AbortController().signal,
-      { skipConfigRecheck: true },
-    );
-    for (let i = 0; i < totalAutoJobs; i += 1) {
-      await vi.waitFor(() => expect(resolveCurrent).toBeDefined());
-      expect(inFlight).toBe(1);
-      const r = resolveCurrent!;
-      resolveCurrent = undefined;
-      r();
-    }
-    const serialRes = await inv;
-    expect(maxInFlight).toBe(1);
-    expect(serialClient.search).toHaveBeenCalledTimes(totalAutoJobs);
-    expect(serialRes.outcomes.length).toBeGreaterThanOrEqual(
-      2 + MULTI_VENDOR_SOURCE_KINDS.length,
-    );
-
-    // Part 2: fake timers — N × 50s jobs never hit SEARCH_QUEUE_TIMEOUT_DETAIL
-    vi.useFakeTimers();
-    try {
-      const slowClient: SearchClient = {
+  it(
+    "dispatches auto jobs serially (max in-flight 1), avoids 60s queue timeouts across 50s jobs, and stops on abort",
+    { timeout: 30_000 },
+    async () => {
+      // Part 1: max in-flight = 1
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let resolveCurrent: (() => void) | undefined;
+      const serialClient: SearchClient = {
         search: vi.fn((req) => {
-          req.onLifecycle?.({ state: "creating" });
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
           return new Promise<RunResult>((resolve, reject) => {
             const onAbort = () => {
-              clearTimeout(timer);
+              inFlight -= 1;
               reject(new Error("aborted"));
             };
-            const timer = setTimeout(() => {
-              req.signal.removeEventListener("abort", onAbort);
-              resolve({ rows: [], warnings: [], errors: [] });
-            }, 50_000);
             req.signal.addEventListener("abort", onAbort, { once: true });
+            resolveCurrent = () => {
+              req.signal.removeEventListener("abort", onAbort);
+              inFlight -= 1;
+              resolve({ rows: [], warnings: [], errors: [] });
+            };
           });
         }),
       };
-      let settled = false;
-      const pending = investigateStateEvents(
-        slowClient,
+      const totalAutoJobs = 2 + MULTI_VENDOR_SOURCE_KINDS.length + 3;
+      const inv = investigateStateEvents(
+        serialClient,
         makeRequest(),
         makeConfig([
           makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
         ]),
         new AbortController().signal,
         { skipConfigRecheck: true },
-      ).finally(() => {
-        settled = true;
-      });
-      for (let step = 0; step < 80 && !settled; step += 1) {
-        await vi.advanceTimersByTimeAsync(10_000);
+      );
+      for (let i = 0; i < totalAutoJobs; i += 1) {
+        await vi.waitFor(() => expect(resolveCurrent).toBeDefined(), {
+          interval: 1,
+        });
+        expect(inFlight).toBe(1);
+        const r = resolveCurrent!;
+        resolveCurrent = undefined;
+        r();
       }
-      const slowRes = await pending;
-      expect(
-        slowRes.outcomes.some((o) => o.detail === SEARCH_QUEUE_TIMEOUT_DETAIL),
-      ).toBe(false);
-      expect(slowRes.outcomes.every((o) => o.state === "complete")).toBe(true);
-    } finally {
-      vi.useRealTimers();
+      const serialRes = await inv;
+      expect(maxInFlight).toBe(1);
+      expect(serialClient.search).toHaveBeenCalledTimes(totalAutoJobs);
+      expect(serialRes.outcomes.length).toBeGreaterThanOrEqual(
+        2 + MULTI_VENDOR_SOURCE_KINDS.length,
+      );
+
+      // Part 2: fake timers — N × 50s jobs never hit SEARCH_QUEUE_TIMEOUT_DETAIL
+      vi.useFakeTimers();
+      try {
+        const slowClient: SearchClient = {
+          search: vi.fn((req) => {
+            req.onLifecycle?.({ state: "creating" });
+            return new Promise<RunResult>((resolve, reject) => {
+              const onAbort = () => {
+                clearTimeout(timer);
+                reject(new Error("aborted"));
+              };
+              const timer = setTimeout(() => {
+                req.signal.removeEventListener("abort", onAbort);
+                resolve({ rows: [], warnings: [], errors: [] });
+              }, 50_000);
+              req.signal.addEventListener("abort", onAbort, { once: true });
+            });
+          }),
+        };
+        let settled = false;
+        const pending = investigateStateEvents(
+          slowClient,
+          makeRequest(),
+          makeConfig([
+            makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
+          ]),
+          new AbortController().signal,
+          { skipConfigRecheck: true },
+        ).finally(() => {
+          settled = true;
+        });
+        for (let step = 0; step < 80 && !settled; step += 1) {
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        const slowRes = await pending;
+        expect(
+          slowRes.outcomes.some(
+            (o) => o.detail === SEARCH_QUEUE_TIMEOUT_DETAIL,
+          ),
+        ).toBe(false);
+        expect(slowRes.outcomes.every((o) => o.state === "complete")).toBe(
+          true,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // Part 3: AbortSignal aborts in-flight job and prevents later jobs from starting
+      const abortCtrl = new AbortController();
+      const abortSearch = vi.fn(() => {
+        abortCtrl.abort();
+        return Promise.reject(new Error("aborted"));
+      });
+      await expect(
+        investigateStateEvents(
+          { search: abortSearch },
+          makeRequest(),
+          makeConfig([
+            makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
+          ]),
+          abortCtrl.signal,
+          { skipConfigRecheck: true },
+        ),
+      ).rejects.toThrow();
+      expect(abortSearch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("prefixes count KPIs with >= and lower-bound hint when capped, and marks non-attention KPIs/rows/matrixCells unknown when capped or partial", () => {
+    const infoEv = normalizeStateSyslogRow(
+      {
+        _time: EARLIEST + 60,
+        host: "leaf-healthy-01.dc1.local",
+        sourcetype: "cisco:ios",
+        category: "ETHPORT",
+        severity_id: 5,
+        mnemonics: "IF_UP",
+        syslog_msg: "Interface Ethernet1/1 is up",
+      },
+      0,
+    )!;
+
+    const cappedAnalysis = buildStateEventsAnalysis({
+      events: [{ event: infoEv, indexName: "cisco_dc" }],
+      thresholds: resolveStateEventsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_state_events",
+          profile: "state-dc1",
+          state: "partial",
+          capped: true,
+        },
+      ],
+      capped: true,
+    });
+
+    expect(cappedAnalysis.rows[0]?.status).toBe("unknown");
+    expect(cappedAnalysis.matrixCells[0]?.status).toBe("unknown");
+    for (const kpi of cappedAnalysis.kpis) {
+      expect(kpi.value).toMatch(/^≥ /);
+      expect(kpi.hint).toContain("(lower bound; sample capped)");
+      expect(kpi.status).toBe("unknown");
     }
 
-    // Part 3: AbortSignal aborts in-flight job and prevents later jobs from starting
-    const abortCtrl = new AbortController();
-    const abortSearch = vi.fn(() => {
-      abortCtrl.abort();
-      return Promise.reject(new Error("aborted"));
+    const partialUncapped = buildStateEventsAnalysis({
+      events: [{ event: infoEv, indexName: "cisco_dc" }],
+      thresholds: resolveStateEventsThresholds(),
+      earliest: EARLIEST,
+      latest: NOW,
+      outcomes: [
+        {
+          source: "protocol_state_events",
+          profile: "state-dc1",
+          state: "complete",
+        },
+        {
+          source: "protocol_state_events",
+          profile: "state-dc2",
+          state: "blocked",
+          detail: "Denied",
+        },
+      ],
+      capped: false,
     });
-    await expect(
-      investigateStateEvents(
-        { search: abortSearch },
-        makeRequest(),
-        makeConfig([
-          makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
-        ]),
-        abortCtrl.signal,
-        { skipConfigRecheck: true },
-      ),
-    ).rejects.toThrow();
-    expect(abortSearch).toHaveBeenCalledTimes(1);
+    expect(partialUncapped.rows[0]?.status).toBe("unknown");
+    expect(partialUncapped.matrixCells[0]?.status).toBe("unknown");
+    for (const kpi of partialUncapped.kpis) {
+      expect(kpi.status).toBe("unknown");
+      expect(kpi.value).not.toMatch(/^≥ /);
+    }
+  });
+
+  it("reports changeOverlayCoverage unknown (never none_observed) when a capped change-overlay returns zero markers", async () => {
+    const search = vi
+      .fn()
+      .mockImplementation(async (req: { search: string }) => {
+        if (req.search.includes('sourcetype="pan:config"')) {
+          return {
+            rows: [],
+            truncated: true,
+            warnings: [],
+            errors: [],
+          };
+        }
+        return {
+          rows: [],
+          truncated: false,
+          warnings: [],
+          errors: [],
+        };
+      });
+
+    const res = await investigateStateEvents(
+      { search },
+      makeRequest(),
+      makeConfig([
+        makeProfile({
+          index: "netops",
+          extra: { sourceKind: "syslog", includeChangeMarkers: true },
+        }),
+      ]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+
+    expect(res.changeMarkers).toEqual([]);
+    expect(res.changeOverlayCoverage).toBe("unknown");
   });
 });

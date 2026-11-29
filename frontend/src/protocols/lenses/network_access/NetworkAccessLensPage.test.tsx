@@ -274,6 +274,7 @@ describe("NetworkAccessLensPage", () => {
     expect(unexpandedHtml).toContain('class="pl-kv-list"');
     expect(unexpandedHtml).toContain("Copy NAS IP 10.10.1.11");
     expect(unexpandedHtml).toContain("/app/splunk_adm/search?");
+    expect(unexpandedHtml).toContain("MESSAGE_CODE");
     expect(unexpandedHtml).toContain("Expand row identity");
     expect(unexpandedHtml).not.toContain("alice.corp");
     expect(unexpandedHtml).not.toContain("aa:bb:cc:11:22:01");

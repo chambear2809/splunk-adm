@@ -101,7 +101,7 @@ clusterReceiver:
           exporters: [splunk_hec/metrics]
 ```
 
-> **Note:** On Cisco NX-OS / IOS-XE / IOS-XR switches, bind the `otel-ro` SSH public key to a read-only `network-operator` (or equivalent `show`-only) privilege level. When `cisco.device.up == 0`, treat the signal as **SSH scrape unreachable**, not proof of switch data-plane failure. `ciscoOsAdapter.ts` requires an explicit `unit` (`%`/`percent` or `1`/`ratio`) or `utilizationScale` option for `system.cpu.utilization` / `system.memory.utilization` and withholds unitless values as `unreported`. `obiFlowAdapter.ts` scales OTel SemConv `*.duration` metrics from seconds to `latencyMs` (`x1000`).
+> **Note:** On Cisco NX-OS / IOS-XE / IOS-XR switches, bind the `otel-ro` SSH public key to a read-only `network-operator` (or equivalent `show`-only) privilege level. When `cisco.device.up == 0`, treat the signal as **SSH scrape unreachable**, not proof of switch data-plane failure. `ciscoOsAdapter.ts` requires an explicit `unit` (`%`/`percent` or `1`/`ratio`) or `utilizationScale` option for `system.cpu.utilization` / `system.memory.utilization`, withholds unitless values as `unreported`, and reports the device status as `unknown` (rather than `ok`) unless another unwithheld threshold breach or `cisco.device.up=0` drives `attention`. For cumulative interface counters (`in_octets`, `out_octets`, `in_errors`, `out_errors`, `in_discards`, `out_discards`), window delta rates are computed only when `>=2` timestamped samples exist; single-sample lifetime counters are withheld from `*Rate` fields and produce `unknown` rather than false `attention`. `obiFlowAdapter.ts` validates OBI duration units explicitly (`s`, `ms`, `us`/`µs`, `ns`) when converting to `latencyMs` and withholds unsupported units.
 
 ---
 
@@ -169,7 +169,8 @@ agent:
       pipelines:
         traces/obi:
           receivers: [otlp]
-          processors: [memory_limiter, k8sattributes, attributes/scrub_obi, batch]
+          processors:
+            [memory_limiter, k8sattributes, attributes/scrub_obi, batch]
           exporters: [splunk_hec/traces]
 ```
 
@@ -221,6 +222,7 @@ clusterReceiver:
 Use `prometheus` receiver (or Target Allocator) with explicit `metric_relabel_configs` to drop high-cardinality or sensitive labels (`qname`, `client_ip`, `src_ip`, `pod_ip`, `http_url`, `uri_query`, `trace_id`, `span_id`) and bound series explosion before Splunk HEC ingestion.
 
 `k8sNetEventsAdapter.ts` enforces:
+
 - Max `5000` series per scrape
 - Max `8` labels per series
 - Max `6` `BY` dimensions per `| mstats` query
@@ -296,10 +298,12 @@ agent:
               kubernetes_sd_configs:
                 - role: pod
               relabel_configs:
-                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                - source_labels:
+                    [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
                   regex: "true"
                   action: keep
-                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+                - source_labels:
+                    [__meta_kubernetes_pod_annotation_prometheus_io_port]
                   regex: "(9901|15090)"
                   action: keep
               metric_relabel_configs:

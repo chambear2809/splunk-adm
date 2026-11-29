@@ -670,4 +670,89 @@ describe("certBlastRadius", () => {
     expect(res.items[1].daysRemaining).toBe(35);
     expect(res.caveats.join(" ")).toMatch(/bounded cap/i);
   });
+
+  it("Findings 4 & 10: computes min(adm_expiry_epoch) in SPL, prefers adm_expiry_epoch over stale ssl_cert_days_remaining, parses zone-less dates as UTC, and marks search timeouts unknown", async () => {
+    const streamSpl = buildCertExpirySearch({
+      source: "stream_tcp",
+      index: "stream_net",
+      earliest: REFERENCE_EPOCH - 3600,
+      latest: REFERENCE_EPOCH,
+      schemaQualified: true,
+    });
+    expect(streamSpl).toContain("min(adm_expiry_epoch) AS adm_expiry_epoch");
+    expect(streamSpl).toContain("adm_expiry_epoch");
+    expect(streamSpl).toContain("adm_not_after_raw");
+
+    // 1. Stale ssl_cert_days_remaining=69 paired with adm_expiry_epoch 10 days from REFERENCE_EPOCH
+    const tenDaysLaterEpoch = REFERENCE_EPOCH + 10 * 86400;
+    const staleRowResult = correlateCertBlastRadius(
+      [
+        {
+          _time: REFERENCE_EPOCH - 60,
+          sourcetype: "stream:tcp",
+          dest_ip: "198.51.100.44",
+          dest_port: 443,
+          sni: "checkout.prod.example.com",
+          ssl_validity_end: "2026-12-09T00:00:00Z",
+          ssl_cert_days_remaining: 69,
+          adm_expiry_epoch: tenDaysLaterEpoch,
+        },
+      ],
+      buildSampleGraph(),
+      { referenceEpoch: REFERENCE_EPOCH },
+    );
+    expect(staleRowResult.items[0].daysRemaining).toBe(10);
+    expect(staleRowResult.items[0].severity).toBe("critical");
+
+    // 2. Zone-less "YYYY-MM-DD HH:MM:SS" parses deterministically as UTC regardless of host TZ
+    const expectedUtcEpoch = Math.floor(Date.UTC(2026, 11, 7, 6, 0, 0) / 1000);
+    const zonelessResult = correlateCertBlastRadius(
+      [
+        {
+          _time: REFERENCE_EPOCH - 60,
+          sourcetype: "stream:tcp",
+          dest_ip: "198.51.100.44",
+          dest_port: 443,
+          sni: "checkout.prod.example.com",
+          ssl_validity_end: "2026-12-07 06:00:00",
+        },
+      ],
+      buildSampleGraph(),
+      { referenceEpoch: expectedUtcEpoch - 3 * 86400 },
+    );
+    expect(zonelessResult.items[0].cert.certNotAfter).toBe(
+      "2026-12-07T06:00:00.000Z",
+    );
+    expect(zonelessResult.items[0].daysRemaining).toBe(3);
+
+    // 3. Qualified source query failure/timeout returns coverage: "unknown" and unavailableSources
+    const timeoutClient: SearchClient = {
+      search: vi
+        .fn()
+        .mockRejectedValue(new Error("Search timed out after 15s")),
+    };
+    const timeoutResult = await investigateCertBlastRadius(
+      timeoutClient,
+      {
+        earliest: REFERENCE_EPOCH - 3600,
+        latest: REFERENCE_EPOCH,
+        nowEpoch: REFERENCE_EPOCH,
+        requestedSources: ["stream_tcp"],
+        indexes: { stream_tcp: "stream_net" },
+        schemaQualified: { stream_tcp: true },
+        impactGraph: buildSampleGraph(),
+      },
+      new AbortController().signal,
+    );
+    expect(timeoutResult.coverage).toBe("unknown");
+    expect(timeoutResult.unavailableSources).toEqual([
+      {
+        source: "stream_tcp",
+        status: "unavailable",
+        reason: "Search timed out after 15s",
+      },
+    ]);
+    expect(timeoutResult.unqualifiedSources).toEqual([]);
+    expect(timeoutResult.summary).toMatch(/unknown/i);
+  });
 });

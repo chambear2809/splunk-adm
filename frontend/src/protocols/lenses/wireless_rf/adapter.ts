@@ -205,10 +205,18 @@ export function makeWirelessRfRowId(
   wlcOrSite: string,
   apName: string,
   issueCategory: string,
+  indexName?: string,
 ): string {
   const cleanPart = (val: string) =>
     val.replace(/[^A-Za-z0-9._:/-]/g, "_") || "unknown";
-  const sanitized = `${sourceKind}__${cleanPart(wlcOrSite)}__${cleanPart(apName)}__${cleanPart(issueCategory)}`;
+  const parts = [
+    sourceKind,
+    ...(indexName ? [cleanPart(indexName)] : []),
+    cleanPart(wlcOrSite),
+    cleanPart(apName),
+    cleanPart(issueCategory),
+  ];
+  const sanitized = parts.join("__");
   const base = /^[A-Za-z0-9]/.test(sanitized) ? sanitized : `rf_${sanitized}`;
   if (base.length <= 128) return base;
   let hash = 2166136261;
@@ -889,7 +897,7 @@ export function normalizeWirelessRfRow(
       sourcetype === "meraki:wirelesscontrolleravailabilitieschangehistory";
     const isApControllerMap =
       sourcetype === "meraki:wirelessdeviceswirelesscontrollersbydevice";
-    const apDownObserved = isAvailHistory || isApControllerMap;
+    const apDownObserved = isAvailHistory;
     const apIsDown =
       isAvailHistory &&
       /\b(offline|down|dormant|disconnected|alerting)\b/i.test(statusLower);
@@ -1617,8 +1625,9 @@ export function buildWirelessRfAnalysis(options: {
   const anyBlocked = outcomes.some((o) => o.state === "blocked");
   const anyUnavailable = outcomes.some((o) => o.state === "unavailable");
   const anyPartialOutcome = outcomes.some((o) => o.state === "partial");
+  const isCapped = capped || outcomes.some((o) => Boolean(o.capped));
   const anyDegraded = anyBlocked || anyUnavailable;
-  const anyPartial = anyPartialOutcome || capped || anyDegraded;
+  const anyPartial = anyPartialOutcome || isCapped || anyDegraded;
 
   if (!events.length) {
     if (anyBlocked) {
@@ -1724,6 +1733,7 @@ export function buildWirelessRfAnalysis(options: {
       ev.wlc,
       ev.apName,
       ev.issueCategory,
+      entry.indexName,
     );
     const existing = groups.get(id);
     if (existing) {
@@ -1751,7 +1761,12 @@ export function buildWirelessRfAnalysis(options: {
     { timestamp: number; apIsDown: boolean }
   >();
   for (const ev of allEvents) {
-    if (!ev.apDownObserved) continue;
+    if (
+      !ev.apDownObserved ||
+      ev.sourcetype === "meraki:wirelessdeviceswirelesscontrollersbydevice"
+    ) {
+      continue;
+    }
     const entityKey = `${ev.wlc}\0${ev.apName}`;
     const prev = latestApStateByEntity.get(entityKey);
     if (!prev || ev.timestamp >= prev.timestamp) {
@@ -1803,7 +1818,9 @@ export function buildWirelessRfAnalysis(options: {
       ? "not_covered"
       : anyFlagged
         ? "attention"
-        : "ok";
+        : anyPartial || group.unqualified
+          ? "unknown"
+          : "ok";
 
     const leadEvent =
       group.events.find(isEffectiveFlagged) ??
@@ -2020,8 +2037,22 @@ export function buildWirelessRfAnalysis(options: {
       )
     : [];
 
-  const capPrefix = capped ? "≥ " : "";
-  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+  const capPrefix = isCapped ? "≥ " : "";
+  const capHintSuffix = isCapped ? " (lower bound; sample capped)" : "";
+  const apAvailAllUnqualified =
+    apAvailObserved &&
+    allEvents.filter((e) => e.apDownObserved).every((e) => e.unqualified);
+  const lossAllUnqualified =
+    lossObserved &&
+    allEvents
+      .filter((e) => e.packetLossPct !== undefined)
+      .every((e) => e.unqualified);
+  const snrAllUnqualified =
+    snrObserved &&
+    allEvents.filter((e) => e.snrDb !== undefined).every((e) => e.unqualified);
+  const rogueAllUnqualified =
+    rogueObserved &&
+    allEvents.filter((e) => e.rogueObserved).every((e) => e.unqualified);
 
   const kpis: ProtocolKpi[] = [
     {
@@ -2039,10 +2070,10 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : apDownCount > 0
             ? "attention"
-            : capped
+            : anyPartial || apAvailAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped
+      ...(isCapped
         ? {
             hint: `APs whose latest join/disjoin state is down${capHintSuffix}`,
           }
@@ -2064,10 +2095,10 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : highLossCount > 0
             ? "attention"
-            : capped
+            : anyPartial || lossAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped
+      ...(isCapped
         ? {
             hint: `APs with pooled packet loss ≥ ${thresholds.lossWarnPct}%${capHintSuffix}`,
           }
@@ -2089,10 +2120,10 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : poorSnrCount > 0
             ? "attention"
-            : capped
+            : anyPartial || snrAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped
+      ...(isCapped
         ? {
             hint: `APs with SNR < ${DEFAULT_SNR_WARN_DB} dB${capHintSuffix}`,
           }
@@ -2114,10 +2145,10 @@ export function buildWirelessRfAnalysis(options: {
           ? "not_covered"
           : rogueCount > 0
             ? "attention"
-            : capped
+            : anyPartial || rogueAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped
+      ...(isCapped
         ? {
             hint: `Uncontained wired-LAN rogue AP alerts${capHintSuffix}`,
           }
@@ -2169,9 +2200,12 @@ export function buildWirelessRfAnalysis(options: {
       (r) => r.status === "attention",
     )
       ? "attention"
-      : groupRows.some((r) => r.status === "ok")
-        ? "ok"
-        : "not_covered";
+      : groupRows.some((r) => r.status === "unknown") ||
+          (anyPartial && groupRows.some((r) => r.status === "ok"))
+        ? "unknown"
+        : groupRows.some((r) => r.status === "ok")
+          ? "ok"
+          : "not_covered";
 
     let cellValue = lead.issueLabel;
     if (rowStatus === "not_covered") {
@@ -2200,12 +2234,13 @@ export function buildWirelessRfAnalysis(options: {
   const timelineEvents: ProtocolTimelineEvent[] = events
     .filter(({ event }) => event.timestamp > 0)
     .slice(0, 64)
-    .map(({ event }, idx) => {
+    .map(({ event, indexName }, idx) => {
       const rowId = makeWirelessRfRowId(
         event.sourceKind,
         event.wlc,
         event.apName,
         event.issueCategory,
+        indexName,
       );
       const kind: ProtocolTimelineEvent["kind"] = !event.hasRfTelemetry
         ? "info"
@@ -2261,11 +2296,14 @@ export function buildWirelessRfAnalysis(options: {
     outcomes,
   ));
 
+  const allUnqualified = rows.length > 0 && rows.every((r) => r.unqualified);
   const coverageStatus: ProtocolStatus = anyPartial
     ? "attention"
     : coveredRows.length === 0
       ? "not_covered"
-      : "ok";
+      : allUnqualified
+        ? "unknown"
+        : "ok";
   const activeCount = outcomes.filter(
     (o) => o.state === "complete" || o.state === "partial",
   ).length;
@@ -2296,7 +2334,7 @@ export function buildWirelessRfAnalysis(options: {
     matrixCells,
     timelineEvents,
     outcomes,
-    capped,
+    capped: isCapped,
     ...(anyPartial
       ? {
           bannerState: "partial" as const,

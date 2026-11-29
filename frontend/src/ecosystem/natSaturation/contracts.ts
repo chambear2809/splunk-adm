@@ -79,7 +79,7 @@ export const ASA_NAT_CONTRACT: NatSaturationEventContract = {
     "| eval nat_namespace=null(), nat_metric_name=null(), nat_metric_value=null(), nat_metric_unit=null(), nat_statistic=null(), nat_period_seconds=null(), nat_logdesc=null(), nat_subtype=null(), nat_account_id=null(), nat_region=null()",
     "| eval nat_src_ip=coalesce(src_ip,src), nat_dest_ip=coalesce(dest_ip,dest), nat_xlate_ip=coalesce(src_translated_ip,xlate_ip), nat_protocol=coalesce(transport,protocol), nat_timestamp=coalesce(timestamp,event_time,tostring(_time))",
     '| eval nat_has_user=if(match(_raw,"(?i)\\\\b(?:Username|src_user|dest_user)\\\\s*="),1,0)',
-    '| eval nat_source_match=if(nat_has_user=0 AND in(nat_msg_id,"201002","201003","201011","201012","202010","202011","305005","305006","321001"),1,0)',
+    '| eval nat_source_match=if(nat_has_user=0 AND in(nat_msg_id,"201002","201003","201011","201012","202010","202011","305006","321001"),1,0)',
     "| eval nat_parse_ok=if(nat_source_match=1 AND isnotnull(nat_timestamp) AND (isnotnull(nat_pool) OR isnotnull(nat_active_count) OR isnotnull(nat_limit) OR isnotnull(nat_utilization_pct) OR isnotnull(nat_error_count)),1,0)",
     "| fields - nat_rex_msg_id nat_rex_pool nat_rex_cnt nat_rex_limit nat_has_user",
   ],

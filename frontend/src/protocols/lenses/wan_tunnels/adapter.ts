@@ -277,6 +277,7 @@ export function makeWanTunnelRowId(
   transport: string,
   tunnelKey: string,
   sourceFamily: WanTunnelsSourceFamily,
+  indexName?: string,
 ): string {
   const cleanPart = (val: string) =>
     val.replace(/[^A-Za-z0-9._:/-]/g, "_") || "unknown";
@@ -285,6 +286,9 @@ export function makeWanTunnelRowId(
     parts.push(cleanPart(tunnelKey));
   }
   parts.push(sourceFamily);
+  if (indexName) {
+    parts.push(cleanPart(indexName));
+  }
   const sanitized = parts.join("__");
   const base = /^[A-Za-z0-9]/.test(sanitized) ? sanitized : `w_${sanitized}`;
   if (base.length <= 128) return base;
@@ -403,8 +407,7 @@ export function buildMerakiWanSearch(options: {
     `| eval site=coalesce(site, networkName, networkId), ` +
     `serial=coalesce(serial, deviceSerial), ` +
     `device=coalesce(device, deviceName, serial, host), ` +
-    `uplink=coalesce(uplink, mvindex('uplinks{}.interface', 0), mvindex('merakiVpnPeers{}.jitterSummaries{}.senderUplink', 0)), ` +
-    `transport=coalesce(transport, uplink), ` +
+    `transport=coalesce(transport, uplink, mvindex('uplinks{}.interface', 0), mvindex('merakiVpnPeers{}.jitterSummaries{}.senderUplink', 0)), ` +
     `local_system_ip=coalesce(local_system_ip, mvindex('uplinks{}.publicIp', 0)), ` +
     `peer=coalesce(peer, mvindex('merakiVpnPeers{}.networkName', 0), mvindex('merakiVpnPeers{}.networkId', 0)), ` +
     `status=coalesce(status, deviceStatus, mvindex('uplinks{}.status', 0)), ` +
@@ -595,6 +598,19 @@ export function buildArubaWanSearch(options: {
   );
 }
 
+function rawFieldEquals(field: string, valueLit: string): string {
+  const name = /^[A-Za-z0-9_]+$/.test(field) ? field : `"${field}"`;
+  return `${name}="${valueLit}"`;
+}
+
+function rawFieldsOrClause(
+  fields: readonly string[],
+  valueLit: string,
+): string {
+  if (fields.length === 1) return rawFieldEquals(fields[0], valueLit);
+  return `(${fields.map((f) => rawFieldEquals(f, valueLit)).join(" OR ")})`;
+}
+
 /**
  * Builds a `literal()`-quoted `/app/splunk_adm/search?...` link for raw WAN tunnel events.
  */
@@ -607,6 +623,9 @@ export function buildWanTunnelsRawEventsUrl(options: {
   localSystemIp?: string;
   remoteSystemIp?: string;
   device?: string;
+  siteFields?: readonly string[];
+  transportFields?: readonly string[];
+  localIpFields?: readonly string[];
   earliest: number;
   latest: number;
 }): string {
@@ -622,7 +641,14 @@ export function buildWanTunnelsRawEventsUrl(options: {
 
   if (options.sourceFamily === "catalyst_sdwan") {
     if (options.localSystemIp) {
-      parts.push(`local_system_ip="${literal(options.localSystemIp, 128)}"`);
+      const ipLit = literal(options.localSystemIp, 128);
+      if (options.localIpFields !== undefined) {
+        if (options.localIpFields.length > 0) {
+          parts.push(rawFieldsOrClause(options.localIpFields, ipLit));
+        }
+      } else {
+        parts.push(`local_system_ip="${ipLit}"`);
+      }
     }
     if (options.remoteSystemIp) {
       parts.push(`remote_system_ip="${literal(options.remoteSystemIp, 128)}"`);
@@ -633,10 +659,23 @@ export function buildWanTunnelsRawEventsUrl(options: {
   } else if (options.sourceFamily === "meraki") {
     if (options.site) {
       const siteLit = literal(options.site, 128);
-      parts.push(`(networkName="${siteLit}" OR networkId="${siteLit}")`);
+      if (options.siteFields !== undefined) {
+        if (options.siteFields.length > 0) {
+          parts.push(rawFieldsOrClause(options.siteFields, siteLit));
+        }
+      } else {
+        parts.push(`(networkName="${siteLit}" OR networkId="${siteLit}")`);
+      }
     }
     if (options.transport) {
-      parts.push(`uplink="${literal(options.transport, 64)}"`);
+      const transLit = literal(options.transport, 64);
+      if (options.transportFields !== undefined) {
+        if (options.transportFields.length > 0) {
+          parts.push(rawFieldsOrClause(options.transportFields, transLit));
+        }
+      } else if (options.transport !== "wan") {
+        parts.push(`uplink="${transLit}"`);
+      }
     }
   } else if (options.sourceFamily === "pan_vpn") {
     parts.push(`subtype IN ("vpn")`);
@@ -645,7 +684,14 @@ export function buildWanTunnelsRawEventsUrl(options: {
     }
   } else if (options.sourceFamily === "aruba_edgeconnect") {
     if (options.localSystemIp) {
-      parts.push(`local_system_ip="${literal(options.localSystemIp, 128)}"`);
+      const ipLit = literal(options.localSystemIp, 128);
+      if (options.localIpFields !== undefined) {
+        if (options.localIpFields.length > 0) {
+          parts.push(rawFieldsOrClause(options.localIpFields, ipLit));
+        }
+      } else {
+        parts.push(`local_system_ip="${ipLit}"`);
+      }
     }
     if (options.remoteSystemIp) {
       parts.push(`remote_system_ip="${literal(options.remoteSystemIp, 128)}"`);
@@ -701,6 +747,10 @@ export interface NormalizedWanTunnelEvent {
   ifaceAliases?: string[];
   srcAliases?: string[];
   dstAliases?: string[];
+  /** Raw field names that produced `site`, `transport`, and `localSystemIp` (for raw-events drill-in). */
+  siteFields?: string[];
+  transportFields?: string[];
+  localIpFields?: string[];
   isStateChangeEvent: boolean;
   stateChangeKind: "attention" | "ok" | "info";
   bytes?: number;
@@ -727,6 +777,9 @@ export interface WanTunnelRow {
   devices: string[];
   localSystemIps: string[];
   remoteSystemIps: string[];
+  siteFields?: string[];
+  transportFields?: string[];
+  localIpFields?: string[];
   sourcetypes: string[];
   nativeDetails: string[];
   indexName: string;
@@ -914,14 +967,27 @@ export function normalizeWanTunnelsRow(
       host;
     if (!site) return undefined;
 
-    const localIp = asString(row.local_system_ip ?? row["local-system-ip"]);
+    const rawLocalUnderscore = asString(row.local_system_ip);
+    const rawLocalDash = asString(row["local-system-ip"]);
+    const rawIpPlain = asString(row.ip);
+    const rawIpDash = asString(row["ip-address"]);
+    const localIp = rawLocalUnderscore || rawLocalDash;
     const remoteIp = asString(row.remote_system_ip ?? row["remote-system-ip"]);
-    const ipFallback = asString(row.ip ?? row["ip-address"]);
+    const ipFallback = rawIpPlain || rawIpDash;
     const normLocalIp = normalizeWanIp(localIp);
     const normIpFallback = normalizeWanIp(ipFallback);
     const localSystemIp =
       normLocalIp ?? (localIp || undefined) ?? normIpFallback;
     const remoteSystemIp = normalizeWanIp(remoteIp) ?? (remoteIp || undefined);
+    const localIpFields: string[] | undefined = localSystemIp
+      ? (normLocalIp ?? (localIp || undefined))
+        ? rawLocalUnderscore
+          ? ["local_system_ip"]
+          : ["local-system-ip"]
+        : rawIpPlain
+          ? ["ip", "ip-address"]
+          : ["ip-address"]
+      : undefined;
 
     const color = asString(row.color ?? row.local_color ?? row["local-color"]);
     const transport =
@@ -1022,6 +1088,7 @@ export function normalizeWanTunnelsRow(
       ...(ifaceAliases.length ? { ifaceAliases } : {}),
       ...(srcAliases.length ? { srcAliases } : {}),
       ...(dstAliases.length ? { dstAliases } : {}),
+      ...(localIpFields ? { localIpFields } : {}),
       isStateChangeEvent,
       stateChangeKind: stateDown ? "attention" : "info",
       ...(bytes !== undefined ? { bytes } : {}),
@@ -1111,21 +1178,49 @@ export function normalizeWanTunnelsRow(
       }
     }
 
-    const site =
-      asString(row.site) ||
-      asString(row.networkName) ||
-      asString(row.networkId) ||
-      host;
+    const rawSite = asString(row.site);
+    const rawNetworkName = asString(row.networkName);
+    const rawNetworkId = asString(row.networkId);
+    const site = rawSite || rawNetworkName || rawNetworkId || host;
     if (!site) return undefined;
+    const siteFields: string[] = rawNetworkName
+      ? ["networkName"]
+      : rawSite
+        ? rawSite === rawNetworkId
+          ? ["networkId"]
+          : ["site", "networkName", "networkId"]
+        : rawNetworkId
+          ? ["networkId"]
+          : ["host"];
 
     const serial = asString(row.serial ?? row.deviceSerial);
     const device =
       asString(row.device ?? row.deviceName) || serial || host || site;
+    const flatPeerUplink = asString(
+      row["merakiVpnPeers{}.jitterSummaries{}.senderUplink"],
+    );
+    const flatUplinkName = asString(row["uplinks{}.interface"]);
+    if (!firstUplinkName && flatUplinkName) {
+      firstUplinkName = flatUplinkName;
+    }
+    if (!peerUplink && flatPeerUplink) {
+      peerUplink = flatPeerUplink;
+    }
+    const rawUplink = asString(row.uplink);
+    const rawTransport = asString(row.transport);
     const uplink =
-      asString(row.uplink ?? row.transport) ||
-      firstUplinkName ||
-      peerUplink ||
-      "wan";
+      rawUplink || rawTransport || firstUplinkName || peerUplink || "wan";
+    const transportFields: string[] = rawUplink
+      ? ["uplink"]
+      : firstUplinkName ||
+          (rawTransport && sourcetype === "meraki:appliancesdwanstatuses")
+        ? ["uplinks{}.interface"]
+        : peerUplink ||
+            (rawTransport && sourcetype === "meraki:appliancesdwanstatistics")
+          ? ["merakiVpnPeers{}.jitterSummaries{}.senderUplink"]
+          : rawTransport
+            ? ["transport"]
+            : [];
     const tunnelName =
       asString(row.tunnel_name ?? row.tunnel) ||
       (peer ? `${uplink} · ${peer}` : `${device} ${uplink}`);
@@ -1209,6 +1304,8 @@ export function normalizeWanTunnelsRow(
       ...(ifaceAliases.length ? { ifaceAliases } : {}),
       ...(srcAliases.length ? { srcAliases } : {}),
       ...(dstAliases.length ? { dstAliases } : {}),
+      siteFields,
+      transportFields,
       isStateChangeEvent,
       stateChangeKind: stateDown ? "attention" : "info",
       ...(stateDown ? { nativeReason: `Uplink status ${stateRaw}` } : {}),
@@ -1231,6 +1328,9 @@ export function normalizeWanTunnelsRow(
     const remoteIp = asString(row.remote_system_ip ?? row.peer ?? row.tunnelip);
     const localSystemIp = normalizeWanIp(localIp);
     const remoteSystemIp = normalizeWanIp(remoteIp);
+    const localIpFields = localSystemIp
+      ? [asString(row.local_system_ip) ? "local_system_ip" : "ip"]
+      : undefined;
 
     const transport =
       asString(row.transport) ||
@@ -1323,6 +1423,7 @@ export function normalizeWanTunnelsRow(
       ...(ifaceAliases.length ? { ifaceAliases } : {}),
       ...(srcAliases.length ? { srcAliases } : {}),
       ...(dstAliases.length ? { dstAliases } : {}),
+      ...(localIpFields ? { localIpFields } : {}),
       isStateChangeEvent,
       stateChangeKind: stateDown ? "attention" : "info",
       ...(bytes !== undefined ? { bytes } : {}),
@@ -1741,16 +1842,18 @@ export function buildWanTunnelsAnalysis(options: {
   const srcUnsupportedOutcomes = outcomes.filter(isSrcUnsupportedOutcome);
   const anySrcUnsupported =
     unsearchedSrcFamilies.length > 0 || srcUnsupportedOutcomes.length > 0;
+  const isCapped = capped || outcomes.some((o) => Boolean(o.capped));
   const anyCappedOutcome =
-    capped ||
-    outcomes.some(
-      (o) =>
-        Boolean(o.capped) ||
-        (o.state === "partial" && !isSrcUnsupportedOutcome(o)),
-    );
+    isCapped ||
+    outcomes.some((o) => o.state === "partial" && !isSrcUnsupportedOutcome(o));
   const anyPartialOutcome = outcomes.some((o) => o.state === "partial");
   const anyDegraded = anyBlocked || anyUnavailable;
-  const anyPartial = anyPartialOutcome || capped || anyDegraded;
+  const anyPartial = anyPartialOutcome || isCapped || anyDegraded;
+  const allUnqualified =
+    events.length > 0 &&
+    events.every(({ event }) =>
+      UNQUALIFIED_WAN_FAMILIES.has(event.sourceFamily),
+    );
 
   const unsearchedSrcLabels = [
     ...new Set(unsearchedSrcFamilies.map((f) => SOURCE_FAMILY_LABELS[f])),
@@ -1886,6 +1989,7 @@ export function buildWanTunnelsAnalysis(options: {
       ev.transport,
       ev.tunnelName,
       ev.sourceFamily,
+      entry.indexName,
     );
     const existing = groups.get(id);
     if (existing) {
@@ -1922,11 +2026,12 @@ export function buildWanTunnelsAnalysis(options: {
       .map((e) => e.jitterMs)
       .filter((v): v is number => v !== undefined);
 
-    // Group counter & state sequences per device so multi-device tunnels do not
-    // merge independent counters, and treat counter decreases as resets (summing positive deltas).
+    // Group counter & state sequences per device+local+remote+sourcetype so
+    // multi-peer/multi-sourcetype tunnels do not interleave independent counters,
+    // and treat counter decreases as counter resets (adding `curr` since reset).
     const eventsByDevice = new Map<string, NormalizedWanTunnelEvent[]>();
     for (const ev of orderedEvents) {
-      const devKey = `${ev.device}\0${ev.localSystemIp ?? ""}`;
+      const devKey = `${ev.device}\0${ev.localSystemIp ?? ""}\0${ev.remoteSystemIp ?? ""}\0${ev.sourcetype}`;
       const list = eventsByDevice.get(devKey) ?? [];
       list.push(ev);
       eventsByDevice.set(devKey, list);
@@ -1955,8 +2060,14 @@ export function buildWanTunnelsAnalysis(options: {
           counterDeltaSum += delta;
           flapSamples.push({ timestamp: ev.timestamp, value: delta });
           transitionEventSet.add(ev);
+        } else if (curr < prevCounter) {
+          // Counter reset: add flaps recorded since reset (`curr`)
+          counterDeltaSum += curr;
+          flapSamples.push({ timestamp: ev.timestamp, value: curr });
+          if (curr > 0) {
+            transitionEventSet.add(ev);
+          }
         } else {
-          // Decrease (counter reset) or unchanged -> 0 delta, advance baseline
           flapSamples.push({ timestamp: ev.timestamp, value: 0 });
         }
         prevCounter = curr;
@@ -2085,6 +2196,8 @@ export function buildWanTunnelsAnalysis(options: {
           ? `Primary SLA metrics (loss, latency, jitter) not collected; state is ${observedStates.join(", ")}.`
           : "Primary SLA metrics (loss, latency, jitter) not collected by this source.",
       );
+    } else if (anyPartial || UNQUALIFIED_WAN_FAMILIES.has(group.sourceFamily)) {
+      status = "unknown";
     } else {
       status = "ok";
     }
@@ -2104,6 +2217,31 @@ export function buildWanTunnelsAnalysis(options: {
           .filter((ip): ip is string => Boolean(ip)),
       ),
     ];
+    const siteFieldEvents = group.events.filter(
+      (e) => e.siteFields !== undefined,
+    );
+    const siteFields = siteFieldEvents.length
+      ? siteFieldEvents.some((e) => e.siteFields!.length === 0)
+        ? []
+        : [...new Set(siteFieldEvents.flatMap((e) => e.siteFields!))]
+      : undefined;
+    const transportFieldEvents = group.events.filter(
+      (e) => e.transportFields !== undefined,
+    );
+    const transportFields = transportFieldEvents.length
+      ? transportFieldEvents.some((e) => e.transportFields!.length === 0)
+        ? []
+        : [...new Set(transportFieldEvents.flatMap((e) => e.transportFields!))]
+      : undefined;
+    const primaryLocalIp = localSystemIps[0];
+    const localIpFieldEvents = primaryLocalIp
+      ? group.events.filter(
+          (e) => e.localSystemIp === primaryLocalIp && e.localIpFields?.length,
+        )
+      : [];
+    const localIpFields = localIpFieldEvents.length
+      ? [...new Set(localIpFieldEvents.flatMap((e) => e.localIpFields!))]
+      : undefined;
     const sourcetypes = [...new Set(group.events.map((e) => e.sourcetype))];
     const nativeDetails = [
       ...new Set(group.events.flatMap((e) => e.nativeDetails)),
@@ -2129,6 +2267,9 @@ export function buildWanTunnelsAnalysis(options: {
       devices,
       localSystemIps,
       remoteSystemIps,
+      ...(siteFields !== undefined ? { siteFields } : {}),
+      ...(transportFields !== undefined ? { transportFields } : {}),
+      ...(localIpFields !== undefined ? { localIpFields } : {}),
       sourcetypes,
       nativeDetails,
       indexName: group.indexName,
@@ -2225,8 +2366,23 @@ export function buildWanTunnelsAnalysis(options: {
     "sum",
   );
 
-  const capPrefix = capped ? "≥ " : "";
-  const capHintSuffix = capped ? " (lower bound; sample capped)" : "";
+  const capPrefix = isCapped ? "≥ " : "";
+  const capHintSuffix = isCapped ? " (lower bound; sample capped)" : "";
+  const lossRowsAllUnqualified =
+    lossValues.length > 0 &&
+    rows
+      .filter((r) => r.lossPct !== undefined)
+      .every((r) => UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily));
+  const latencyRowsAllUnqualified =
+    latencyValues.length > 0 &&
+    rows
+      .filter((r) => r.latencyMs !== undefined)
+      .every((r) => UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily));
+  const flapRowsAllUnqualified =
+    flapValues.length > 0 &&
+    rows
+      .filter((r) => r.flapCount !== undefined)
+      .every((r) => UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily));
 
   const kpis: ProtocolKpi[] = [
     {
@@ -2242,12 +2398,12 @@ export function buildWanTunnelsAnalysis(options: {
       status:
         breachedRows.length > 0
           ? "attention"
-          : capped
-            ? "unknown"
-            : coveredRows.length > 0
-              ? "ok"
-              : "not_covered",
-      ...(capped
+          : coveredRows.length > 0
+            ? anyPartial || allUnqualified
+              ? "unknown"
+              : "ok"
+            : "not_covered",
+      ...(isCapped
         ? { hint: `Tunnels breaching SLA thresholds${capHintSuffix}` }
         : {}),
       ...(breachSpark.length ? { sparkline: breachSpark } : {}),
@@ -2265,10 +2421,10 @@ export function buildWanTunnelsAnalysis(options: {
           ? "not_covered"
           : peakLoss >= thresholds.lossWarnPct
             ? "attention"
-            : capped
+            : anyPartial || lossRowsAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped && peakLoss !== undefined
+      ...(isCapped && peakLoss !== undefined
         ? { hint: `Peak packet loss observed${capHintSuffix}` }
         : {}),
       ...(lossSpark.length ? { sparkline: lossSpark } : {}),
@@ -2286,10 +2442,10 @@ export function buildWanTunnelsAnalysis(options: {
           ? "not_covered"
           : peakLatency >= thresholds.latencyWarnMs
             ? "attention"
-            : capped
+            : anyPartial || latencyRowsAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped && peakLatency !== undefined
+      ...(isCapped && peakLatency !== undefined
         ? { hint: `Peak tunnel latency observed${capHintSuffix}` }
         : {}),
       ...(latencySpark.length ? { sparkline: latencySpark } : {}),
@@ -2309,10 +2465,10 @@ export function buildWanTunnelsAnalysis(options: {
           ? "not_covered"
           : totalFlaps >= thresholds.flapWarnCount
             ? "attention"
-            : capped
+            : anyPartial || flapRowsAllUnqualified
               ? "unknown"
               : "ok",
-      ...(capped && totalFlaps !== undefined
+      ...(isCapped && totalFlaps !== undefined
         ? { hint: `Tunnel flap count observed${capHintSuffix}` }
         : {}),
       ...(flapSpark.length ? { sparkline: flapSpark } : {}),
@@ -2386,12 +2542,15 @@ export function buildWanTunnelsAnalysis(options: {
   for (const groupRows of cellGroups.values()) {
     const lead = groupRows[0];
     const hasAttention = groupRows.some((r) => r.attention);
+    const hasUnknown = groupRows.some((r) => r.status === "unknown");
     const hasOk = groupRows.some((r) => r.status === "ok");
     const cellStatus: ProtocolStatus = hasAttention
       ? "attention"
-      : hasOk
-        ? "ok"
-        : "not_covered";
+      : hasUnknown
+        ? "unknown"
+        : hasOk
+          ? "ok"
+          : "not_covered";
 
     let cellValue: string;
     if (cellStatus === "attention") {
@@ -2418,13 +2577,17 @@ export function buildWanTunnelsAnalysis(options: {
       } else {
         cellValue = "Degraded";
       }
-    } else if (cellStatus === "ok") {
+    } else if (cellStatus === "ok" || cellStatus === "unknown") {
       if (lead.latencyMs !== undefined) {
         cellValue = `${formatSlaValue(lead.latencyMs)} ms`;
       } else if (lead.lossPct !== undefined) {
         cellValue = `${formatSlaValue(lead.lossPct)}%`;
-      } else {
+      } else if (lead.jitterMs !== undefined) {
         cellValue = `${formatSlaValue(lead.jitterMs)} ms`;
+      } else if (lead.flapCount !== undefined) {
+        cellValue = `${formatCount(lead.flapCount)} ${lead.flapCount === 1 ? "flap" : "flaps"}`;
+      } else {
+        cellValue = "Unverified";
       }
     } else {
       cellValue = "Not covered";
@@ -2459,12 +2622,13 @@ export function buildWanTunnelsAnalysis(options: {
 
   const timelineEvents: ProtocolTimelineEvent[] = timelineCandidates
     .slice(0, 64)
-    .map(({ event }, idx) => {
+    .map(({ event, indexName }, idx) => {
       const rowId = makeWanTunnelRowId(
         event.site,
         event.transport,
         event.tunnelName,
         event.sourceFamily,
+        indexName,
       );
       const isBreach =
         (event.lossPct !== undefined &&
@@ -2559,9 +2723,6 @@ export function buildWanTunnelsAnalysis(options: {
     verdictStatus = "not_covered";
   }
 
-  const allUnqualified =
-    rows.length > 0 &&
-    rows.every((r) => UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily));
   const anyUnqualified = rows.some((r) =>
     UNQUALIFIED_WAN_FAMILIES.has(r.sourceFamily),
   );
@@ -2591,7 +2752,9 @@ export function buildWanTunnelsAnalysis(options: {
     ? "attention"
     : coveredRows.length === 0 && breachedRows.length === 0
       ? "not_covered"
-      : "ok";
+      : allUnqualified
+        ? "unknown"
+        : "ok";
   const activeCount = outcomes.filter(
     (o) =>
       o.state === "complete" ||
@@ -2623,7 +2786,7 @@ export function buildWanTunnelsAnalysis(options: {
     matrixCells,
     timelineEvents,
     outcomes,
-    capped,
+    capped: isCapped,
     ...(anyPartial
       ? {
           bannerState: "partial" as const,

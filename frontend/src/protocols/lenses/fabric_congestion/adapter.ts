@@ -1497,6 +1497,7 @@ interface CounterDeltaResult {
   value?: number;
   reset: boolean;
   singleSample?: boolean;
+  missingEntityKey?: boolean;
 }
 
 /**
@@ -1504,6 +1505,8 @@ interface CounterDeltaResult {
  * polls when >= 2 polls exist). A single counter sample cannot establish a
  * window delta and returns `{ value: undefined, reset: false, singleSample: true }`
  * so lifetime counters are never treated as new events in the UTC window.
+ * Counter samples missing an entity key (`interfaceOrQueue`) are skipped rather
+ * than merged under `""` so distinct entities cannot interleave into false resets.
  * If any chronological step decreases (counter reset), treats it as a reset
  * and uses the post-reset latest value with `reset: true`.
  */
@@ -1515,15 +1518,22 @@ function computeGroupCounterDelta(
     string,
     { timestamp: number; idx: number; value: number }[]
   >();
+  let anyMissingEntityKey = false;
   events.forEach((ev, idx) => {
     const val = extract(ev);
     if (val === undefined) return;
-    const key = ev.interfaceOrQueue ?? "";
-    const list = byEntity.get(key) ?? [];
+    if (!ev.interfaceOrQueue) {
+      anyMissingEntityKey = true;
+      return;
+    }
+    const list = byEntity.get(ev.interfaceOrQueue) ?? [];
     list.push({ timestamp: ev.timestamp, idx, value: val });
-    byEntity.set(key, list);
+    byEntity.set(ev.interfaceOrQueue, list);
   });
-  if (byEntity.size === 0) return undefined;
+  if (byEntity.size === 0 && !anyMissingEntityKey) return undefined;
+  if (byEntity.size === 0) {
+    return { value: undefined, reset: false, missingEntityKey: true };
+  }
 
   let total = 0;
   let anyReset = false;
@@ -1551,12 +1561,18 @@ function computeGroupCounterDelta(
     }
   }
   if (!hasMultiSample) {
-    return { value: undefined, reset: false, singleSample: true };
+    return {
+      value: undefined,
+      reset: false,
+      ...(anySingleSample ? { singleSample: true } : {}),
+      ...(anyMissingEntityKey ? { missingEntityKey: true } : {}),
+    };
   }
   return {
     value: total,
     reset: anyReset,
     ...(anySingleSample ? { singleSample: true } : {}),
+    ...(anyMissingEntityKey ? { missingEntityKey: true } : {}),
   };
 }
 
@@ -1737,6 +1753,7 @@ export function buildFabricCongestionAnalysis(options: {
 
   const rows: FabricCongestionRow[] = [];
   const singleSampleRowIds = new Set<string>();
+  const missingEntityRowIds = new Set<string>();
   for (const group of groups.values()) {
     const pfcRes = computeGroupCounterDelta(group.events, (e) => e.pfcCount);
     const ecnRes = computeGroupCounterDelta(group.events, (e) => e.ecnCount);
@@ -1781,8 +1798,18 @@ export function buildFabricCongestionAnalysis(options: {
       pauseRes?.singleSample ||
       dropsRes?.singleSample,
     );
+    const anyMissingEntityKey = Boolean(
+      pfcRes?.missingEntityKey ||
+      ecnRes?.missingEntityKey ||
+      b2bRes?.missingEntityKey ||
+      pauseRes?.missingEntityKey ||
+      dropsRes?.missingEntityKey,
+    );
     if (anySingleSampleCounter) {
       singleSampleRowIds.add(group.id);
+    }
+    if (anyMissingEntityKey) {
+      missingEntityRowIds.add(group.id);
     }
 
     const hasCongestionTelemetry = group.events.some(
@@ -1805,7 +1832,11 @@ export function buildFabricCongestionAnalysis(options: {
       status = "not_covered";
     } else if (anyFlagged) {
       status = "attention";
-    } else if (anyCounterReset || anySingleSampleCounter) {
+    } else if (
+      anyCounterReset ||
+      anySingleSampleCounter ||
+      anyMissingEntityKey
+    ) {
       status = "unknown";
     } else {
       status = "ok";
@@ -1818,7 +1849,7 @@ export function buildFabricCongestionAnalysis(options: {
       group.events[0];
 
     const hasUnknownCounterDelta =
-      (anySingleSampleCounter || anyCounterReset) &&
+      (anySingleSampleCounter || anyCounterReset || anyMissingEntityKey) &&
       pfcCount === undefined &&
       ecnCount === undefined &&
       b2bZeroCount === undefined &&
@@ -1890,6 +1921,10 @@ export function buildFabricCongestionAnalysis(options: {
       rowReasons.push(
         "Counter reset detected during window; pre-reset delta is unknown (using post-reset latest value).",
       );
+    } else if (anyMissingEntityKey) {
+      rowReasons.push(
+        "Counter entity identity (interface or queue) is missing; window delta cannot be computed without interleaving series (delta unknown).",
+      );
     } else if (anySingleSampleCounter) {
       rowReasons.push(
         "Single counter sample observed; two or more polls are required to compute a window delta (delta unknown).",
@@ -1907,6 +1942,11 @@ export function buildFabricCongestionAnalysis(options: {
     if (anySingleSampleCounter && anyFlagged) {
       rowReasons.push(
         "Some counter entities had only a single sample; their window delta is unknown.",
+      );
+    }
+    if (anyMissingEntityKey && (anyFlagged || anyCounterReset)) {
+      rowReasons.push(
+        "Some counter samples lacked an interface or queue identity; their window delta was skipped (unknown).",
       );
     }
     if (group.unqualified) {
@@ -2173,9 +2213,11 @@ export function buildFabricCongestionAnalysis(options: {
     const lead = groupRows[0];
     const rowStatus = groupRows.some((r) => r.status === "attention")
       ? "attention"
-      : groupRows.some((r) => r.status === "ok")
-        ? "ok"
-        : "not_covered";
+      : groupRows.some((r) => r.status === "unknown")
+        ? "unknown"
+        : groupRows.some((r) => r.status === "ok")
+          ? "ok"
+          : "not_covered";
     const totalVal = sumDefined(groupRows.map((r) => r.signalCount));
     const cellValue =
       rowStatus === "not_covered"
@@ -2239,6 +2281,9 @@ export function buildFabricCongestionAnalysis(options: {
   const anySingleSampleGroup = unknownRows.some((r) =>
     singleSampleRowIds.has(r.id),
   );
+  const anyMissingKeyGroup = unknownRows.some((r) =>
+    missingEntityRowIds.has(r.id),
+  );
 
   let verdict: string;
   let verdictStatus: ProtocolStatus;
@@ -2252,9 +2297,11 @@ export function buildFabricCongestionAnalysis(options: {
     verdict = `Fabric congestion or elevated counters detected across ${flaggedRows.length} ${noun} (${domains.join(", ")}).`;
     verdictStatus = "attention";
   } else if (unknownRows.length > 0) {
-    verdict = anySingleSampleGroup
-      ? `Single counter sample on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; two or more polls are required to compute a window delta.`
-      : `Counter reset detected on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; pre-reset delta is unknown.`;
+    verdict = anyMissingKeyGroup
+      ? `Counter entity identity missing on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; window delta is unknown.`
+      : anySingleSampleGroup
+        ? `Single counter sample on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; two or more polls are required to compute a window delta.`
+        : `Counter reset detected on ${unknownRows.length} fabric ${unknownRows.length === 1 ? "subsystem" : "subsystems"}; pre-reset delta is unknown.`;
     verdictStatus = "unknown";
   } else if (coveredRows.length > 0) {
     const uncovNote =

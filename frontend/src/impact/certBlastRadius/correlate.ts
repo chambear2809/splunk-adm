@@ -22,6 +22,7 @@ import type {
   DependentAppImpact,
   NormalizedCertRecord,
   PresentingIdentity,
+  UnavailableCertSource,
   UnqualifiedCertSource,
 } from "./types";
 
@@ -706,6 +707,7 @@ export interface CorrelateCertBlastRadiusOptions {
   thresholds?: Partial<CertBlastRadiusThresholds>;
   referenceEpoch?: number;
   unqualifiedSources?: readonly UnqualifiedCertSource[];
+  unavailableSources?: readonly UnavailableCertSource[];
   capped?: boolean;
 }
 
@@ -835,6 +837,7 @@ export function correlateCertBlastRadius(
     (i) => i.severity === "not_covered",
   ).length;
   const unqualifiedSources = [...unqualifiedMap.values()];
+  const unavailableSources = [...(options.unavailableSources ?? [])];
 
   const affectedAppSet = new Set<string>();
   const affectedVipSet = new Set<string>();
@@ -858,8 +861,11 @@ export function correlateCertBlastRadius(
 
   const coverage =
     coveredCount === 0
-      ? "not_covered"
+      ? unavailableSources.length > 0
+        ? "unknown"
+        : "not_covered"
       : unqualifiedSources.length > 0 ||
+          unavailableSources.length > 0 ||
           notCoveredCount > 0 ||
           options.capped === true
         ? "partial"
@@ -873,6 +879,11 @@ export function correlateCertBlastRadius(
       `Unqualified certificate sources (not_covered): ${unqualifiedSources.map((u) => u.source).join(", ")}.`,
     );
   }
+  if (unavailableSources.length > 0) {
+    caveats.push(
+      `Unavailable certificate sources (query failed/timed out — status unknown): ${unavailableSources.map((u) => u.source).join(", ")}.`,
+    );
+  }
   if (items.some((i) => i.cert.source === "cisco_ise")) {
     caveats.push(
       "Cisco ISE 802.1X overview excludes user/endpoint identity fields (row expansion only).",
@@ -880,14 +891,17 @@ export function correlateCertBlastRadius(
   }
 
   const summary =
-    coverage === "not_covered"
-      ? "Certificate expiration telemetry is not covered: no qualified certificate validity events were observed in the selected scope (does not indicate zero expiring certificates)."
-      : `Observed ${coveredCount} certificate(s): ${critical} critical (<=${thresholds.criticalDays}d or expired), ${warning} warning (<=${thresholds.warningDays}d), ${info} info; ${affectedAppSet.size} dependent app(s) on the map for critical/warning certificates.`;
+    coverage === "unknown"
+      ? "Certificate expiration telemetry is unknown: qualified certificate source query failed or timed out (cannot determine expiration status)."
+      : coverage === "not_covered"
+        ? "Certificate expiration telemetry is not covered: no qualified certificate validity events were observed in the selected scope (does not indicate zero expiring certificates)."
+        : `Observed ${coveredCount} certificate(s): ${critical} critical (<=${thresholds.criticalDays}d or expired), ${warning} warning (<=${thresholds.warningDays}d), ${info} info; ${affectedAppSet.size} dependent app(s) on the map for critical/warning certificates.`;
 
   return {
     coverage,
     items,
     unqualifiedSources,
+    unavailableSources,
     counts: {
       critical,
       warning,

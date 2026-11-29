@@ -574,10 +574,10 @@ export function normalizeCiscoOsDeviceRows(
       const limitations: string[] = [
         "OTel cisco_os receiver is alpha/development stability and UNQUALIFIED against a live Splunk feed.",
       ];
-      if (
+      const hasWithheldUtilization =
         (acc.cpuRaw !== undefined && cpu.basis === "unreported") ||
-        (acc.memRaw !== undefined && mem.basis === "unreported")
-      ) {
+        (acc.memRaw !== undefined && mem.basis === "unreported");
+      if (hasWithheldUtilization) {
         limitations.push(
           "Utilization metric omitted an explicit unit (% or 1/ratio); raw value withheld rather than guessing percent vs ratio.",
         );
@@ -596,12 +596,15 @@ export function normalizeCiscoOsDeviceRows(
       } else if (
         up === null &&
         cpu.pct === undefined &&
-        mem.pct === undefined
+        mem.pct === undefined &&
+        !hasWithheldUtilization
       ) {
         status = "not_covered";
         limitations.push(
           "No cisco.device.up or utilization metrics were reported for this host.",
         );
+      } else if (hasWithheldUtilization) {
+        status = "unknown";
       }
 
       return {
@@ -670,6 +673,8 @@ export function normalizeCiscoOsInterfaceRows(
     OTEL_NETWORK_DEFAULT_MAX_ROWS,
   );
 
+  type CounterSample = { time?: number; value: number };
+
   type IfAcc = {
     device: string;
     host: string;
@@ -683,6 +688,12 @@ export function normalizeCiscoOsInterfaceRows(
     txDropsRate?: number;
     rxPacketsRate?: number;
     txPacketsRate?: number;
+    rxBytesSamples: CounterSample[];
+    txBytesSamples: CounterSample[];
+    inErrorsSamples: CounterSample[];
+    outErrorsSamples: CounterSample[];
+    rxDropsSamples: CounterSample[];
+    txDropsSamples: CounterSample[];
     counterResetDetected: boolean;
     lastSampleTime?: number;
   };
@@ -725,6 +736,12 @@ export function normalizeCiscoOsInterfaceRows(
       host,
       interface: iface,
       operState: "unknown",
+      rxBytesSamples: [],
+      txBytesSamples: [],
+      inErrorsSamples: [],
+      outErrorsSamples: [],
+      rxDropsSamples: [],
+      txDropsSamples: [],
       counterResetDetected: false,
     };
 
@@ -813,31 +830,117 @@ export function normalizeCiscoOsInterfaceRows(
         recordClamped(clean.packets_rate, (v) => (acc.txPacketsRate = v));
       }
 
-      recordClamped(
+      const recordCumulativeSample = (
+        val: unknown,
+        target: CounterSample[],
+      ): void => {
+        if (val === undefined || val === null || val === "") return;
+        const numeric = finiteNumber(val);
+        if (numeric === undefined) return;
+        if (numeric < 0) {
+          acc.counterResetDetected = true;
+          return;
+        }
+        target.push({ time: sampleTime, value: numeric });
+      };
+
+      recordCumulativeSample(
         pickFirst(clean, "rx_bytes", "in_octets"),
-        (v) => (acc.rxBytesRate = v),
+        acc.rxBytesSamples,
       );
-      recordClamped(
+      recordCumulativeSample(
         pickFirst(clean, "tx_bytes", "out_octets"),
-        (v) => (acc.txBytesRate = v),
+        acc.txBytesSamples,
       );
-      recordClamped(clean.in_errors, (v) => (acc.inErrorsRate = v));
-      recordClamped(clean.out_errors, (v) => (acc.outErrorsRate = v));
-      recordClamped(
+      recordCumulativeSample(clean.in_errors, acc.inErrorsSamples);
+      recordCumulativeSample(clean.out_errors, acc.outErrorsSamples);
+      recordCumulativeSample(
         pickFirst(clean, "rx_drops", "in_discards"),
-        (v) => (acc.rxDropsRate = v),
+        acc.rxDropsSamples,
       );
-      recordClamped(
+      recordCumulativeSample(
         pickFirst(clean, "tx_drops", "out_discards"),
-        (v) => (acc.txDropsRate = v),
+        acc.txDropsSamples,
       );
     }
 
     grouped.set(key, acc);
   }
 
+  const computeDeltaRate = (
+    samples: readonly CounterSample[],
+    acc: IfAcc,
+  ): { rate?: number; singleSampleOnly: boolean } => {
+    if (samples.length === 0) return { singleSampleOnly: false };
+    const timed = samples
+      .filter((s): s is { time: number; value: number } => s.time !== undefined)
+      .sort((a, b) => a.time - b.time);
+    if (timed.length < 2) {
+      return { singleSampleOnly: true };
+    }
+    const first = timed[0];
+    const last = timed[timed.length - 1];
+    if (last.time <= first.time) {
+      return { singleSampleOnly: true };
+    }
+    for (let i = 1; i < timed.length; i++) {
+      if (timed[i].value < timed[i - 1].value) {
+        acc.counterResetDetected = true;
+        return { singleSampleOnly: false };
+      }
+    }
+    const delta = last.value - first.value;
+    const elapsed = last.time - first.time;
+    return {
+      rate: Math.round((delta / elapsed) * 1000) / 1000,
+      singleSampleOnly: false,
+    };
+  };
+
   const allRows: CiscoOsInterfaceRow[] = Array.from(grouped.values()).map(
     (acc) => {
+      let hasSingleSampleCumulative = false;
+      const resolveCumulative = (
+        existingRate: number | undefined,
+        samples: readonly CounterSample[],
+        assign: (v: number) => void,
+      ) => {
+        if (existingRate !== undefined) return;
+        const res = computeDeltaRate(samples, acc);
+        if (res.rate !== undefined) assign(res.rate);
+        if (res.singleSampleOnly) hasSingleSampleCumulative = true;
+      };
+      resolveCumulative(
+        acc.rxBytesRate,
+        acc.rxBytesSamples,
+        (v) => (acc.rxBytesRate = v),
+      );
+      resolveCumulative(
+        acc.txBytesRate,
+        acc.txBytesSamples,
+        (v) => (acc.txBytesRate = v),
+      );
+      resolveCumulative(
+        acc.inErrorsRate,
+        acc.inErrorsSamples,
+        (v) => (acc.inErrorsRate = v),
+      );
+      resolveCumulative(
+        acc.outErrorsRate,
+        acc.outErrorsSamples,
+        (v) => (acc.outErrorsRate = v),
+      );
+      resolveCumulative(
+        acc.rxDropsRate,
+        acc.rxDropsSamples,
+        (v) => (acc.rxDropsRate = v),
+      );
+      resolveCumulative(
+        acc.txDropsRate,
+        acc.txDropsSamples,
+        (v) => (acc.txDropsRate = v),
+      );
+
       const missingDirections: Array<"receive" | "transmit"> = [];
       if (acc.rxBytesRate === undefined) missingDirections.push("receive");
       if (acc.txBytesRate === undefined) missingDirections.push("transmit");
@@ -851,7 +954,12 @@ export function normalizeCiscoOsInterfaceRows(
       ];
       if (acc.counterResetDetected) {
         limitations.push(
-          "Negative rate() detected (device reboot or counter wrap); negative value withheld rather than emitting 0.",
+          "Negative rate() or counter decrease detected (device reboot or counter wrap); negative value withheld rather than emitting 0.",
+        );
+      }
+      if (hasSingleSampleCumulative) {
+        limitations.push(
+          "Cumulative interface counter(s) received without >=2 timestamped samples to compute a window delta rate; raw lifetime totals withheld from rate fields.",
         );
       }
       if (missingDirections.length > 0) {
@@ -863,6 +971,8 @@ export function normalizeCiscoOsInterfaceRows(
       let status: OtelNormalizedStatus = "ok";
       if (acc.operState === "down" || hasErrors || hasDrops) {
         status = "attention";
+      } else if (hasSingleSampleCumulative) {
+        status = "unknown";
       } else if (
         acc.counterResetDetected ||
         missingDirections.length > 0 ||

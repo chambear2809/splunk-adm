@@ -5,6 +5,7 @@ import {
   literal,
   normalizeIp,
   routingScope,
+  splQuoted,
   type EvidenceSelection,
   type EvidenceWindow,
 } from "../data/evidence";
@@ -114,9 +115,9 @@ export function baseSearch(
 
 /** A JavaScript-compatible PCRE subset, emitted as an SPL `rex` string. */
 export function splRex(pattern: string, field = "_raw"): string {
-  if (!/^[a-z_]{1,32}$/.test(field) || pattern.includes("\\\\"))
+  if (!/^[a-z_]{1,32}$/.test(field))
     throw new Error("Invalid extraction pattern.");
-  return "| rex field=" + field + ' "' + pattern.replace(/"/g, '\\"') + '"';
+  return "| rex field=" + field + " " + splQuoted(pattern);
 }
 
 export function lateWindow(

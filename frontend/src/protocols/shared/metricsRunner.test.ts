@@ -368,7 +368,7 @@ describe("metricsRunner bounded | mstats contract", () => {
     );
   });
 
-  it("marks empty mstats results as blocked when the metrics index visibility probe returns 0 rows", async () => {
+  it("marks empty mstats results as unavailable (never blocked) when the metrics index visibility probe returns 0 rows", async () => {
     resetMetricsIndexVisibilityCache();
     try {
       const queries: string[] = [];
@@ -380,7 +380,7 @@ describe("metricsRunner bounded | mstats contract", () => {
           return Promise.resolve({ rows: [], warnings: [], errors: [] });
         }),
       };
-      const blocked = await runBoundedMetricsSummary(invisibleClient, {
+      const unavailable = await runBoundedMetricsSummary(invisibleClient, {
         lens: "interface_health",
         profile: { ...PROFILE, index: "hidden_metrics" },
         metrics: [
@@ -395,8 +395,9 @@ describe("metricsRunner bounded | mstats contract", () => {
         latest: NOW,
         signal: new AbortController().signal,
       });
-      expect(blocked.outcome.state).toBe("blocked");
-      expect(blocked.outcome.detail).toContain("hidden_metrics");
+      expect(unavailable.outcome.state).toBe("unavailable");
+      expect(unavailable.outcome.state).not.toBe("blocked");
+      expect(unavailable.outcome.detail).toContain("hidden_metrics");
       expect(
         queries.some((q) =>
           q.includes("/services/data/indexes datatype=metric"),

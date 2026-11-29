@@ -123,7 +123,6 @@ function projectFixtureRows(
           "201012",
           "202010",
           "202011",
-          "305005",
           "305006",
           "321001",
         ]);
@@ -359,7 +358,13 @@ function projectFixtureRows(
           ? "Sum"
           : spath(body, "Maximum") !== undefined
             ? "Maximum"
-            : undefined;
+            : spath(body, "Average") !== undefined
+              ? "Average"
+              : spath(body, "Minimum") !== undefined
+                ? "Minimum"
+                : spath(body, "SampleCount") !== undefined
+                  ? "SampleCount"
+                  : undefined;
       const unit = spath(body, "unit") ?? spath(body, "Unit");
       const sourceMatch =
         ns === "AWS/NATGateway" &&
@@ -484,7 +489,7 @@ describe("nat_saturation SPL contracts, mstats builder, and fail-closed gates", 
       Exclude<NatSaturationSource, "sc4snmp_session">,
       string[]
     > = {
-      asa_nat: ['"202010"', '"305005"'],
+      asa_nat: ['"202010"', '"305006"'],
       pan_session: ['"nat-pool-exhausted"', '"resources-unavailable"'],
       fortigate_session: ['"0100022800"', '"0100040704"'],
       f5_snat: ['"01010029"', '"snat_pool"'],
@@ -1034,7 +1039,23 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
     expect(epochNormalized.rejected).toBe(0);
     expect(epochNormalized.records[0].eventTime).toBeCloseTo(BASE + 120.25);
 
-    // F6: ASA 305005 / 202010 with IP/port (10.40.1.15/51422) and no pool/limit phrase never extracts 15/51422
+    // F6: ASA 202010 with IP/port (10.40.1.15/51422) and no pool/limit phrase never extracts 15/51422;
+    // ASA 305005 ("No translation group found") is excluded as a NAT config miss, not exhaustion.
+    const asaSpl305005 = buildNatSaturationSearch("asa_nat", config, selection);
+    expect(asaSpl305005).not.toContain('"305005"');
+    expect(
+      projectFixtureRows("asa_nat", [
+        {
+          time: BASE + 120,
+          host: "asa-edge-01",
+          index: "nat_saturation",
+          sourcetype: "cisco:asa",
+          event:
+            "%ASA-3-305005: No translation group found for tcp src inside:10.40.1.15/51422 dst outside:198.51.100.20/443",
+        },
+      ]),
+    ).toHaveLength(0);
+
     const bogusAsaRows = projectFixtureRows("asa_nat", [
       {
         time: BASE + 120,
@@ -1042,7 +1063,7 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
         index: "nat_saturation",
         sourcetype: "cisco:asa",
         event:
-          "%ASA-3-305005: No translation group found for tcp src inside:10.40.1.15/51422 dst outside:198.51.100.20/443",
+          "%ASA-3-202010: NAT failed for tcp src inside:10.40.1.15/51422 dst outside:198.51.100.20/443",
       },
     ]);
     expect(bogusAsaRows[0].nat_active_count).toBeUndefined();
@@ -1056,6 +1077,61 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
         config,
       ).rejected,
     ).toBe(1);
+
+    // Passing a forged 305005 row directly to normalizeNatSaturationEventEvidence is also rejected
+    const [validAsaRow] = projectFixtureRows(
+      "asa_nat",
+      envelopes("asa_nat.ndjson"),
+    );
+    expect(
+      normalizeNatSaturationEventEvidence(
+        ASA_NAT_CONTRACT,
+        [{ ...validAsaRow, nat_msg_id: "305005" }],
+        selection,
+        config,
+      ).rejected,
+    ).toBe(1);
+
+    // AWS NATGW statistic validation: Minimum=0 or SampleCount=5 on ErrorPortAllocation -> unknown (never ok/attention)
+    const awsValidRows = projectFixtureRows(
+      "aws_natgw",
+      envelopes("aws_natgw.ndjson"),
+    );
+    const awsBadStats = normalizeNatSaturationEventEvidence(
+      AWS_NATGW_CONTRACT,
+      [
+        {
+          ...awsValidRows[0],
+          nat_metric_value: "0",
+          nat_error_count: "0",
+          nat_statistic: "Minimum",
+        },
+        {
+          ...awsValidRows[0],
+          nat_metric_value: "5",
+          nat_error_count: "5",
+          nat_statistic: "SampleCount",
+        },
+        {
+          ...awsValidRows[1],
+          nat_metric_value: "1",
+          nat_active_count: "1",
+          nat_limit: "55000",
+          nat_statistic: "SampleCount",
+        },
+      ],
+      selection,
+      config,
+    );
+    expect(awsBadStats.rejected).toBe(0);
+    expect(awsBadStats.records.map((r) => r.status)).toEqual([
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
+    expect(awsBadStats.records[0].errorCount).toBeUndefined();
+    expect(awsBadStats.records[1].errorCount).toBeUndefined();
+    expect(awsBadStats.records[2].activeCount).toBeUndefined();
 
     // F4 & F11: AWS NATGW SPL prefers Maximum for ActiveConnectionCount, Sum for ErrorPortAllocation, and never projects connection_limit/port_limit
     const awsSpl = buildNatSaturationSearch("aws_natgw", config, selection);

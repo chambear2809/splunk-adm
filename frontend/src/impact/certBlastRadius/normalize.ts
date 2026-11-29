@@ -80,6 +80,9 @@ function asFiniteNumber(value: unknown): number | undefined {
   return undefined;
 }
 
+const ZONELESS_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?)?$/;
+
 function asEpochSeconds(value: unknown): number | undefined {
   const num = asFiniteNumber(value);
   if (num !== undefined && num > 0) {
@@ -87,7 +90,32 @@ function asEpochSeconds(value: unknown): number | undefined {
     return num > 100_000_000_000 ? Math.floor(num / 1000) : Math.floor(num);
   }
   if (typeof value === "string" && value.trim()) {
-    const parsedMs = Date.parse(value.trim());
+    const trimmed = value.trim();
+    const match = ZONELESS_DATE_RE.exec(trimmed);
+    if (match) {
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const hour = match[4] ? Number(match[4]) : 0;
+      const minute = match[5] ? Number(match[5]) : 0;
+      const second = match[6] ? Number(match[6]) : 0;
+      const ms = match[7] ? Number(match[7].slice(0, 3).padEnd(3, "0")) : 0;
+      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+      const check = new Date(utcMs);
+      if (
+        check.getUTCFullYear() === year &&
+        check.getUTCMonth() === month - 1 &&
+        check.getUTCDate() === day &&
+        check.getUTCHours() === hour &&
+        check.getUTCMinutes() === minute &&
+        check.getUTCSeconds() === second &&
+        utcMs > 0
+      ) {
+        return Math.floor(utcMs / 1000);
+      }
+      return undefined;
+    }
+    const parsedMs = Date.parse(trimmed);
     if (Number.isFinite(parsedMs) && parsedMs > 0) {
       return Math.floor(parsedMs / 1000);
     }
@@ -134,10 +162,21 @@ function parseDaysRemaining(
   referenceEpoch: number,
   eventTime?: number,
 ): { daysRemaining?: number; notAfter?: string } {
+  const admExpiryEpoch = asEpochSeconds(row.adm_expiry_epoch);
   const rawNotAfter =
     row.ssl_validity_end ?? row.ssl_cert_not_after ?? row.ssl_end_time;
   const notAfterEpoch = asEpochSeconds(rawNotAfter);
-  const notAfter = formatNotAfterIso(rawNotAfter, notAfterEpoch);
+  const effectiveExpiryEpoch = admExpiryEpoch ?? notAfterEpoch;
+  const notAfter = formatNotAfterIso(rawNotAfter, effectiveExpiryEpoch);
+
+  if (effectiveExpiryEpoch !== undefined) {
+    return {
+      daysRemaining: Math.floor(
+        (effectiveExpiryEpoch - referenceEpoch) / 86400,
+      ),
+      notAfter,
+    };
+  }
 
   const explicitDays = asFiniteNumber(row.ssl_cert_days_remaining);
   if (explicitDays !== undefined) {
@@ -148,12 +187,6 @@ function parseDaysRemaining(
           )
         : Math.floor(explicitDays);
     return { daysRemaining: Math.max(0, adjusted), notAfter };
-  }
-  if (notAfterEpoch !== undefined) {
-    return {
-      daysRemaining: Math.floor((notAfterEpoch - referenceEpoch) / 86400),
-      notAfter,
-    };
   }
   return { daysRemaining: undefined, notAfter };
 }
