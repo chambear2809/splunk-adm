@@ -20,6 +20,13 @@ export const FMC_POLICY_MAX_ROWS = 10000;
  * this many leading bytes, so larger policy events may silently lose rules.
  */
 export const FMC_SPATH_EXTRACTION_CUTOFF_BYTES = 5000;
+
+/**
+ * Exact UTF-8 byte length of `_raw` in SPL (since `len()` counts Unicode code points
+ * rather than bytes, while `limits.conf [spath] extraction_cutoff` is in bytes).
+ */
+export const FMC_EVENT_BYTES_EVAL =
+  'len(replace(replace(replace(_raw,"[\\x{0080}-\\x{07FF}]","xx"),"[\\x{0800}-\\x{FFFF}]","xxx"),"[\\x{10000}-\\x{10FFFF}]","xxxx"))';
 const MAX_EPOCH_SECONDS = 253402300799;
 const INDEX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 
@@ -239,7 +246,7 @@ export function buildFmcPolicySearch(options: FmcPolicySearchOptions): string {
     `search ${filters.join(" ")} ` +
     `| head ${headLimit} ` +
     `| spath ` +
-    `| eval adm_has_url_condition=${URL_CONDITION_EVAL}, adm_has_user_condition=${USER_CONDITION_EVAL}, adm_event_bytes=len(_raw) ` +
+    `| eval adm_has_url_condition=${URL_CONDITION_EVAL}, adm_has_user_condition=${USER_CONDITION_EVAL}, adm_event_bytes=${FMC_EVENT_BYTES_EVAL} ` +
     `| table ${FMC_POLICY_PROJECTED_FIELDS.join(" ")}`
   );
 }

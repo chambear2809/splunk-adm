@@ -166,7 +166,13 @@ class FmcPolicyLabTest(unittest.TestCase):
         )
         self.assertIn('sourcetype="cisco:sfw:policy"', spl)
         self.assertNotIn("cisco:sfw:estreamer", spl)
-        self.assertNotIn("_raw", spl.replace("adm_event_bytes=len(_raw)", ""))
+        self.assertNotIn(
+            "_raw",
+            spl.replace(
+                'adm_event_bytes=len(replace(replace(replace(_raw,"[\\x{0080}-\\x{07FF}]","xx"),"[\\x{0800}-\\x{FFFF}]","xxx"),"[\\x{10000}-\\x{10FFFF}]","xxxx"))',
+                "",
+            ),
+        )
         self.assertLess(spl.index("| head 201"), spl.index("| table "))
 
         rows = _poll_search(spl, self.earliest, self.latest, min_rows=len(envelopes))
@@ -178,6 +184,7 @@ class FmcPolicyLabTest(unittest.TestCase):
 
         for row in rows:
             self.assertNotIn("_raw", row)
+            self.assertGreater(int(_scalar(row.get("adm_event_bytes")) or "0"), 0)
             self.assertEqual(_scalar(row.get("sourcetype")), "cisco:sfw:policy")
             self.assertEqual(_scalar(row.get("policy_name")), "DC1-Prod-Perimeter-ACP")
             self.assertTrue(_scalar(row.get("rule_name")))

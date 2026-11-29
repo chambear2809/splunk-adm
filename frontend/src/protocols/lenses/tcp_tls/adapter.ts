@@ -268,14 +268,12 @@ export function buildTcpTlsMetricsSummaryOptions(options: {
   const metrics =
     options.sourceKind === "tcp_check"
       ? ([
-          { metric: "tcp.check.duration", agg: "avg", alias: "client_rtt" },
-          { metric: "tcp.check.result", agg: "latest", alias: "probe_status" },
+          { metric: "tcpcheck.duration", agg: "avg", alias: "client_rtt" },
+          { metric: "tcpcheck.status", agg: "latest", alias: "probe_status" },
         ] as const)
       : ([
-          { metric: "tls.check.duration", agg: "avg", alias: "time_taken" },
-          { metric: "tls.check.result", agg: "latest", alias: "check_status" },
           {
-            metric: "tls.certificate.time_left",
+            metric: "tlscheck.time_left",
             agg: "min",
             alias: "ssl_cert_seconds_remaining",
           },
@@ -316,13 +314,13 @@ export function buildTcpTlsRawEventsUrl(options: {
       options.destPort && options.destPort > 0
         ? ` AND dest_port="${literal(String(options.destPort), 16)}"`
         : "";
-    q = `| mstats avg("tcp.check.duration") AS client_rtt latest("tcp.check.result") AS probe_status WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
+    q = `| mstats avg("tcpcheck.duration") AS client_rtt latest("tcpcheck.status") AS probe_status WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
   } else if (options.sourceKind === "tls_check") {
     const portPred =
       options.destPort && options.destPort > 0
         ? ` AND dest_port="${literal(String(options.destPort), 16)}"`
         : "";
-    q = `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_seconds_remaining WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
+    q = `| mstats min("tlscheck.time_left") AS ssl_cert_seconds_remaining WHERE index=${index} AND host="${src}" AND dest_ip="${dst}"${portPred} BY host dest_ip dest_port | head 257`;
   } else {
     const st: TcpTlsSourcetype =
       options.sourcetype === "stream:netflow" ||
@@ -366,6 +364,8 @@ export interface NormalizedTcpTlsEvent {
   certIssuer?: string;
   certNotAfter?: string;
   certDaysRemaining?: number;
+  /** Raw seconds remaining from `tlscheck.time_left` so `0 < s < 86400` renders `<1d` rather than `Expired`. */
+  certSecondsRemaining?: number;
   certSelfSigned: boolean;
   sslError?: string;
   sni?: string;
@@ -412,6 +412,8 @@ export interface TcpTlsPairRow {
   certIssuer?: string;
   certNotAfter?: string;
   certDaysRemaining?: number;
+  /** Raw seconds remaining from `tlscheck.time_left` so `0 < s < 86400` renders `<1d` rather than `Expired`. */
+  certSecondsRemaining?: number;
   certSelfSigned: boolean;
   sni?: string;
   sslError?: string;
@@ -877,9 +879,10 @@ export function normalizeTcpTlsRow(
 }
 
 /**
- * Normalizes an OTel `tcpcheck` (`tcp_check`) `| mstats` summary row.
- * Unverified live against a real OTel collector feed; assumes `tcp.check.duration`
- * (aliased to `client_rtt`) is reported in milliseconds.
+ * Normalizes an OTel `tcpcheckreceiver` (`tcp_check`) `| mstats` summary row.
+ * Per upstream `receiver/tcpcheckreceiver/metadata.yaml`, `tcpcheck.duration`
+ * (aliased to `client_rtt`) is reported in milliseconds (`unit: ms`) and
+ * `tcpcheck.status` (`probe_status`) is `1` (connected) or `0`.
  */
 export function normalizeTcpCheckRow(
   row: ProtocolRow,
@@ -917,11 +920,10 @@ export function normalizeTcpCheckRow(
 }
 
 /**
- * Normalizes an OTel `tlscheck` (`tls_check`) `| mstats` summary row.
- * Unverified live against a real OTel collector feed; assumes `tls.check.duration`
- * (`time_taken`) is in milliseconds and `tls.certificate.time_left`
- * (`ssl_cert_seconds_remaining`) is in seconds per the receiver contract
- * (or `ssl_cert_days_remaining` in literal days when explicitly supplied).
+ * Normalizes an OTel `tlscheckreceiver` (`tls_check`) `| mstats` summary row.
+ * Per upstream `receiver/tlscheckreceiver/metadata.yaml`, `tlscheckreceiver`
+ * emits `tlscheck.time_left` (`ssl_cert_seconds_remaining`) in seconds
+ * (`unit: s`; negative values indicate seconds since expiration).
  */
 export function normalizeTlsCheckRow(
   row: ProtocolRow,
@@ -959,6 +961,7 @@ export function normalizeTlsCheckRow(
     legacyTls: false,
     certSelfSigned: false,
     ...(certDaysRemaining !== undefined ? { certDaysRemaining } : {}),
+    ...(secondsLeft !== undefined ? { certSecondsRemaining: secondsLeft } : {}),
     hasTlsData: certDaysRemaining !== undefined,
     isSyntheticProbe: true,
     ...(probeLatencyMs !== undefined ? { probeLatencyMs } : {}),
@@ -1020,11 +1023,27 @@ function buildMatrixCellLabel(
   if (row.isSyntheticProbe) {
     if (row.status === "not_covered") return "Synthetic Probe · Not covered";
     if (row.attention) {
-      if (row.probeStatusLabel && row.probeStatusLabel !== "Pass") {
+      if (
+        row.probeStatusLabel &&
+        row.probeStatusLabel !== "Pass" &&
+        row.probeStatusLabel !== "Not covered"
+      ) {
         return `Synthetic Probe · ${row.probeStatusLabel}`;
       }
-      if (row.certDaysRemaining !== undefined && row.certDaysRemaining <= 0) {
+      if (
+        row.certDaysRemaining !== undefined &&
+        (row.certSecondsRemaining !== undefined
+          ? row.certSecondsRemaining <= 0
+          : row.certDaysRemaining <= 0)
+      ) {
         return "Synthetic Probe · Expired";
+      }
+      if (
+        row.certSecondsRemaining !== undefined &&
+        row.certSecondsRemaining > 0 &&
+        row.certSecondsRemaining < 86400
+      ) {
+        return "Synthetic Probe · <1d";
       }
       if (
         row.certDaysRemaining !== undefined &&
@@ -1636,6 +1655,12 @@ export function buildTcpTlsAnalysis(options: {
     const minDaysRemaining = daysList.length
       ? Math.min(...daysList)
       : undefined;
+    const secondsList = group.events
+      .map((e) => e.certSecondsRemaining)
+      .filter((s): s is number => s !== undefined);
+    const minSecondsRemaining = secondsList.length
+      ? Math.min(...secondsList)
+      : undefined;
     const hasTlsData =
       group.sourceKind === "tls_check" && minDaysRemaining !== undefined;
 
@@ -1659,10 +1684,21 @@ export function buildTcpTlsAnalysis(options: {
     let tlsStatus: ProtocolStatus = "not_covered";
     let tlsPostureLabel = "Not covered";
     if (group.sourceKind === "tls_check" && minDaysRemaining !== undefined) {
-      if (minDaysRemaining <= 0) {
+      const isExpired =
+        minSecondsRemaining !== undefined
+          ? minSecondsRemaining <= 0
+          : minDaysRemaining <= 0;
+      if (isExpired) {
         tlsStatus = "attention";
         tlsPostureLabel = "Probe · expired";
         reasons.push("Proactive certificate expired");
+      } else if (
+        minSecondsRemaining !== undefined &&
+        minSecondsRemaining < 86400
+      ) {
+        tlsStatus = "attention";
+        tlsPostureLabel = "Probe · <1d";
+        reasons.push("Proactive cert expires in <1d");
       } else if (minDaysRemaining <= thresholds.certExpiryWarnDays) {
         tlsStatus = "attention";
         tlsPostureLabel = `Probe · ${minDaysRemaining}d`;
@@ -1708,6 +1744,9 @@ export function buildTcpTlsAnalysis(options: {
       totalPackets: 0,
       ...(minDaysRemaining !== undefined
         ? { certDaysRemaining: minDaysRemaining }
+        : {}),
+      ...(minSecondsRemaining !== undefined
+        ? { certSecondsRemaining: minSecondsRemaining }
         : {}),
       certSelfSigned: false,
       hasTlsData,

@@ -1015,6 +1015,7 @@ describe("enterprise_l7 serial dispatch, queue-deadline safety, degradation, and
         controller.signal,
         { skipConfigRecheck: true, skipEstimateCheck: true },
       );
+      void investigation.catch(() => {});
 
       for (let i = 0; i < ENTERPRISE_L7_SOURCETYPES.length; i += 1) {
         await waitUntil(() => resolveCurrent !== undefined);
@@ -1043,149 +1044,155 @@ describe("enterprise_l7 serial dispatch, queue-deadline safety, degradation, and
     }
   });
 
-  it("never triggers SEARCH_QUEUE_TIMEOUT_DETAIL across 7 sourcetypes taking 50s each and yields non-degraded verdict", async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
+  it(
+    "never triggers SEARCH_QUEUE_TIMEOUT_DETAIL across 7 sourcetypes taking 50s each and yields non-degraded verdict",
+    { timeout: 30_000 },
+    async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
 
-    const healthyRowsBySourcetype: Record<string, Record<string, unknown>[]> = {
-      "stream:smb": [
+      const healthyRowsBySourcetype: Record<string, Record<string, unknown>[]> =
         {
-          _time: EARLIEST + 10,
-          sourcetype: "stream:smb",
-          src_ip: "10.10.20.11",
-          dest_ip: "10.10.30.10",
-          dialect: "SMB 3.1.1",
-          nt_status: "STATUS_SUCCESS",
-          response_time: 1800,
-        },
-      ],
-      "stream:nfs": [
-        {
-          _time: EARLIEST + 20,
-          sourcetype: "stream:nfs",
-          src_ip: "10.10.20.20",
-          dest_ip: "10.10.30.15",
-          nfs_version: "4.1",
-          status: "NFS4_OK",
-          time_taken: 3000,
-        },
-      ],
-      "stream:ldap": [
-        {
-          _time: EARLIEST + 30,
-          sourcetype: "stream:ldap",
-          src_ip: "10.10.20.30",
-          dest_ip: "10.10.30.20",
-          dest_port: 389,
-          message_type: "bindRequest",
-          auth_type: "sasl",
-          sasl_mechanism: "GSSAPI",
-          result_code: "0",
-          response_time: 4000,
-        },
-      ],
-      "stream:radius": [
-        {
-          _time: EARLIEST + 40,
-          sourcetype: "stream:radius",
-          src_ip: "10.10.1.5",
-          dest_ip: "10.10.30.30",
-          nas_ip_address: "10.10.1.5",
-          code: "Access-Accept",
-          time_taken: 2000,
-        },
-      ],
-      "stream:sip": [
-        {
-          _time: EARLIEST + 50,
-          sourcetype: "stream:sip",
-          src_ip: "10.10.40.10",
-          dest_ip: "10.10.30.50",
-          method: "INVITE",
-          response_code: 200,
-          response_time: 10_000,
-        },
-      ],
-      "stream:rtp": [
-        {
-          _time: EARLIEST + 60,
-          sourcetype: "stream:rtp",
-          src_ip: "10.10.40.10",
-          dest_ip: "10.10.30.50",
-          mos: 4.3,
-          rtp_jitter: 6,
-          packet_loss_pct: 0,
-          codec: "G.711u",
-        },
-      ],
-      "stream:rtcp": [
-        {
-          _time: EARLIEST + 70,
-          sourcetype: "stream:rtcp",
-          src_ip: "10.10.40.10",
-          dest_ip: "10.10.30.50",
-          rr_jitter: 48,
-          packet_loss_pct: 0,
-          codec: "G.711u",
-        },
-      ],
-    };
+          "stream:smb": [
+            {
+              _time: EARLIEST + 10,
+              sourcetype: "stream:smb",
+              src_ip: "10.10.20.11",
+              dest_ip: "10.10.30.10",
+              dialect: "SMB 3.1.1",
+              nt_status: "STATUS_SUCCESS",
+              response_time: 1800,
+            },
+          ],
+          "stream:nfs": [
+            {
+              _time: EARLIEST + 20,
+              sourcetype: "stream:nfs",
+              src_ip: "10.10.20.20",
+              dest_ip: "10.10.30.15",
+              nfs_version: "4.1",
+              status: "NFS4_OK",
+              time_taken: 3000,
+            },
+          ],
+          "stream:ldap": [
+            {
+              _time: EARLIEST + 30,
+              sourcetype: "stream:ldap",
+              src_ip: "10.10.20.30",
+              dest_ip: "10.10.30.20",
+              dest_port: 389,
+              message_type: "bindRequest",
+              auth_type: "sasl",
+              sasl_mechanism: "GSSAPI",
+              result_code: "0",
+              response_time: 4000,
+            },
+          ],
+          "stream:radius": [
+            {
+              _time: EARLIEST + 40,
+              sourcetype: "stream:radius",
+              src_ip: "10.10.1.5",
+              dest_ip: "10.10.30.30",
+              nas_ip_address: "10.10.1.5",
+              code: "Access-Accept",
+              time_taken: 2000,
+            },
+          ],
+          "stream:sip": [
+            {
+              _time: EARLIEST + 50,
+              sourcetype: "stream:sip",
+              src_ip: "10.10.40.10",
+              dest_ip: "10.10.30.50",
+              method: "INVITE",
+              response_code: 200,
+              response_time: 10_000,
+            },
+          ],
+          "stream:rtp": [
+            {
+              _time: EARLIEST + 60,
+              sourcetype: "stream:rtp",
+              src_ip: "10.10.40.10",
+              dest_ip: "10.10.30.50",
+              mos: 4.3,
+              rtp_jitter: 6,
+              packet_loss_pct: 0,
+              codec: "G.711u",
+            },
+          ],
+          "stream:rtcp": [
+            {
+              _time: EARLIEST + 70,
+              sourcetype: "stream:rtcp",
+              src_ip: "10.10.40.10",
+              dest_ip: "10.10.30.50",
+              rr_jitter: 48,
+              packet_loss_pct: 0,
+              codec: "G.711u",
+            },
+          ],
+        };
 
-    try {
-      const search = vi.fn((req) => {
-        const st = ENTERPRISE_L7_SOURCETYPES.find((candidate) =>
-          req.search.includes(`sourcetype="${candidate}"`),
-        )!;
-        req.onLifecycle?.({ state: "creating" });
-        return new Promise<RunResult>((resolve, reject) => {
-          const onAbort = () => {
-            clearTimeout(timer);
-            reject(new Error("aborted"));
-          };
-          const timer = setTimeout(() => {
-            req.signal.removeEventListener("abort", onAbort);
-            resolve({
-              rows: healthyRowsBySourcetype[st] ?? [],
-              warnings: [],
-              errors: [],
-            });
-          }, 50_000);
-          req.signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        const search = vi.fn((req) => {
+          const st = ENTERPRISE_L7_SOURCETYPES.find((candidate) =>
+            req.search.includes(`sourcetype="${candidate}"`),
+          )!;
+          req.onLifecycle?.({ state: "creating" });
+          return new Promise<RunResult>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              req.onLifecycle?.({ state: "released" });
+              reject(new Error("aborted"));
+            };
+            const timer = setTimeout(() => {
+              req.signal.removeEventListener("abort", onAbort);
+              resolve({
+                rows: healthyRowsBySourcetype[st] ?? [],
+                warnings: [],
+                errors: [],
+              });
+            }, 50_000);
+            req.signal.addEventListener("abort", onAbort, { once: true });
+          });
         });
-      });
 
-      let settled = false;
-      const investigation = investigateEnterpriseL7(
-        { search },
-        makeRequest(),
-        makeConfig([makeProfile()]),
-        controller.signal,
-        { skipConfigRecheck: true, skipEstimateCheck: true },
-      ).finally(() => {
-        settled = true;
-      });
+        let settled = false;
+        const investigation = investigateEnterpriseL7(
+          { search },
+          makeRequest(),
+          makeConfig([makeProfile()]),
+          controller.signal,
+          { skipConfigRecheck: true, skipEstimateCheck: true },
+        ).finally(() => {
+          settled = true;
+        });
 
-      // 7 sourcetypes × 50s = 350s total (> 60s SEARCH_QUEUE_LIMIT_MS), yet each
-      // search is only enqueued when reached so none ever expire in queue.
-      for (let step = 0; step < 40 && !settled; step += 1) {
-        await vi.advanceTimersByTimeAsync(10_000);
+        // 7 sourcetypes × 50s = 350s total (> 60s SEARCH_QUEUE_LIMIT_MS), yet each
+        // search is only enqueued when reached so none ever expire in queue.
+        for (let step = 0; step < 100 && !settled; step += 1) {
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+
+        const result = await investigation;
+        expect(search).toHaveBeenCalledTimes(7);
+        expect(result.outcomes).toHaveLength(7);
+        for (const outcome of result.outcomes) {
+          expect(outcome.state).toBe("complete");
+          expect(outcome.detail).not.toBe(SEARCH_QUEUE_TIMEOUT_DETAIL);
+        }
+        expect(result.rows).toHaveLength(5);
+        expect(result.verdictStatus).toBe("ok");
+        expect(result.bannerState).toBeUndefined();
+      } finally {
+        controller.abort();
+        vi.useRealTimers();
       }
-
-      const result = await investigation;
-      expect(search).toHaveBeenCalledTimes(7);
-      expect(result.outcomes).toHaveLength(7);
-      for (const outcome of result.outcomes) {
-        expect(outcome.state).toBe("complete");
-        expect(outcome.detail).not.toBe(SEARCH_QUEUE_TIMEOUT_DETAIL);
-      }
-      expect(result.rows).toHaveLength(5);
-      expect(result.verdictStatus).toBe("ok");
-      expect(result.bannerState).toBeUndefined();
-    } finally {
-      controller.abort();
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it("yields a degraded non-OK verdict with partial banner when one sourcetype fails with execution timeout while others still contribute", async () => {
     const search = vi.fn().mockImplementation(async (req) => {

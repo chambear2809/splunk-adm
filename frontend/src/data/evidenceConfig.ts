@@ -107,6 +107,8 @@ export interface SupplementalSourceConfiguration {
   source: SupplementalSource;
   state: "active" | "staged" | "not_selected";
   indexes: string[];
+  /** Optional metrics index resolved from a companion macro (e.g. `adm_index_netmetrics` for `nat_saturation`). */
+  metricsIndex?: string;
   authorities: string[];
   schemaQualified: boolean;
   staleAfterSeconds: number;
@@ -901,9 +903,31 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
               throw new Error(
                 "Optional source authority mapping is missing or ambiguous.",
               );
+            let metricsIndex: string | undefined;
+            if (source === "nat_saturation") {
+              try {
+                const netMetricsIndexes = indexNames({
+                  name: "adm_index_netmetrics",
+                  definition: await this.definition(
+                    "adm_index_netmetrics",
+                    signal,
+                  ),
+                });
+                if (
+                  netMetricsIndexes.length === 1 &&
+                  !netMetricsIndexes.includes("unconfigured_optional")
+                ) {
+                  metricsIndex = netMetricsIndexes[0];
+                }
+              } catch {
+                // Unconfigured or unreadable adm_index_netmetrics stays fail-closed
+                // for SC4SNMP | mstats without blocking event-based NAT sources.
+              }
+            }
             return {
               ...base,
               indexes,
+              ...(metricsIndex ? { metricsIndex } : {}),
               authorities,
               mappings: verified,
               schemaQualified:

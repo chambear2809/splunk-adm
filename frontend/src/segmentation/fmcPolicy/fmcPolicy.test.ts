@@ -5,6 +5,7 @@ import { testGraph } from "../testGraph";
 import type { MovePlan } from "../../ops/moveGroup";
 import {
   FMC_ESTREAMER_SOURCETYPE,
+  FMC_EVENT_BYTES_EVAL,
   FMC_POLICY_BASIS,
   FMC_POLICY_PROJECTED_FIELDS,
   FMC_POLICY_SOURCETYPE,
@@ -280,8 +281,8 @@ describe("fmcPolicy", () => {
       schemaQualified: true,
     });
 
-    // _raw is only measured (spath cutoff detection), never projected.
-    expect(spl.replace("len(_raw)", "")).not.toMatch(/\b_raw\b/);
+    // _raw is only measured (spath UTF-8 byte cutoff detection), never projected.
+    expect(spl.replace(FMC_EVENT_BYTES_EVAL, "")).not.toMatch(/\b_raw\b/);
     expect(spl.slice(spl.indexOf("| table "))).not.toMatch(/\b_raw\b/);
     expect(spl).not.toContain("cisco:sfw:estreamer");
     expect(spl).toContain('index="cisco_sfw_api"');
@@ -1382,7 +1383,7 @@ describe("fmcPolicy", () => {
       latest: 1764289000,
       schemaQualified: true,
     });
-    expect(spl).toContain("adm_event_bytes=len(_raw)");
+    expect(spl).toContain(`adm_event_bytes=${FMC_EVENT_BYTES_EVAL}`);
     expect(FMC_POLICY_PROJECTED_FIELDS).toContain("adm_event_bytes");
 
     const event = (bytes: string) => ({

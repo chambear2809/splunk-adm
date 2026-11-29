@@ -4,13 +4,13 @@ The **TCP Health & TLS** lens inspects TCP round-trip latency, duplicate/missing
 
 ## 1. Supported Data Sources
 
-| Priority / Mode | `sourceKind` / Sourcetype | Collector | Coverage |
-| --- | --- | --- | --- |
-| Primary (Passive) | `auto` / `stream_tcp` (`stream:tcp`) | Splunk Stream (`Splunk_TA_stream` / `splunk_app_stream` 8.1.6+) | Full passive coverage: `client_rtt` / `server_rtt` (µs), `duplicate_packets_*`, `missing_packets_*`, `tcp_status`, `canceled`/`refused`, `ssl_version`, `ssl_cipher_name`, `ssl_subject`, `ssl_issuer`, `ssl_validity_end`, `ssl_cert_self_signed`. |
-| Fallback (Passive) | `auto` / `stream_netflow` (`stream:netflow`) | Splunk Stream NetFlow (`streamfwd` NetFlow receiver) | Flow pair volume and ports only (`total_bytes`, `total_packets`, `dest_port`). RTT, retransmits, resets, and TLS posture explicitly report **Not covered** (never synthetic zeros or green OK). |
-| Opt-in (Passive) | `happy_eyeballs` (`stream:tcp`) | Splunk Stream + IPv6/AAAA enrichment | Detects dual-stack Happy Eyeballs IPv4 fallback (`ip_version`, `ipv6`, `aaaa_attempt`, `happy_eyeballs`, `canceled`, `refused`, `tcp_status`). Missing AAAA/IPv6 fields report **Not covered**. |
-| Opt-in (Synthetic Probe) | `tcp_check` (`\| mstats` metrics) | OpenTelemetry Collector Contrib `tcpcheck` receiver | TAP-free synthetic TCP connect reachability & latency (`tcp.check.duration`, `tcp.check.result`). Badged **Synthetic Probe**; unverified live. |
-| Opt-in (Synthetic Probe) | `tls_check` (`\| mstats` metrics) | OpenTelemetry Collector Contrib `tlscheck` receiver | TAP-free proactive TLS handshake check & certificate expiry (`tls.check.duration`, `tls.check.result`, `tls.certificate.time_left`). Badged **Synthetic Probe**; unverified live. |
+| Priority / Mode          | `sourceKind` / Sourcetype                    | Collector                                                       | Coverage                                                                                                                                                                                                                                            |
+| ------------------------ | -------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary (Passive)        | `auto` / `stream_tcp` (`stream:tcp`)         | Splunk Stream (`Splunk_TA_stream` / `splunk_app_stream` 8.1.6+) | Full passive coverage: `client_rtt` / `server_rtt` (µs), `duplicate_packets_*`, `missing_packets_*`, `tcp_status`, `canceled`/`refused`, `ssl_version`, `ssl_cipher_name`, `ssl_subject`, `ssl_issuer`, `ssl_validity_end`, `ssl_cert_self_signed`. |
+| Fallback (Passive)       | `auto` / `stream_netflow` (`stream:netflow`) | Splunk Stream NetFlow (`streamfwd` NetFlow receiver)            | Flow pair volume and ports only (`total_bytes`, `total_packets`, `dest_port`). RTT, retransmits, resets, and TLS posture explicitly report **Not covered** (never synthetic zeros or green OK).                                                     |
+| Opt-in (Passive)         | `happy_eyeballs` (`stream:tcp`)              | Splunk Stream + IPv6/AAAA enrichment                            | Detects dual-stack Happy Eyeballs IPv4 fallback (`ip_version`, `ipv6`, `aaaa_attempt`, `happy_eyeballs`, `canceled`, `refused`, `tcp_status`). Missing AAAA/IPv6 fields report **Not covered**.                                                     |
+| Opt-in (Synthetic Probe) | `tcp_check` (`\| mstats` metrics)            | OpenTelemetry Collector Contrib `tcpcheckreceiver`              | TAP-free synthetic TCP connect reachability & latency (`tcpcheck.duration` in `ms`, `tcpcheck.status` `1`/`0`). Badged **Synthetic Probe**; unverified live.                                                                                        |
+| Opt-in (Synthetic Probe) | `tls_check` (`\| mstats` metrics)            | OpenTelemetry Collector Contrib `tlscheckreceiver`              | TAP-free proactive certificate expiry (`tlscheck.time_left` in `s`). Badged **Synthetic Probe**; unverified live.                                                                                                                                   |
 
 ## 2. Enabling `stream:tcp` (Estimate Mode vs. Enabled)
 
@@ -30,9 +30,9 @@ Application Atlas never runs searches on page load. When an operator clicks **In
 When SPAN/TAP capture via Splunk Stream is unavailable across enclaves, configure opt-in profiles with `"sourceKind": "tcp_check"` or `"sourceKind": "tls_check"` pointing at a Splunk `datatype=metric` index fed by OpenTelemetry Collector Contrib `tcpcheck` / `tlscheck` receivers.
 
 - **Strictly opt-in:** Profiles using `"auto"` (or omitting `sourceKind`) never dispatch `tcp_check` or `tls_check` queries.
-- **Bounded `| mstats` contract (`metricsRunner.ts`):** Queries use explicit metric names (no wildcards) grouped `BY host dest_ip dest_port` and bounded with `| head 257`:
-  - `tcp_check`: `avg(tcp.check.duration) AS client_rtt`, `latest(tcp.check.result) AS probe_status`
-  - `tls_check`: `avg(tls.check.duration) AS time_taken`, `latest(tls.check.result) AS check_status`, `min(tls.certificate.time_left) AS ssl_cert_seconds_remaining` (explicitly converted from seconds to days)
+- **Bounded `| mstats` contract (`metricsRunner.ts`):** Queries use explicit upstream OpenTelemetry Contrib metric names (no wildcards) grouped `BY host dest_ip dest_port` and bounded with `| head 257`:
+  - `tcp_check`: `avg(tcpcheck.duration) AS client_rtt`, `latest(tcpcheck.status) AS probe_status`
+  - `tls_check`: `min(tlscheck.time_left) AS ssl_cert_seconds_remaining` (explicitly converted from seconds to days; `tlscheckreceiver` does not emit handshake duration or pass/fail metrics)
 - **Synthetic Probe vs. Passive Stream Separation:**
   - Every `tcp_check` and `tls_check` row carries an explicit **Synthetic Probe** badge in Overview, Matrix, and the Detail drawer, and never renders as observed wire traffic.
   - Synthetic Probe latency, probe failures, and proactive `tls_check` cert expiry **never** mix into passive `Server RTT p95`, `Max Retransmit`, `TCP Resets`, `TLS Issues`, `Server RTT p50 / p95` distribution bars, or passive wire pair counts.
@@ -74,13 +74,13 @@ Add an optional fallback profile with `"sourcetype": "stream:netflow"` under the
 
 ### Validated `extra` Keys (Fail-Closed)
 
-| Key | Type | Default | Allowed Range / Values |
-| --- | --- | --- | --- |
-| `sourceKind` | `"auto" \| "stream_tcp" \| "stream_netflow" \| "tcp_check" \| "tls_check" \| "happy_eyeballs"` | `"auto"` (when absent) | `"auto"` preserves `sourcetype`-driven `stream:tcp` + `stream:netflow` fallback; `tcp_check`, `tls_check`, and `happy_eyeballs` are opt-in. |
-| `sourcetype` | `"stream:tcp" \| "stream:netflow"` | `"stream:tcp"` | Exact enum only |
-| `rttWarnMs` | number (ms) | `50` | `(0, 60000]` |
-| `retransmitWarnPct` | number (%) | `2` | `[0, 100]` |
-| `certExpiryWarnDays` | integer (days) | `30` | `[1, 365]` |
+| Key                  | Type                                                                                           | Default                | Allowed Range / Values                                                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sourceKind`         | `"auto" \| "stream_tcp" \| "stream_netflow" \| "tcp_check" \| "tls_check" \| "happy_eyeballs"` | `"auto"` (when absent) | `"auto"` preserves `sourcetype`-driven `stream:tcp` + `stream:netflow` fallback; `tcp_check`, `tls_check`, and `happy_eyeballs` are opt-in. |
+| `sourcetype`         | `"stream:tcp" \| "stream:netflow"`                                                             | `"stream:tcp"`         | Exact enum only                                                                                                                             |
+| `rttWarnMs`          | number (ms)                                                                                    | `50`                   | `(0, 60000]`                                                                                                                                |
+| `retransmitWarnPct`  | number (%)                                                                                     | `2`                    | `[0, 100]`                                                                                                                                  |
+| `certExpiryWarnDays` | integer (days)                                                                                 | `30`                   | `[1, 365]`                                                                                                                                  |
 
 Unknown keys or out-of-range values fail closed at profile validation time.
 
@@ -97,8 +97,8 @@ Unknown keys or out-of-range values fail closed at profile validation time.
 
 1. Verify telemetry is landing in the configured index:
    - `stream:tcp`: `index=<index> sourcetype="stream:tcp" | head 5 | table _time src_ip dest_ip server_rtt duplicate_packets_in tcp_status ssl_version ssl_validity_end`
-   - `tcp_check`: `| mstats avg("tcp.check.duration") AS client_rtt latest("tcp.check.result") AS probe_status WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
-   - `tls_check`: `| mstats avg("tls.check.duration") AS time_taken latest("tls.check.result") AS check_status min("tls.certificate.time_left") AS ssl_cert_seconds_remaining WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
+   - `tcp_check`: `| mstats avg("tcpcheck.duration") AS client_rtt latest("tcpcheck.status") AS probe_status WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
+   - `tls_check`: `| mstats min("tlscheck.time_left") AS ssl_cert_seconds_remaining WHERE index=<metrics_index> BY host dest_ip dest_port | head 5`
 2. Open **Application Atlas → Protocols → TCP Health & TLS**, select the configured scope and UTC window, and click **Investigate**.
 3. Confirm:
    - Flagged pairs sort to the top of Overview and highlight in Matrix.

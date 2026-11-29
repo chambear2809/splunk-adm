@@ -837,7 +837,7 @@ export const LENS_FIELD_ALLOWLISTS: Record<ProtocolLensId, readonly string[]> =
       "public_ip",
       "org",
       "location",
-      "adm_session_key",
+      "adm_rapid_reconnect",
     ],
     wireless_rf: [
       ...BASE_FIELDS,

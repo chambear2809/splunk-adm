@@ -26,6 +26,7 @@ export {
   type WaveBlockerReason,
 } from "./types";
 export {
+  FMC_EVENT_BYTES_EVAL,
   FMC_POLICY_DEFAULT_MAX_ROWS,
   FMC_POLICY_MAX_ROWS,
   FMC_POLICY_PROJECTED_FIELDS,

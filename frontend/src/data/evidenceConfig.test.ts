@@ -706,6 +706,79 @@ describe("caller-context evidence configuration", () => {
     ]);
     expect(config.identities.map((o) => o.entity_id)).toEqual(["old", "new"]);
   });
+
+  it("wires adm_index_netmetrics into nat_saturation metricsIndex when configured and omits it when unconfigured", async () => {
+    const readWithNetmetrics = async (netmetricsDef: string) => {
+      const original = fixture({ active: false });
+      const fetcher = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const path = String(input);
+          if (path.includes("conftypes/macros/stanzas:get") && init?.body) {
+            const name = (JSON.parse(String(init.body)) as { stanza: string })
+              .stanza;
+            const macroResp = (value: string) =>
+              new Response(
+                JSON.stringify({
+                  settings: [{ setting: "definition", value }],
+                }),
+                { status: 200 },
+              );
+            if (name === "adm_index_nat_saturation") {
+              return macroResp("index=nat_saturation");
+            }
+            if (name === "adm_nat_saturation_schema_qualified") {
+              return macroResp("1");
+            }
+            if (name === "adm_index_netmetrics") {
+              return macroResp(netmetricsDef);
+            }
+          }
+          if (path.includes("adm_observer_scope")) {
+            const url = new URL(path, "https://example.test");
+            const skip = Number(url.searchParams.get("skip") ?? "0");
+            const rows = [
+              {
+                _key: "nat-gw",
+                observer_kind: "nat_gateway",
+                observer: "asa-edge-01",
+                scope: "prod",
+                cluster: "",
+                mapping_status: "verified",
+              },
+            ];
+            return new Response(JSON.stringify(rows.slice(skip)), {
+              status: 200,
+            });
+          }
+          return original.fetcher(input, init);
+        },
+      );
+      const settings = defaultExpectations();
+      settings.sources.nat_saturation.state = "active";
+      const client = new ToolkitEvidenceConfigClient(fetcher, {
+        read: async () => ({
+          state: "configured",
+          settings,
+          activeContract: 1,
+          canWrite: false,
+        }),
+        write: async () => {
+          throw Error("readonly");
+        },
+      });
+      const cfg = await client.read(undefined, [], "prod");
+      return cfg.supplemental?.find((s) => s.source === "nat_saturation");
+    };
+    const configured = await readWithNetmetrics("index=netmetrics");
+    expect(configured?.state).toBe("active");
+    expect(configured?.metricsIndex).toBe("netmetrics");
+
+    const unconfigured = await readWithNetmetrics(
+      "index=unconfigured_optional",
+    );
+    expect(unconfigured?.state).toBe("active");
+    expect(unconfigured?.metricsIndex).toBeUndefined();
+  });
 });
 
 describe("readMulticastProfileDocument", () => {

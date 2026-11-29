@@ -473,10 +473,10 @@ export function buildRemoteSaseAsaVpnSearch(options: {
     ASA_VPN_SOURCE_PREDICATE,
     ...buildFilterPredicates(options.filter, FILTER_SPEC_BY_KIND.asa_vpn),
   ];
-  const tableClause = buildAllowedFieldsClause(
-    "remote_sase",
-    REMOTE_SASE_OVERVIEW_FIELDS,
-  );
+  const tableClause = buildAllowedFieldsClause("remote_sase", [
+    ...REMOTE_SASE_OVERVIEW_FIELDS,
+    "adm_rapid_reconnect",
+  ]);
   return (
     `search ${predicates.join(" ")} ` +
     `${ASA_MESSAGE_GATE} ` +
@@ -490,7 +490,17 @@ export function buildRemoteSaseAsaVpnSearch(options: {
     `private_ip=coalesce(private_ip, assigned_ipv4), ` +
     `public_ip=coalesce(public_ip, src_ip), ` +
     `action=coalesce(action, vendor_action, case(mnemonics IN ("722022","722033","722034","722051","716001","113039","602303","713049","713120","713228","751025"), "connected", mnemonics IN ("722023","722028","722037","716002","113019","602304","713050"), "disconnected", true(), "session")), ` +
-    `bytes=coalesce(bytes, bytes_in+bytes_out, inbound_data_bytes+outbound_data_bytes) ` +
+    `bytes=coalesce(bytes, bytes_in+bytes_out, inbound_data_bytes+outbound_data_bytes), ` +
+    `adm_asa_tunnel=coalesce(tunnel_group, Group, "AnyConnect"), ` +
+    `adm_asa_key=coalesce(session_id, private_ip), ` +
+    `adm_asa_is_conn=if(mnemonics IN ("722022","722033","722034","722051","716001","113039","602303","713049","713120","713228","751025") OR lower(action)=="connected", 1, 0), ` +
+    `adm_asa_is_disc=if(mnemonics IN ("722023","722028","722037","716002","113019","602304","713050") OR lower(action) IN ("disconnect","disconnected","terminated"), 1, 0) ` +
+    `| sort 0 - _time - adm_asa_is_conn ` +
+    `| streamstats current=f last(eval(if(adm_asa_is_conn==1, _time, null()))) AS adm_next_conn_time by gateway adm_asa_tunnel adm_asa_key ` +
+    `| eval adm_rr_cand=if(adm_asa_is_disc==1 AND isnotnull(adm_asa_key) AND isnotnull(adm_next_conn_time) AND (adm_next_conn_time - _time)>=0 AND (adm_next_conn_time - _time)<=${ASA_RECONNECT_FLAP_WINDOW_SEC}, 1, 0) ` +
+    `| streamstats count(eval(adm_rr_cand==1)) AS adm_rr_seq by gateway adm_asa_tunnel adm_asa_key adm_next_conn_time ` +
+    `| eval adm_rapid_reconnect=if(adm_rr_cand==1 AND adm_rr_seq==1, 1, 0) ` +
+    `| fields - adm_asa_tunnel adm_asa_key adm_asa_is_conn adm_asa_is_disc adm_next_conn_time adm_rr_cand adm_rr_seq ` +
     tableClause
   );
 }
@@ -846,8 +856,10 @@ export interface NormalizedRemoteSaseEvent {
   location?: string;
   processName?: string;
   mnemonics?: string;
-  /** Opaque per-session correlation key (e.g. adm_session_key / session_id), never a username. */
+  /** Opaque per-session correlation key (e.g. session_id), never a username. */
   sessionKey?: string;
+  /** Server-side Splunk SPL boolean (`adm_rapid_reconnect=1`) when an ASA disconnect reconnected within 120s. */
+  rapidReconnect?: boolean;
   nativeDetails: string[];
 }
 
@@ -1237,6 +1249,10 @@ export function normalizeRemoteSaseRow(
 
   const sessionKey =
     asString(row.adm_session_key ?? row.session_id) || undefined;
+  const rapidReconnect =
+    row.adm_rapid_reconnect === 1 ||
+    row.adm_rapid_reconnect === "1" ||
+    row.adm_rapid_reconnect === true;
 
   const obc = asFiniteNumber(row.obc);
   const ibc = asFiniteNumber(row.ibc);
@@ -1299,6 +1315,7 @@ export function normalizeRemoteSaseRow(
     ...(processName ? { processName } : {}),
     ...(mnemonics ? { mnemonics } : {}),
     ...(sessionKey ? { sessionKey } : {}),
+    ...(rapidReconnect ? { rapidReconnect: true } : {}),
     nativeDetails,
   };
 }
@@ -1514,22 +1531,23 @@ export function buildRemoteSaseAnalysis(options: {
     const ev = entry.event;
     if (
       ev.sourceKind === "asa_vpn" &&
-      ev.sessionKey &&
       ev.outcomeCategory === "ok" &&
-      ev.timestamp > 0 &&
       (ASA_VPN_DISCONNECT_IDS.has(ev.mnemonics ?? "") ||
         /\b(?:disconnect|disconnected|terminated)\b/i.test(ev.action))
     ) {
-      const connects = asaConnectTimes.get(
-        `${ev.gateway}\0${ev.tunnel}\0${ev.sessionKey}`,
-      );
-      const rapidReconnect = Boolean(
-        connects?.some(
-          (tConn) =>
-            tConn >= ev.timestamp &&
-            tConn - ev.timestamp <= ASA_RECONNECT_FLAP_WINDOW_SEC,
-        ),
-      );
+      const connects =
+        ev.sessionKey && ev.timestamp > 0
+          ? asaConnectTimes.get(`${ev.gateway}\0${ev.tunnel}\0${ev.sessionKey}`)
+          : undefined;
+      const rapidReconnect =
+        ev.rapidReconnect === true ||
+        Boolean(
+          connects?.some(
+            (tConn) =>
+              tConn >= ev.timestamp &&
+              tConn - ev.timestamp <= ASA_RECONNECT_FLAP_WINDOW_SEC,
+          ),
+        );
       if (rapidReconnect) {
         const nextReason =
           `${ev.reason} (rapid reconnect)`.length > 48

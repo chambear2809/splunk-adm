@@ -1214,5 +1214,48 @@ describe("nat_saturation loader, isolated investigation, and panel", () => {
     expect(
       summarizeNatSaturationResult("sc4snmp_session", resPlaceholder).status,
     ).toBe("not_covered");
+
+    // When source.metricsIndex is wired from adm_index_netmetrics, SC4SNMP uses it even without explicit option
+    const wiredSearch = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          host: "sc4snmp-asa-01",
+          cfw_connections: "145000",
+          cfw_connections_peak: "180000",
+          cpu_pct: "55",
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+    const wiredConfig = {
+      ...structuredClone(config),
+      metricsIndex: "netmetrics",
+    };
+    const resWired = await loadNatSaturationEvidence(
+      { search: wiredSearch },
+      "sc4snmp_session",
+      selection,
+      new AbortController().signal,
+      {
+        read: async () => ({
+          fingerprint: "a".repeat(64),
+          trafficContract: 1,
+          summaryIndexes: ["adm_summary"],
+          mappings: MAPPINGS,
+          identities: [],
+          identityAvailable: true,
+          dns: [],
+          supplemental: [wiredConfig],
+          maxAgeSeconds: 3600,
+        }),
+      },
+    );
+    expect(wiredSearch).toHaveBeenCalledTimes(1);
+    expect(wiredSearch.mock.calls[0][0].search).toContain(
+      "WHERE index=netmetrics AND host IN (",
+    );
+    expect(resWired.state).toBe("complete");
+    expect(resWired.records[0]?.index).toBe("netmetrics");
   });
 });

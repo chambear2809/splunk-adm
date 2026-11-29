@@ -1682,6 +1682,7 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
             return new Promise<RunResult>((resolve, reject) => {
               const onAbort = () => {
                 clearTimeout(timer);
+                req.onLifecycle?.({ state: "released" });
                 reject(new Error("aborted"));
               };
               const timer = setTimeout(() => {

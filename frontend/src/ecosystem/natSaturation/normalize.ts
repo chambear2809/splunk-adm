@@ -873,7 +873,7 @@ async function loadSc4snmpSessionEvidence(
     coverage: [...NAT_SATURATION_COVERAGE],
   };
   if (source.state !== "active" || source.schemaQualified !== true) return base;
-  const metricsIndex = options.metricsIndex?.trim();
+  const metricsIndex = (options.metricsIndex ?? source.metricsIndex)?.trim();
   if (!metricsIndex || metricsIndex === "unconfigured_optional") {
     base.state = "not_selected";
     base.errorCode = "configuration";
@@ -884,11 +884,12 @@ async function loadSc4snmpSessionEvidence(
     );
     return base;
   }
+  const effectiveOptions = { ...options, metricsIndex };
   let stage: NonNullable<
     SupplementalResult<NatSaturationObservation>["errorCode"]
   > = "configuration";
   try {
-    const spl = buildNatMstatsSearch(source, selection, options);
+    const spl = buildNatMstatsSearch(source, selection, effectiveOptions);
     const key = await fingerprint([
       config.fingerprint,
       "nat_saturation",
@@ -920,7 +921,7 @@ async function loadSc4snmpSessionEvidence(
       result.rows,
       selection,
       source,
-      options,
+      effectiveOptions,
     );
     base.state = "complete";
     base.inputCount = result.rows.length;

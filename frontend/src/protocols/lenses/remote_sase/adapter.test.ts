@@ -837,6 +837,76 @@ describe("auto isolated searches, blocked/unavailable/capped, stale config, and 
     expect(JSON.stringify(reconnectAnalysis.rows)).not.toContain(
       "hash-user-a-session",
     );
+
+    // Server-side SPL computes adm_rapid_reconnect=0|1 without projecting any session/user key
+    const asaSpl = buildRemoteSaseAsaVpnSearch({
+      index: "sase_vpn",
+      maxRows: 256,
+    });
+    expect(asaSpl).toContain("| streamstats current=f ");
+    expect(asaSpl).toContain("adm_rr_cand=if(");
+    expect(asaSpl).toContain(
+      "adm_rapid_reconnect=if(adm_rr_cand==1 AND adm_rr_seq==1, 1, 0)",
+    );
+    expect(asaSpl).toContain(
+      "| fields - adm_asa_tunnel adm_asa_key adm_asa_is_conn adm_asa_is_disc adm_next_conn_time adm_rr_cand adm_rr_seq ",
+    );
+    expect(asaSpl.slice(asaSpl.indexOf("| table "))).toContain(
+      "adm_rapid_reconnect",
+    );
+    expect(asaSpl.slice(asaSpl.indexOf("| table "))).not.toContain(
+      "adm_session_key",
+    );
+
+    const splRapidDisc = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 100,
+        host: "asa-gw-03",
+        sourcetype: "cisco:asa",
+        gateway: "asa-gw-03",
+        tunnel: "RAVPN-Split",
+        mnemonics: "722023",
+        action: "disconnected",
+        adm_rapid_reconnect: "1",
+      },
+      "asa_vpn",
+    );
+    const splNormalDisc = normalizeRemoteSaseRow(
+      {
+        _time: EARLIEST + 400,
+        host: "asa-gw-03",
+        sourcetype: "cisco:asa",
+        gateway: "asa-gw-03",
+        tunnel: "RAVPN-Split",
+        mnemonics: "722023",
+        action: "disconnected",
+        adm_rapid_reconnect: "0",
+      },
+      "asa_vpn",
+    );
+    const splReconnectAnalysis = buildRemoteSaseAnalysis({
+      events: [
+        { event: splRapidDisc!, indexName: "sase_vpn" },
+        { event: splNormalDisc!, indexName: "sase_vpn" },
+      ],
+      thresholds: resolveRemoteSaseThresholds(
+        makeProfile({ extra: { sourceKind: "asa_vpn", flapWarnCount: 1 } }),
+      ),
+      earliest: EARLIEST,
+      latest: LATEST,
+      outcomes: [
+        {
+          source: "protocol_remote_sase",
+          profile: "rs-asa",
+          state: "complete",
+        },
+      ],
+      capped: false,
+    });
+    expect(
+      splReconnectAnalysis.kpis.find((k) => k.id === "vpn-flaps")?.value,
+    ).toBe("1");
+    expect(splReconnectAnalysis.verdictStatus).toBe("attention");
   });
 
   it("M9: treats NVM-only results as flow context (not_covered gateway health, never healthy)", async () => {

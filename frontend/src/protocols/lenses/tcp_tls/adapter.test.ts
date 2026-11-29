@@ -1049,8 +1049,8 @@ describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separ
       }),
     );
     expect(tcpSpl).toContain("| mstats ");
-    expect(tcpSpl).toContain("avg(tcp.check.duration) AS client_rtt");
-    expect(tcpSpl).toContain("latest(tcp.check.result) AS probe_status");
+    expect(tcpSpl).toContain("avg(tcpcheck.duration) AS client_rtt");
+    expect(tcpSpl).toContain("latest(tcpcheck.status) AS probe_status");
     expect(tcpSpl).toContain('host="otel-probe-01"');
     expect(tcpSpl).toContain('dest_ip="198.18.38.20"');
     expect(tcpSpl).toContain('dest_port="443"');
@@ -1075,11 +1075,11 @@ describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separ
       }),
     );
     expect(tlsSpl).toContain("| mstats ");
-    expect(tlsSpl).toContain("avg(tls.check.duration) AS time_taken");
-    expect(tlsSpl).toContain("latest(tls.check.result) AS check_status");
     expect(tlsSpl).toContain(
-      "min(tls.certificate.time_left) AS ssl_cert_seconds_remaining",
+      "min(tlscheck.time_left) AS ssl_cert_seconds_remaining",
     );
+    expect(tlsSpl).not.toContain("tls.check.duration");
+    expect(tlsSpl).not.toContain("tls.check.result");
     expect(tlsSpl).toContain("BY host dest_ip dest_port");
     expect(tlsSpl).toContain("| head 257");
     expect(tlsSpl).not.toContain("*");
@@ -1095,6 +1095,36 @@ describe("OTel tcp_check / tls_check Synthetic Probes (mstats SPL & strict separ
       latest: NOW,
     });
     expect(probeUrl).toContain("%7C+mstats");
+    expect(probeUrl).toContain("tlscheck.time_left");
+
+    // tlscheckreceiver emits only tlscheck.time_left (no check_status/time_taken):
+    // an expired certificate must render "Synthetic Probe · Expired", not "Not covered".
+    const expiredTlsEvent = normalizeTlsCheckRow({
+      _time: NOW - 30,
+      host: "otel-probe-02",
+      dest_ip: "198.18.38.20",
+      dest_port: "443",
+      ssl_cert_seconds_remaining: -120,
+    });
+    expect(expiredTlsEvent).toBeDefined();
+    const expiredAnalysis = buildTcpTlsAnalysis({
+      events: [{ event: expiredTlsEvent!, indexName: "otel_metrics" }],
+      outcomes: [
+        {
+          source: "protocol_tcp_tls",
+          profile: "otel-tls",
+          state: "complete",
+        },
+      ],
+      capped: false,
+      earliest: EARLIEST,
+      latest: NOW,
+      thresholds: resolveTcpTlsThresholds(tlsCheckProfile),
+    });
+    expect(expiredAnalysis.rows[0]?.attention).toBe(true);
+    expect(expiredAnalysis.matrixCells[0]?.value).toBe(
+      "Synthetic Probe · Expired",
+    );
   });
 
   it("does NOT auto-run OTel probes on auto profiles and keeps probe rows isolated from passive KPIs", async () => {
@@ -1433,6 +1463,8 @@ describe("IPv6 Happy Eyeballs detection (honest, fail-closed)", () => {
     });
     expect(analysis.rows[0].tlsStatus).toBe("attention");
     expect(analysis.rows[0].attention).toBe(true);
+    expect(analysis.rows[0].tlsPostureLabel).toBe("Probe · <1d");
+    expect(analysis.matrixCells[0]?.value).toBe("Synthetic Probe · <1d");
 
     const tlsProfile = makeProfile({
       id: "tls-probe",

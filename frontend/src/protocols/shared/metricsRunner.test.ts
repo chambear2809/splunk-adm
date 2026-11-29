@@ -323,7 +323,7 @@ describe("metricsRunner bounded | mstats contract", () => {
         lens: "tcp_tls",
       },
       metrics: [
-        { metric: "tcp.check.duration", agg: "avg", alias: "client_rtt" },
+        { metric: "tcpcheck.duration", agg: "avg", alias: "client_rtt" },
       ],
       dimensions: ["host", "dest_ip", "dest_port"],
       filters: buildMetricFlowEndpointFilters({
