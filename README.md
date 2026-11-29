@@ -56,13 +56,23 @@ The setup screen appears when no multicast profiles are active. See the [Multica
 
 ![Protocols hub showing Traffic & IP mix summary, standalone Multicast/IGMP, and 20 protocol analysis lenses](docs/screenshots/readme/14-protocols-hub.png)
 
-Every lens provides a URL-synced SPL filter bar (`Source IP`, `Dest IP`, `Port`, `A↔B` bidirectional toggle, `Device` / `Interface` / `VNI`), instant client-side table search, selectable UTC window presets (`15m`, `30m`, `60m`), and one-click **Focus flow** / **Focus** pivots from the detail drawer so operators can isolate a single conversation below row caps.
+Every lens provides a URL-synced SPL filter bar (`Source IP`, `Dest IP`, `Port`, `A↔B` bidirectional toggle, `Device` / `Interface` / `VNI`), instant client-side table search, selectable UTC window presets (`15m`, `30m`, `60m`, plus `24h` and `7d` on `mstats`-backed metrics lenses), and one-click **Focus flow** / **Focus** pivots from the detail drawer so operators can isolate a single conversation below row caps.
 
 ![TCP Health & TLS lens showing flow filter bar, Server/Client RTT p95, retransmits, resets, TLS certificate posture, and RTT p50/p95 bars](docs/screenshots/readme/15-protocols-tcp-tls.png)
 
 Switch any lens to **Matrix** to pivot across `Client × Server`, `Device × Peer`, or `Device × Interface` grids (with peer adjacency overlays on **Routing Control Plane**), marking unobserved cells as **None observed** when complete and **Unknown** when capped. See [Protocol analysis workbenches](docs/operators/README.md#protocol-analysis-workbenches) for per-lens operator guides.
 
 ![Routing Control Plane Matrix view showing device-to-peer adjacency graph and BGP Established/Down grid](docs/screenshots/readme/16-protocols-routing-matrix.png)
+
+The expanded workbenches cover streaming overlay telemetry (**EVPN Overlay**), optical DOM & chassis hardware (**Optics & Hardware** via SC4SNMP / Meraki / Catalyst), lossless fabric pressure (**Fabric Congestion & PFC/ECN**), and multi-vendor WAN SLA (**WAN Tunnels & SLA**), alongside **802.1X / NAC Access**, **Remote Access & SASE**, and **Wireless RF Health**:
+
+![EVPN Overlay lens showing NVE tunnel peers down, VNI-VRF bindings, peak EVPN route scale, and overlay timeline](docs/screenshots/readme/17-protocols-evpn-overlay.png)
+
+![Optics & Hardware lens showing degraded optical Rx power in dBm, PSU fault, honest Not covered KPIs, and DOM timeline](docs/screenshots/readme/18-protocols-optics-hardware.png)
+
+![Fabric Congestion & PFC/ECN lens showing Nexus Dashboard ECN/PFC/congestionScore signals and single-sample counter honesty](docs/screenshots/readme/19-protocols-fabric-congestion.png)
+
+![WAN Tunnels & SLA lens showing Meraki and Catalyst SD-WAN loss and latency breaches with honest Not covered jitter and flap indicators](docs/screenshots/readme/20-protocols-wan-tunnels.png)
 
 ## Verified on a live lab
 

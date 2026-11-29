@@ -586,6 +586,9 @@ class SummaryQueryTests(unittest.TestCase):
             rollup.unpack("not base64!")
         with self.assertRaises(rollup.SummaryError):
             rollup.slices_of(10, 310)
+        # Huge aligned spans must be rejected before allocating the slice list.
+        with self.assertRaises(rollup.SummaryError):
+            rollup.slices_of(0, 16999999800, max_slices=rollup.MAX_RUN_SLICES)
 
 
 if __name__ == "__main__":

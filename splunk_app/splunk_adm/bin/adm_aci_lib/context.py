@@ -378,16 +378,8 @@ def resolve_official_bd_vrf_context(raw_events, *, expected_apic_host):
         if prior_ts is None or (ts is not None and ts > prior_ts):
             latest[key] = parsed
 
-    bds = {
-        dn: item
-        for (cls, dn), item in latest.items()
-        if cls == "fvBD"
-    }
-    vrfs = {
-        dn: item
-        for (cls, dn), item in latest.items()
-        if cls == "fvCtx"
-    }
+    bds = {dn: item for (cls, dn), item in latest.items() if cls == "fvBD"}
+    vrfs = {dn: item for (cls, dn), item in latest.items() if cls == "fvCtx"}
     bd_to_vrf: dict[str, dict] = {}
     for (cls, dn), item in latest.items():
         if cls != "fvRsCtx":
@@ -396,16 +388,22 @@ def resolve_official_bd_vrf_context(raw_events, *, expected_apic_host):
             raise SearchError("Invalid fvRsCtx DN hierarchy.")
         bd_dn = dn[: -len("/rsctx")]
         attrs = item["attributes"]
-        if attrs.get("state") != "formed" or not isinstance(attrs.get("tDn"), str) or not attrs["tDn"]:
+        if (
+            attrs.get("state") != "formed"
+            or not isinstance(attrs.get("tDn"), str)
+            or not attrs["tDn"]
+        ):
             raise SearchError("Unresolved fvRsCtx relation.")
         vrf_dn = attrs["tDn"]
         if bd_dn not in bds or vrf_dn not in vrfs:
             raise SearchError("Missing fvBD or fvCtx target for fvRsCtx.")
         bd_to_vrf[bd_dn] = {
             "bd_dn": bd_dn,
-            "bd_name": bds[bd_dn]["attributes"].get("name") or bd_dn.rsplit("/BD-", 1)[-1],
+            "bd_name": bds[bd_dn]["attributes"].get("name")
+            or bd_dn.rsplit("/BD-", 1)[-1],
             "vrf_dn": vrf_dn,
-            "vrf_name": vrfs[vrf_dn]["attributes"].get("name") or vrf_dn.rsplit("/ctx-", 1)[-1],
+            "vrf_name": vrfs[vrf_dn]["attributes"].get("name")
+            or vrf_dn.rsplit("/ctx-", 1)[-1],
             "rsctx_dn": dn,
             "observed_at": item["event_timestamp"],
         }
@@ -418,7 +416,11 @@ def resolve_official_bd_vrf_context(raw_events, *, expected_apic_host):
             raise SearchError("Invalid fvRsBd DN hierarchy.")
         epg_dn = dn[: -len("/rsbd")]
         attrs = item["attributes"]
-        if attrs.get("state") != "formed" or not isinstance(attrs.get("tDn"), str) or not attrs["tDn"]:
+        if (
+            attrs.get("state") != "formed"
+            or not isinstance(attrs.get("tDn"), str)
+            or not attrs["tDn"]
+        ):
             raise SearchError("Unresolved fvRsBd relation.")
         bd_dn = attrs["tDn"]
         if bd_dn not in bd_to_vrf:
@@ -451,4 +453,3 @@ def resolve_official_bd_vrf_context(raw_events, *, expected_apic_host):
         "bd_vrf_mappings": [bd_to_vrf[k] for k in sorted(bd_to_vrf)],
         "epg_mappings": epg_mappings,
     }
-

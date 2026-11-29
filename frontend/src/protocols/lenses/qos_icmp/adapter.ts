@@ -19,6 +19,7 @@ import {
   buildFlowEndpointPredicates,
   ipv4MappedVariants,
   matchesFlowEndpoints,
+  buildProtocolSearchUrl,
 } from "../../shared/filterSpl";
 import { formatCount } from "../../shared/format";
 import {
@@ -440,7 +441,7 @@ export function buildQosIcmpRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 const DSCP_NAMES: Record<number, string> = {

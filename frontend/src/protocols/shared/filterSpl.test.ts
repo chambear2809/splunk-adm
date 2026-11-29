@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFlowEndpointPredicates,
+  buildProtocolSearchUrl,
   collectFilterSuggestions,
   ipv4MappedVariants,
   matchesFlowEndpoints,
@@ -95,5 +96,34 @@ describe("shared protocol flow filter SPL helpers", () => {
         routeDomainSuffix: true,
       }),
     ).toEqual(['(src_ip="10.1.1.5" OR src_ip="10.1.1.5%*")', 'vip="web-vip"']);
+  });
+
+  it("preserves Splunk root_endpoint and locale in protocol search URLs", () => {
+    const params = new URLSearchParams({
+      q: "search index=main",
+      earliest: "1",
+      latest: "2",
+    });
+    expect(
+      buildProtocolSearchUrl(params, "/splunk/en-US/app/splunk_adm/protocols"),
+    ).toBe(
+      "/splunk/en-US/app/splunk_adm/search?q=search+index%3Dmain&earliest=1&latest=2",
+    );
+    expect(
+      buildProtocolSearchUrl(params, "/en-US/app/splunk_adm/protocol-tcp_tls"),
+    ).toBe(
+      "/en-US/app/splunk_adm/search?q=search+index%3Dmain&earliest=1&latest=2",
+    );
+    expect(buildProtocolSearchUrl(params, "/")).toBe(
+      "/app/splunk_adm/search?q=search+index%3Dmain&earliest=1&latest=2",
+    );
+    expect(
+      buildProtocolSearchUrl(
+        params,
+        "//evil.example/en-US/app/splunk_adm/protocols",
+      ),
+    ).toBe(
+      "/evil.example/en-US/app/splunk_adm/search?q=search+index%3Dmain&earliest=1&latest=2",
+    );
   });
 });

@@ -133,4 +133,3 @@ def official_apic_arguments(classes=OFFICIAL_DCN_RECOMMENDED_CLASSINFO) -> str:
     if not unique:
         raise ValueError("empty_aci_class_list")
     return " ".join(unique)
-

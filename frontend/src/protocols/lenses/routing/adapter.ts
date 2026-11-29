@@ -1,4 +1,5 @@
 import { literal } from "../../../data/evidence";
+import { buildProtocolSearchUrl } from "../../shared/filterSpl";
 import type { SearchClient } from "../../../data/searchClient";
 import {
   buildMultiVendorSyslogSearches,
@@ -597,7 +598,7 @@ export function buildRoutingRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export interface NormalizedRoutingEvent {

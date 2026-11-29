@@ -123,7 +123,7 @@ function downloadFile(name: string, mime: string, content: string) {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function accessFailure(cause: unknown): string {

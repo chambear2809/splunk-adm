@@ -81,7 +81,17 @@ def selected_files(root: Path, paths: tuple[str, ...] = PATHS) -> dict[str, byte
                     in {"credentials", "secrets", "node_modules", "__pycache__"}
                     for part in candidate.relative_to(root).parts
                 )
-                or candidate.suffix in {".pyc", ".pyo", ".pem", ".key"}
+                or candidate.suffix.lower()
+                in {
+                    ".pyc",
+                    ".pyo",
+                    ".pem",
+                    ".key",
+                    ".p12",
+                    ".pfx",
+                    ".jks",
+                    ".der",
+                }
             ):
                 raise ValueError(f"Unsafe integration artifact: {name}")
             if candidate.stat().st_size > MAX_FILE_BYTES:

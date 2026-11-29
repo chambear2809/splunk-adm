@@ -1,4 +1,5 @@
 import { literal } from "../../../data/evidence";
+import { buildProtocolSearchUrl } from "../../shared/filterSpl";
 import { ARISTA_1918_SCHEMA_QUALIFIED } from "../../../data/sflowProfile";
 import type { SearchClient } from "../../../data/searchClient";
 import type {
@@ -915,7 +916,7 @@ export function buildOpticsRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export interface NormalizedOpticsHardwareEvent {

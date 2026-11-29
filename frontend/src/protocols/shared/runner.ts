@@ -118,6 +118,39 @@ export function buildIndexVisibilityProbeSpl(index: string): string {
   return `| eventcount summarize=false index=${literal(index)} | head 1`;
 }
 
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * Splunk returns zero events, not an error, for indexes outside the caller's
  * searchable set. `eventcount` lists only indexes the role can search (with
@@ -130,29 +163,41 @@ async function isIndexVisible(
   index: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const cached = indexVisibility.get(index);
-  if (cached) return cached;
-  const probeQueued = queuedSearchSignal(signal);
-  const probe = optionalJobs
-    .run(sourceForLens(lens), `index-visibility:${index}`, client, {
-      search: buildIndexVisibilityProbeSpl(index),
-      earliest: "0",
-      latest: "now",
-      maxRows: 1,
-      allowEmpty: true,
-      overflow: "truncate",
-      signal: probeQueued.signal,
-      onLifecycle: probeQueued.onLifecycle,
-    })
-    .then((result) => result.rows.length > 0)
-    .finally(() => {
-      probeQueued.dispose();
-    });
-  indexVisibility.set(index, probe);
+  let probe = indexVisibility.get(index);
+  if (!probe) {
+    // Run the shared probe on its own controller so an abort by one caller
+    // cannot cancel the in-flight probe and cause other live waiters to fail open.
+    const probeController = new AbortController();
+    const probeQueued = queuedSearchSignal(probeController.signal);
+    const created = optionalJobs
+      .run(sourceForLens(lens), `index-visibility:${index}`, client, {
+        search: buildIndexVisibilityProbeSpl(index),
+        earliest: "0",
+        latest: "now",
+        maxRows: 1,
+        allowEmpty: true,
+        overflow: "truncate",
+        signal: probeQueued.signal,
+        onLifecycle: probeQueued.onLifecycle,
+      })
+      .then((result) => result.rows.length > 0)
+      .catch((error) => {
+        if (indexVisibility.get(index) === created) {
+          indexVisibility.delete(index);
+        }
+        throw error;
+      })
+      .finally(() => {
+        probeQueued.dispose();
+      });
+    // Prevent unhandled rejections if every waiter aborts before probe settles.
+    created.catch(() => {});
+    indexVisibility.set(index, created);
+    probe = created;
+  }
   try {
-    return await probe;
+    return await awaitWithAbort(probe, signal);
   } catch (error) {
-    indexVisibility.delete(index);
     if (signal.aborted) throw error;
     return true;
   }

@@ -21,7 +21,8 @@ class CaptureUnavailable(Exception):
     pass
 
 
-# Bound concurrent capture/revalidation requests in this persistent process.
+# Host-wide concurrency is enforced by the flock slots in request_supervisor.py;
+# this per-process semaphore is a defensive guard if reused in-process.
 _slots = threading.BoundedSemaphore(1)
 _QUERY = re.compile(
     r'\| admqualified mode=graph service="([^"\r\n]*)" '

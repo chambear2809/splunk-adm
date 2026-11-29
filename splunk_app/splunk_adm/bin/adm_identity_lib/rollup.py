@@ -128,9 +128,17 @@ def unpack(text, limit=1 << 20):
         raise SummaryError("Malformed summary payload.") from None
 
 
-def slices_of(start, end):
+MAX_RUN_SLICES = 288
+
+
+def slices_of(start, end, *, max_slices=None):
     if start % SLICE or end % SLICE or end <= start:
         raise SummaryError("Summary windows must be whole aligned 300-second slices.")
+    count = (end - start) // SLICE
+    if max_slices is not None and count > max_slices:
+        raise SummaryError(
+            f"A summary run covers at most {max_slices} slices (one day)."
+        )
     return [(s, s + SLICE) for s in range(start, end, SLICE)]
 
 

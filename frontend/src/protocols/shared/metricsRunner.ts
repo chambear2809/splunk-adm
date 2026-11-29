@@ -467,37 +467,82 @@ export function buildMetricsIndexVisibilityProbeSpl(index: string): string {
  * capability) fall back to `"visible"` and clear the cache so empty visible
  * indexes are never falsely reported as blocked.
  */
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function probeMetricsIndexVisibility(
   client: SearchClient,
   lens: ProtocolLensId,
   index: string,
   signal: AbortSignal,
 ): Promise<"visible" | "unknown"> {
-  const cached = metricsIndexVisibility.get(index);
-  if (cached) return cached;
-  const probeQueued = queuedSearchSignal(signal);
-  const probe = optionalJobs
-    .run(sourceForLens(lens), `metrics-index-visibility:${index}`, client, {
-      search: buildMetricsIndexVisibilityProbeSpl(index),
-      earliest: "0",
-      latest: "now",
-      maxRows: 1,
-      allowEmpty: true,
-      overflow: "truncate",
-      signal: probeQueued.signal,
-      onLifecycle: probeQueued.onLifecycle,
-    })
-    .then((result): "visible" | "unknown" =>
-      result.rows.length > 0 ? "visible" : "unknown",
-    )
-    .finally(() => {
-      probeQueued.dispose();
-    });
-  metricsIndexVisibility.set(index, probe);
+  let probe = metricsIndexVisibility.get(index);
+  if (!probe) {
+    // Run the shared probe on its own controller so an abort by one caller
+    // cannot cancel the in-flight probe and cause other live waiters to fail open.
+    const probeController = new AbortController();
+    const probeQueued = queuedSearchSignal(probeController.signal);
+    const created = optionalJobs
+      .run(sourceForLens(lens), `metrics-index-visibility:${index}`, client, {
+        search: buildMetricsIndexVisibilityProbeSpl(index),
+        earliest: "0",
+        latest: "now",
+        maxRows: 1,
+        allowEmpty: true,
+        overflow: "truncate",
+        signal: probeQueued.signal,
+        onLifecycle: probeQueued.onLifecycle,
+      })
+      .then((result): "visible" | "unknown" =>
+        result.rows.length > 0 ? "visible" : "unknown",
+      )
+      .catch((error) => {
+        if (metricsIndexVisibility.get(index) === created) {
+          metricsIndexVisibility.delete(index);
+        }
+        throw error;
+      })
+      .finally(() => {
+        probeQueued.dispose();
+      });
+    // Prevent unhandled rejections if every waiter aborts before probe settles.
+    created.catch(() => {});
+    metricsIndexVisibility.set(index, created);
+    probe = created;
+  }
   try {
-    return await probe;
+    return await awaitWithAbort(probe, signal);
   } catch (error) {
-    metricsIndexVisibility.delete(index);
     if (signal.aborted) throw error;
     return "visible";
   }

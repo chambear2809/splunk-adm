@@ -15,7 +15,10 @@ import type {
   ProtocolTimelineEvent,
 } from "../../shared/contract";
 import { buildAllowedFieldsClause } from "../../shared/fields";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  buildProtocolSearchUrl,
+} from "../../shared/filterSpl";
 import { formatCount } from "../../shared/format";
 import {
   ProtocolConfigurationChangedError,
@@ -825,7 +828,7 @@ export function buildRemoteSaseRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export type RemoteSaseOutcomeCategory = "blocked" | "flap" | "loss" | "ok";

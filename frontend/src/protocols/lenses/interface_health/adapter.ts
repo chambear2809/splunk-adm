@@ -1,4 +1,5 @@
 import { literal } from "../../../data/evidence";
+import { buildProtocolSearchUrl } from "../../shared/filterSpl";
 import type { SearchClient } from "../../../data/searchClient";
 import {
   ARISTA_1918_SCHEMA_QUALIFIED,
@@ -364,7 +365,7 @@ export function buildInterfaceRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export const SC4SNMP_IFMIB_METRICS = [

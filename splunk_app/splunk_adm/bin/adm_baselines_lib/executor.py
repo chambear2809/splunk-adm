@@ -380,6 +380,7 @@ class WatchExecutor:
             lease,
             expected_binding_revision=binding["revision"],
         )
+        capture_dispatched = False
         try:
             if run["state"] == "committed":
                 return run["receipt"]
@@ -402,6 +403,7 @@ class WatchExecutor:
                 )
                 if run["state"] != "intent" or run["leaseOwner"] != lease:
                     raise Uncertain("capture intent unavailable")
+                capture_dispatched = True
                 result = self._call(
                     budget,
                     self.source_provider.capture,
@@ -532,6 +534,13 @@ class WatchExecutor:
                 "rejected",
             ):
                 try:
-                    self.journal.release(run["id"], principal, lease, run["revision"])
+                    if run["state"] == "intent" and not capture_dispatched:
+                        self.journal.transition(
+                            run["id"], principal, lease, run["revision"], "rejected"
+                        )
+                    else:
+                        self.journal.release(
+                            run["id"], principal, lease, run["revision"]
+                        )
                 except Conflict:
                     pass

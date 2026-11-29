@@ -149,3 +149,23 @@ export function collectFilterSuggestions(
   }
   return out;
 }
+
+/**
+ * Builds a Splunk Web search URL for the `splunk_adm` app while preserving any
+ * configured `root_endpoint` prefix and locale segment from the current path
+ * (e.g. `/splunk/en-US/app/splunk_adm/protocols` -> `/splunk/en-US/app/splunk_adm/search?...`).
+ * Falls back to `/app/splunk_adm/search?...` when outside Splunk Web.
+ */
+export function buildProtocolSearchUrl(
+  params: URLSearchParams,
+  pathname = typeof location === "undefined"
+    ? "/app/splunk_adm/protocols"
+    : location.pathname,
+): string {
+  const safePath = pathname.startsWith("//")
+    ? `/${pathname.replace(/^\/+/, "")}`
+    : pathname;
+  const match = /^(.*\/app\/splunk_adm\/)[^/]+\/?$/.exec(safePath);
+  const base = match?.[1] ?? "/app/splunk_adm/";
+  return `${base}search?${params.toString()}`;
+}

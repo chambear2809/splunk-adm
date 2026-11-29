@@ -10,6 +10,8 @@ import (
 )
 
 var identity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`)
+// k8sName permits full Kubernetes DNS-subdomain Pod and Node names (up to 253 chars).
+var k8sName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,252}$`)
 var indexName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
 
 type Config struct {

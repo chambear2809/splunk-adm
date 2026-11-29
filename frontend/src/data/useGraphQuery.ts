@@ -257,9 +257,9 @@ export function useGraphQuery(client: SearchClient | undefined) {
       },
     ): Promise<{ graph: Graph; topology: Topology }> => {
       if (!options?.concurrent) abort();
+      if (!client) throw new Error("Search client is unavailable.");
       const next = new AbortController();
       controllers.current.add(next);
-      if (!client) throw new Error("Search client is unavailable.");
       try {
         return await queryGraph(client, request, next, tail, options);
       } finally {

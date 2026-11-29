@@ -9,7 +9,10 @@ import {
   normalizeSyslogRow,
   type AllowedSyslogSourcetype,
 } from "../../shared/adapters/nxosSyslog";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  buildProtocolSearchUrl,
+} from "../../shared/filterSpl";
 import type {
   BaseProtocolProfile,
   LensProfileValidator,
@@ -683,7 +686,7 @@ export function buildEndpointMobilityRawEventsUrl(options: {
       earliest: String(Math.trunc(options.earliest)),
       latest: String(Math.trunc(options.latest)),
     });
-    return `/app/splunk_adm/search?${params.toString()}`;
+    return buildProtocolSearchUrl(params);
   }
   const safeSourcetypes = options.sourcetypes.length
     ? options.sourcetypes.map((st) => `sourcetype="${literal(st, 64)}"`)
@@ -729,7 +732,7 @@ export function buildEndpointMobilityRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export type MobilitySourceFamily =

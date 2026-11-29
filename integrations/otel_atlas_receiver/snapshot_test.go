@@ -443,3 +443,19 @@ func TestCredentialRotatesAndRedirectStatusFailsClosed(t *testing.T) {
 		t.Fatal("redirect accepted")
 	}
 }
+
+func TestLongPodAndNodeNamesUpTo253CharsAccepted(t *testing.T) {
+	longPod := "pod-" + strings.Repeat("a", 196)
+	longNode := "node-" + strings.Repeat("b", 195)
+	p := decodePage(t, `{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"r1"},"items":[{"metadata":{"uid":"u-long","name":"`+longPod+`","namespace":"default"},"spec":{"nodeName":"`+longNode+`"},"status":{"podIP":"10.0.0.9","podIPs":[{"ip":"10.0.0.9"}]}}]}`)
+	fetch := func(_ context.Context, _ string, _ string, _ *Config) (page, error) {
+		return p, nil
+	}
+	res, e := collect(context.Background(), "pods", testConfig(), fetch, fixedNow)
+	if e != nil {
+		t.Fatalf("expected 200-char pod/node names to succeed, got error: %v", e)
+	}
+	if len(res.Rows) != 1 {
+		t.Fatalf("expected 1 pod object row, got %d", len(res.Rows))
+	}
+}

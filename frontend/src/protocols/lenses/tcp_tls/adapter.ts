@@ -17,6 +17,7 @@ import type {
 import { buildAllowedFieldsClause } from "../../shared/fields";
 import {
   buildFlowEndpointPredicates,
+  buildProtocolSearchUrl,
   matchesFlowEndpoints,
 } from "../../shared/filterSpl";
 import {
@@ -334,7 +335,7 @@ export function buildTcpTlsRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export type TcpTlsNormalizedSourceType =

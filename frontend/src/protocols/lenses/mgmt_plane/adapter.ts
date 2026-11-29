@@ -25,7 +25,10 @@ import {
   buildAllowedFieldsClause,
   isFieldAllowedForLens,
 } from "../../shared/fields";
-import { buildFlowEndpointPredicates } from "../../shared/filterSpl";
+import {
+  buildFlowEndpointPredicates,
+  buildProtocolSearchUrl,
+} from "../../shared/filterSpl";
 import { formatBytes, formatCount } from "../../shared/format";
 import {
   METRIC_NAME_RE,
@@ -623,7 +626,7 @@ export function buildMgmtPlaneRawEventsUrl(options: {
     earliest: String(Math.trunc(options.earliest)),
     latest: String(Math.trunc(options.latest)),
   });
-  return `/app/splunk_adm/search?${params.toString()}`;
+  return buildProtocolSearchUrl(params);
 }
 
 export type NormalizedSnmpVersion = "v1" | "v2c" | "v3" | "unknown";

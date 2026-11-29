@@ -217,13 +217,30 @@ def with_lab_lock(function=None, *, root=None, path=None):
     return decorate(function) if function is not None else decorate
 
 
-def run_locked(command: Sequence[str], *, root=None, path=None) -> int:
+def _grace_seconds() -> float:
+    raw = os.environ.get("ADM_LAB_LOCK_GRACE_SECONDS", "5")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 5.0
+    return max(1.0, value)
+
+
+def run_locked(
+    command: Sequence[str], *, root=None, path=None, grace_seconds: float | None = None
+) -> int:
     """Run a command while holding the lab lock, inheriting ownership env."""
 
+    grace = _grace_seconds() if grace_seconds is None else max(1.0, grace_seconds)
     with exclusive_lab_lock(root, path=path) as lock:
         if lock._inherited:
             return subprocess.call(list(command))
-        child = subprocess.Popen(list(command), start_new_session=True)
+        # Pass the flock fd to the child so an abrupt supervisor death (SIGKILL)
+        # cannot release the OS lock while the child is still operating on the lab.
+        pass_fds = (lock._file.fileno(),) if lock._file is not None else ()
+        child = subprocess.Popen(
+            list(command), start_new_session=True, pass_fds=pass_fds
+        )
         cancelled_at = None
         received_signal = None
 
@@ -245,7 +262,7 @@ def run_locked(command: Sequence[str], *, root=None, path=None) -> int:
         try:
             while True:
                 if cancelled_at is not None and (
-                    child.poll() is not None or time.monotonic() - cancelled_at >= 5
+                    child.poll() is not None or time.monotonic() - cancelled_at >= grace
                 ):
                     try:
                         os.killpg(child.pid, signal.SIGKILL)

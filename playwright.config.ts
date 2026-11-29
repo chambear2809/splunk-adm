@@ -9,6 +9,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "tests/browser",
+  forbidOnly: Boolean(process.env.CI),
   fullyParallel: true,
   reporter: process.env.CI ? "github" : "list",
   use: {

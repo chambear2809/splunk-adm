@@ -394,11 +394,19 @@ def parse_official_class_event(raw: str | dict) -> dict:
     ):
         raise ValueError("invalid_aci_component")
     dn = payload.get("dn")
-    if not isinstance(dn, str) or not dn or any(ord(c) < 32 or ord(c) == 127 for c in dn):
+    if (
+        not isinstance(dn, str)
+        or not dn
+        or any(ord(c) < 32 or ord(c) == 127 for c in dn)
+    ):
         raise ValueError("invalid_aci_dn")
     apic_host = normalize_apic_host(payload.get("apic_host", ""))
     actual_raw = payload.get("actual_host")
-    actual_host = normalize_apic_host(actual_raw) if isinstance(actual_raw, str) and actual_raw.strip() else None
+    actual_host = (
+        normalize_apic_host(actual_raw)
+        if isinstance(actual_raw, str) and actual_raw.strip()
+        else None
+    )
     event_ts = _parse_iso_utc(payload.get("event_timestamp"))
     attributes = {
         key: value
@@ -413,4 +421,3 @@ def parse_official_class_event(raw: str | dict) -> dict:
         "event_timestamp": event_ts,
         "attributes": attributes,
     }
-

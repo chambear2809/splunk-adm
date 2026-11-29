@@ -149,7 +149,7 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 			if resource == "nodes" && x.Metadata.Namespace != "" {
 				return result, fail("invalid_object")
 			}
-			if !identity.MatchString(x.Metadata.UID) || !identity.MatchString(x.Metadata.Name) || seenUID[x.Metadata.UID] {
+			if !identity.MatchString(x.Metadata.UID) || !k8sName.MatchString(x.Metadata.Name) || seenUID[x.Metadata.UID] {
 				return result, fail("invalid_object")
 			}
 			seenUID[x.Metadata.UID] = true
@@ -188,7 +188,7 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 				}
 				row["addresses"] = a
 			} else {
-				if !identity.MatchString(x.Metadata.Namespace) || (x.Spec.NodeName != "" && !identity.MatchString(x.Spec.NodeName)) {
+				if !identity.MatchString(x.Metadata.Namespace) || (x.Spec.NodeName != "" && !k8sName.MatchString(x.Spec.NodeName)) {
 					return result, fail("invalid_object")
 				}
 				ips := []string{}

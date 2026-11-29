@@ -157,9 +157,7 @@ class AdmQualified(GeneratingCommand):
             # the current day's summaries instead of the selected window.
             info = self.metadata.searchinfo
             try:
-                summary_now = float(
-                    getattr(info, "latest_time", None) or now
-                )
+                summary_now = float(getattr(info, "latest_time", None) or now)
             except (TypeError, ValueError, OverflowError):
                 raise SearchError("Summary health search clock is invalid.") from None
             if not math.isfinite(summary_now):
@@ -411,11 +409,9 @@ class AdmQualified(GeneratingCommand):
         if not 0 <= lateness <= 86400:
             raise SearchError("Summary lateness must be between 0 and 86400 seconds.")
         try:
-            windows = rollup.slices_of(start, end)
+            windows = rollup.slices_of(start, end, max_slices=rollup.MAX_RUN_SLICES)
         except rollup.SummaryError as exc:
             raise SearchError(str(exc)) from None
-        if len(windows) > 288:
-            raise SearchError("A summary run covers at most 288 slices (one day).")
         network = self._network_config(config, profile)
         fp = rollup.fingerprint(profile, network)
         index = settings["index"]

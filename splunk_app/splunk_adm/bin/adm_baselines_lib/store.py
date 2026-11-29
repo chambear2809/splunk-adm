@@ -479,9 +479,10 @@ class BaselineStore:
         if allowed is not True:
             raise Forbidden("not entitled")
 
-    def _row(self, db, principal, action, baseline_id):
+    def _row(self, db, principal, action, baseline_id, *, check_entitlement=True):
         _text(baseline_id, "baseline id", 64)
-        self._entitled(principal, action, baseline_id)
+        if check_entitlement:
+            self._entitled(principal, action, baseline_id)
         row = db.execute(
             "SELECT owner,name,revision,version FROM baselines WHERE id=?",
             (baseline_id,),
@@ -616,6 +617,11 @@ class BaselineStore:
                 [action, operation_name or action, baseline_id, expected, payload]
             ).encode()
         ).hexdigest()
+        # Verify entitlement before acquiring the SQLite write lock so a slow
+        # splunkd REST round trip cannot stall concurrent writers.
+        self._entitled(principal, action, baseline_id)
+        replay_check_id = None
+        replay_result = None
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -626,56 +632,78 @@ class BaselineStore:
                 if previous:
                     if previous[0] != digest:
                         raise Conflict("request id reused")
-                    self._entitled(principal, action, baseline_id)
                     if action == "share" and payload[1] is False:
-                        self._row(db, principal, "share", previous[1])
+                        self._row(
+                            db,
+                            principal,
+                            "share",
+                            previous[1],
+                            check_entitlement=False,
+                        )
                     elif action != "delete":
-                        self._row(db, principal, "read", previous[1])
+                        self._row(
+                            db,
+                            principal,
+                            "read",
+                            previous[1],
+                            check_entitlement=False,
+                        )
+                        replay_check_id = previous[1]
                     db.commit()
-                    retry_result = json.loads(previous[2])
-                    if (
-                        operation_name in ("evaluate_window", "append_occurrence")
-                        and retry_result is not None
-                    ):
-                        return self._withheld_receipt(retry_result)
-                    return retry_result
-                if baseline_id is None:
-                    self._entitled(principal, action, None)
-                    row = None
+                    replay_result = json.loads(previous[2])
                 else:
-                    row = self._row(db, principal, action, baseline_id)
-                    if row[2] != expected:
-                        raise Conflict("revision changed")
-                result = operation(db, row)
-                # Reserve a retry receipt for deleting every baseline and revoking
-                # every non-owner membership, even when ordinary writes fill quota.
-                reserved = db.execute("SELECT count(*) FROM baselines").fetchone()[0]
-                reserved += db.execute(
-                    "SELECT count(*) FROM members m JOIN baselines b ON b.id=m.baseline_id WHERE m.principal != b.owner"
-                ).fetchone()[0]
-                if (
-                    db.execute("SELECT count(*) FROM requests").fetchone()[0]
-                    + 1
-                    + reserved
-                    > self.max_requests
-                ):
-                    raise QuotaExceeded("request quota exceeded")
-                db.execute(
-                    "INSERT INTO requests (principal,request_id,digest,baseline_id,result,created_at) VALUES (?,?,?,?,?,?)",
-                    (
-                        principal,
-                        request_id,
-                        digest,
-                        baseline_id or result["id"],
-                        _json(result),
-                        time.time(),
-                    ),
-                )
-                db.commit()
-                return result
+                    if baseline_id is None:
+                        row = None
+                    else:
+                        row = self._row(
+                            db,
+                            principal,
+                            action,
+                            baseline_id,
+                            check_entitlement=False,
+                        )
+                        if row[2] != expected:
+                            raise Conflict("revision changed")
+                    result = operation(db, row)
+                    # Reserve a retry receipt for deleting every baseline and revoking
+                    # every non-owner membership, even when ordinary writes fill quota.
+                    reserved = db.execute("SELECT count(*) FROM baselines").fetchone()[
+                        0
+                    ]
+                    reserved += db.execute(
+                        "SELECT count(*) FROM members m JOIN baselines b ON b.id=m.baseline_id WHERE m.principal != b.owner"
+                    ).fetchone()[0]
+                    if (
+                        db.execute("SELECT count(*) FROM requests").fetchone()[0]
+                        + 1
+                        + reserved
+                        > self.max_requests
+                    ):
+                        raise QuotaExceeded("request quota exceeded")
+                    db.execute(
+                        "INSERT INTO requests (principal,request_id,digest,baseline_id,result,created_at) VALUES (?,?,?,?,?,?)",
+                        (
+                            principal,
+                            request_id,
+                            digest,
+                            baseline_id or result["id"],
+                            _json(result),
+                            time.time(),
+                        ),
+                    )
+                    db.commit()
+                    return result
             except Exception:
                 db.rollback()
                 raise
+        if replay_check_id is not None:
+            self._entitled(principal, "read", replay_check_id)
+        if (
+            operation_name in ("evaluate_window", "append_occurrence")
+            and replay_result is not None
+        ):
+            return self._withheld_receipt(replay_result)
+        return replay_result
 
     def create(self, principal, request_id, name, reference):
         _text(name, "name")

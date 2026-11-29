@@ -241,7 +241,7 @@ export function pathTraceSearch(
     throw new Error("Path trace search expects two IP literals.");
   if (
     !scope ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(scope) ||
+    !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(scope) ||
     scope.toLowerCase().startsWith("unmapped:")
   )
     throw new Error("Select a verified routing scope before tracing.");

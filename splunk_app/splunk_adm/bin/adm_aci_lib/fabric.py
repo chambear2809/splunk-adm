@@ -350,7 +350,11 @@ def project_official_fabric_snapshot(
             latest_by_key[key] = parsed
 
     objects = [
-        {"record_type": "object", "class": item["class"], "attributes": item["attributes"]}
+        {
+            "record_type": "object",
+            "class": item["class"],
+            "attributes": item["attributes"],
+        }
         for item in latest_by_key.values()
     ]
     devices: list[dict[str, Any]] = []
@@ -578,4 +582,3 @@ def project_official_fabric_snapshot(
     ):
         raise ValueError("snapshot_bytes_exceed_bound")
     return result
-

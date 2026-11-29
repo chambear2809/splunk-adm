@@ -513,4 +513,73 @@ describe("runBoundedProtocolSearch", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not fail open for a live caller when an earlier visibility-probe caller aborts", async () => {
+    resetIndexVisibilityCache();
+    let resolveProbe: ((res: RunResult) => void) | undefined;
+    let markProbeStarted: (() => void) | undefined;
+    const probeStarted = new Promise<void>((resolve) => {
+      markProbeStarted = resolve;
+    });
+    let probeSignal: AbortSignal | undefined;
+    const client: SearchClient = {
+      verifiesIndexVisibility: true,
+      search: vi.fn((req) => {
+        req.onLifecycle?.({ state: "creating" });
+        if (req.search.startsWith("| eventcount")) {
+          probeSignal = req.signal;
+          markProbeStarted?.();
+          return new Promise<RunResult>((resolve, reject) => {
+            resolveProbe = resolve;
+            req.signal.addEventListener("abort", () =>
+              reject(new Error("probe aborted")),
+            );
+          });
+        }
+        return Promise.resolve({ rows: [], warnings: [], errors: [] });
+      }),
+    };
+
+    try {
+      const firstController = new AbortController();
+      const secondController = new AbortController();
+
+      const firstRun = runBoundedProtocolSearch(client, {
+        lens: "tcp_tls",
+        profile: { ...PROFILE, index: "hidden_shared_probe_idx" },
+        spl: "search index=hidden_shared_probe_idx | head 10 | table _time src_ip",
+        earliest: NOW - 300,
+        latest: NOW,
+        signal: firstController.signal,
+      });
+
+      // Wait for first run to start the shared visibility probe.
+      await probeStarted;
+      expect(resolveProbe).toBeDefined();
+
+      // Second caller joins the same in-flight visibility probe.
+      const secondRun = runBoundedProtocolSearch(client, {
+        lens: "tcp_tls",
+        profile: { ...PROFILE, index: "hidden_shared_probe_idx" },
+        spl: "search index=hidden_shared_probe_idx | head 10 | table _time src_ip",
+        earliest: NOW - 300,
+        latest: NOW,
+        signal: secondController.signal,
+      });
+      // Let secondRun finish its main search and await the shared probe.
+      await new Promise((r) => setTimeout(r, 10));
+
+      // First caller aborts (e.g. scope switch); shared probe must stay alive.
+      firstController.abort();
+      await expect(firstRun).rejects.toThrow();
+      expect(probeSignal?.aborted).toBe(false);
+
+      // Probe finishes with 0 rows (hidden index); second caller must see blocked.
+      resolveProbe!({ rows: [], warnings: [], errors: [] });
+      const secondRes = await secondRun;
+      expect(secondRes.outcome.state).toBe("blocked");
+    } finally {
+      resetIndexVisibilityCache();
+    }
+  });
 });

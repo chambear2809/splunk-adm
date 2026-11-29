@@ -448,6 +448,35 @@ class ExecutorTests(unittest.TestCase):
             self.executor.execute(binding["id"], {"start": 40, "end": 50}, "40")
         self.assertEqual(self.provider.calls, 3)
 
+    def test_pre_dispatch_failure_rejects_and_frees_open_slot(self):
+        binding = self.binding()
+        # Simulate provider contract revision drift after journal.begin() but
+        # before source_provider.capture() is ever dispatched.
+        original_binding = self.executor._binding
+        original_rev = self.provider.contract_revision
+
+        def drift_before_capture(binding_id, principal, revision):
+            result = original_binding(binding_id, principal, revision)
+            self.provider.contract_revision = "rev-drifted"
+            return result
+
+        self.executor._binding = drift_before_capture
+        for start in (10, 20, 30, 40):
+            self.provider.contract_revision = original_rev
+            with self.assertRaises(Unavailable):
+                self.executor.execute(
+                    binding["id"], {"start": start, "end": start + 10}, f"pre-{start}"
+                )
+        # All four pre-dispatch failures must end rejected, never exhausting the 3-slot open quota.
+        self.assertEqual(self.provider.calls, 0)
+        self.executor._binding = original_binding
+        self.provider.contract_revision = original_rev
+        receipt = self.executor.execute(
+            binding["id"], {"start": 50, "end": 60}, "post-50"
+        )
+        self.assertTrue(receipt["resultWithheld"])
+        self.assertEqual(self.provider.calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

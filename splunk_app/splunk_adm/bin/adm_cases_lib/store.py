@@ -291,9 +291,10 @@ class CaseStore:
                     self._entitled(principal, action, result["id"])
         return projected
 
-    def _row(self, db, principal, action, case_id):
+    def _row(self, db, principal, action, case_id, *, check_entitlement=True):
         _text(case_id, "case id", 64)
-        self._entitled(principal, action, case_id)
+        if check_entitlement:
+            self._entitled(principal, action, case_id)
         row = db.execute(
             "SELECT owner, revision, document, expires_at FROM cases WHERE id = ?",
             (case_id,),
@@ -345,6 +346,9 @@ class CaseStore:
                 }
             ).encode()
         ).hexdigest()
+        # Verify entitlement before acquiring the SQLite write lock so a slow
+        # splunkd REST round trip cannot stall concurrent writers.
+        self._entitled(principal, action, case_id)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -357,19 +361,20 @@ class CaseStore:
                         raise Conflict("request id already used")
                     # Deleted records have no ACL left; the original owner and current
                     # delete entitlement are required to replay the deletion receipt.
-                    if action == "delete":
-                        self._entitled(principal, action, case_id)
-                    else:
-                        self._row(db, principal, "read", previous[2])
-                        self._entitled(principal, action, case_id)
+                    if action != "delete":
+                        self._row(
+                            db,
+                            principal,
+                            "read",
+                            previous[2],
+                            check_entitlement=False,
+                        )
                     db.commit()
                     return self._project_checked(
                         principal, json.loads(previous[1]), action
                     )
-                if case_id is None:
-                    self._entitled(principal, action, None)
-                else:
-                    self._row(db, principal, action, case_id)
+                if case_id is not None:
+                    self._row(db, principal, action, case_id, check_entitlement=False)
                 result = operation(db)
                 stored_case_id = case_id or result["id"]
                 result_json = _json(result)
@@ -451,10 +456,13 @@ class CaseStore:
             )
 
     def export(self, principal, case_id, *, capture_id=None):
+        self._entitled(principal, "export", case_id)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                row = self._row(db, principal, "export", case_id)
+                row = self._row(
+                    db, principal, "export", case_id, check_entitlement=False
+                )
                 document = json.loads(row[2])
                 _check_capture_selector(document, capture_id)
                 self._audit(db, case_id, principal, "export", row[1])

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   SearchAccessDeniedError,
+  type RunResult,
   type SearchClient,
 } from "../../data/searchClient";
 import type { BaseProtocolProfile } from "./contract";
@@ -442,6 +443,7 @@ describe("metricsRunner bounded | mstats contract", () => {
         search: vi.fn((req) => {
           req.onLifecycle?.({ state: "creating" });
           if (req.search.includes("/services/data/indexes")) {
+            req.onLifecycle?.({ state: "released" });
             return Promise.reject(new SearchAccessDeniedError());
           }
           return Promise.resolve({ rows: [], warnings: [], errors: [] });
@@ -463,6 +465,86 @@ describe("metricsRunner bounded | mstats contract", () => {
         signal: new AbortController().signal,
       });
       expect(fallbackComplete.outcome.state).toBe("complete");
+    } finally {
+      resetMetricsIndexVisibilityCache();
+    }
+  });
+
+  it("does not fail open for a live caller when an earlier metrics visibility-probe caller aborts", async () => {
+    resetMetricsIndexVisibilityCache();
+    let resolveProbe: ((res: RunResult) => void) | undefined;
+    let markProbeStarted: (() => void) | undefined;
+    const probeStarted = new Promise<void>((resolve) => {
+      markProbeStarted = resolve;
+    });
+    let probeSignal: AbortSignal | undefined;
+    const client: SearchClient = {
+      verifiesIndexVisibility: true,
+      search: vi.fn((req) => {
+        req.onLifecycle?.({ state: "creating" });
+        if (req.search.includes("/services/data/indexes")) {
+          probeSignal = req.signal;
+          return new Promise<RunResult>((resolve, reject) => {
+            resolveProbe = resolve;
+            markProbeStarted?.();
+            req.signal.addEventListener("abort", () =>
+              reject(new Error("probe aborted")),
+            );
+          });
+        }
+        return Promise.resolve({ rows: [], warnings: [], errors: [] });
+      }),
+    };
+
+    try {
+      const firstController = new AbortController();
+      const secondController = new AbortController();
+      const sharedProfile = { ...PROFILE, index: "hidden_shared_metrics_idx" };
+      const metrics = [
+        {
+          metric: "sc4snmp.IF-MIB.ifInErrors",
+          agg: "rate" as const,
+          alias: "in_errors",
+        },
+      ];
+
+      const firstRun = runBoundedMetricsSummary(client, {
+        lens: "interface_health",
+        profile: sharedProfile,
+        metrics,
+        dimensions: ["host", "ifName"],
+        earliest: NOW - 3600,
+        latest: NOW,
+        signal: firstController.signal,
+      });
+
+      await probeStarted;
+      expect(resolveProbe).toBeDefined();
+
+      const secondRun = runBoundedMetricsSummary(client, {
+        lens: "tcp_tls",
+        profile: {
+          ...sharedProfile,
+          lens: "tcp_tls",
+          source: "protocol_tcp_tls",
+        },
+        metrics: [
+          { metric: "tcpcheck.duration", agg: "avg", alias: "client_rtt" },
+        ],
+        dimensions: ["host", "dest_ip", "dest_port"],
+        earliest: NOW - 3600,
+        latest: NOW,
+        signal: secondController.signal,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      firstController.abort();
+      await expect(firstRun).rejects.toThrow();
+      expect(probeSignal?.aborted).toBe(false);
+
+      resolveProbe!({ rows: [], warnings: [], errors: [] });
+      const secondRes = await secondRun;
+      expect(secondRes.outcome.state).toBe("unavailable");
     } finally {
       resetMetricsIndexVisibilityCache();
     }

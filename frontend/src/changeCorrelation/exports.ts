@@ -1,4 +1,4 @@
-import { csvRow } from "../csv";
+import { csvCell, csvRow } from "../csv";
 import { canonicalJson } from "./canonicalJson";
 import type {
   ChangeTimelineComparison,
@@ -23,12 +23,6 @@ function csvDocument(
     header = [...header, "export_context_json"];
   }
   return [csvRow([...header]), ...rows].join("\r\n");
-}
-
-function csvCell(value: unknown): string {
-  let text = value === undefined || value === null ? "" : String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 export interface ChangeTimelineDemoHandoff {
