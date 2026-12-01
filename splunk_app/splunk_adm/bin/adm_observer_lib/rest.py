@@ -21,7 +21,12 @@ COLLECTION = "adm_observer_scope"
 MAPPING_LIMIT = 4096
 MAX_BODY_BYTES = 32 * 1024
 ORIGIN_FIELDS = frozenset(
-    {"observability_origin", "controller_origin", "thousandeyes_origin"}
+    {
+        "observability_origin",
+        "controller_origin",
+        "thousandeyes_origin",
+        "agent_obs_origin",
+    }
 )
 OPTIONAL_FIELDS = (
     "account_id",
@@ -44,6 +49,8 @@ OPTIONAL_FIELDS = (
     "te_bindings",
     "te_path_sources",
     "thousandeyes_origin",
+    "ao_project_id",
+    "agent_obs_origin",
 )
 
 

@@ -136,6 +136,11 @@ export const IMPLEMENTED_PROTOCOL_LENSES = [
     pageExport: "AiFabricLensPage",
     summarizeExport: "summarizeAiFabric",
   },
+  {
+    id: "agent_protocols",
+    pageExport: "AgentProtocolsLensPage",
+    summarizeExport: "summarizeAgentProtocols",
+  },
 ];
 
 /**

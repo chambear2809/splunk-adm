@@ -622,6 +622,7 @@ class ReleaseArchiveTests(unittest.TestCase):
                     "impact",
                     "cases",
                     "migration",
+                    "agents",
                 )
             },
             "splunk_adm/appserver/static/adm.css": b"css",

@@ -14,6 +14,11 @@ describe("Atlas deep links", () => {
     expect(SECTION_OF.cases).toBe("cases");
   });
 
+  it("registers Agents as its own navigation section", () => {
+    expect(pageFromPath("/en-US/app/splunk_adm/agents")).toBe("agents");
+    expect(SECTION_OF.agents).toBe("agents");
+  });
+
   it("round trips filter facets and focus", () => {
     const state = parseUrlState(
       new URLSearchParams(

@@ -107,8 +107,11 @@ test.describe("Protocol Lens UX contract", () => {
           page.getByTestId("protocol-card-evpn_overlay"),
         ).toBeVisible();
         await expect(page.getByTestId("protocol-card-ai_fabric")).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-card-agent_protocols"),
+        ).toBeVisible();
         const cards = page.locator('[data-testid^="protocol-card-"]');
-        await expect(cards).toHaveCount(22);
+        await expect(cards).toHaveCount(23);
         const verdict = page.getByTestId("protocol-verdict");
         await expect(verdict).toBeVisible();
         const box = await verdict.boundingBox();
@@ -569,6 +572,66 @@ test.describe("Protocol Lens UX contract", () => {
       });
     }
   }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+    ] as const) {
+      test(`agent_protocols lens meets UX contract at ${viewport.width}x${viewport.height} (${theme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        await page.goto(
+          `/tests/browser/protocols.html?scenario=agent_protocols&theme=${theme}`,
+        );
+        const verdict = page.getByTestId("protocol-verdict");
+        await expect(verdict).toBeVisible();
+        const box = await verdict.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.y).toBeLessThanOrEqual(160);
+        expect(
+          await page.getByTestId("protocol-kpi-tile").count(),
+        ).toBeLessThanOrEqual(4);
+        expect(
+          await page
+            .locator('[data-testid="protocol-overview-table"] thead th')
+            .count(),
+        ).toBeLessThanOrEqual(8);
+        expect(await measureChromeWords(page)).toBeLessThan(60);
+        const overflow = await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth >
+            document.documentElement.clientWidth,
+        );
+        expect(overflow).toBe(false);
+        await page.screenshot({
+          path: `${SHOT_DIR}/agent-protocols-overview-${viewport.width}x${viewport.height}-${theme}.png`,
+          fullPage: false,
+        });
+      });
+    }
+  }
+
+  test("agent_protocols matrix and drawer render without overflow", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(
+      "/tests/browser/protocols.html?scenario=agent_protocols&view=matrix&drawer=open&theme=dark",
+    );
+    await expect(page.getByTestId("protocol-heat-matrix")).toBeVisible();
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBe(false);
+    await page.screenshot({
+      path: `${SHOT_DIR}/agent-protocols-matrix-drawer-1280x800-dark.png`,
+      fullPage: false,
+    });
+  });
 
   test("live hub does zero SPL searches on mount, loads traffic mix on click, and gates deep-linked lens on config state", async ({
     page,

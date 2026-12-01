@@ -14,6 +14,12 @@ export function HelpPage() {
           Sources → entry points → application → dependencies. Click a card or
           line for details.
         </dd>
+        <dt>Agents</dt>
+        <dd>
+          Agent-to-silicon topology, session waterfall, loop/drift, and what-if
+          impact from OTel GenAI/MCP spans and Splunk Agent Observability.
+          Unconfigured scopes stay Not covered.
+        </dd>
         <dt>Impact</dt>
         <dd>
           Blast radius of any card, device, interface or trace hop.{" "}

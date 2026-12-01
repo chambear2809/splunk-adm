@@ -1,0 +1,136 @@
+.atlas .agents-page {
+  max-width: 1600px;
+}
+.atlas .agents-page .atlas-page-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.4rem;
+}
+.atlas .agents-page .atlas-page-head h1 {
+  margin: 0;
+}
+.atlas .agents-status {
+  border: 1px solid var(--adm-card-border, #c3cbd4);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+}
+.atlas .agents-status[data-status="attention"] {
+  background: var(--adm-warn-bg, #fff2d6);
+  color: var(--adm-warn-ink, #7a4a00);
+  border-color: var(--adm-warn-icon, #b26b00);
+}
+.atlas .agents-status[data-status="not_covered"] {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 4px,
+    rgba(128, 128, 128, 0.18) 4px,
+    rgba(128, 128, 128, 0.18) 8px
+  );
+}
+.atlas .agents-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.75rem;
+}
+.atlas .agents-kpi-row article {
+  border: 1px solid var(--adm-card-border, #c3cbd4);
+  background: var(--adm-card, #fff);
+  color: var(--adm-ink, #111);
+  padding: 0.5rem 0.7rem;
+  border-radius: 6px;
+}
+.atlas .agents-kpi-row h2 {
+  margin: 0 0 0.2rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.atlas .agents-kpi-row p {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.atlas .agents-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .atlas .agents-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .atlas .agents-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+.atlas .agents-layer-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.75rem;
+}
+.atlas .agents-layer-toggles label {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.atlas .agents-graph svg {
+  width: 100%;
+  height: auto;
+  background: var(--adm-surface, transparent);
+  border: 1px solid var(--adm-line, var(--adm-card-border, #c3cbd4));
+}
+.atlas .agents-graph rect:focus-visible {
+  outline: 2px solid var(--adm-select-ring, var(--adm-ink, #111));
+}
+.atlas .agents-legend {
+  font-size: 0.85rem;
+  color: var(--adm-ink-2, #555);
+}
+.atlas .agents-waterfall ol,
+.atlas .agents-drift ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.atlas .agents-span {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+  margin: 0.35rem 0;
+  text-align: left;
+}
+.atlas .agents-span:focus-visible {
+  outline: 2px solid var(--adm-select-ring, var(--adm-ink, #111));
+}
+.atlas .agents-span-bar {
+  display: block;
+  height: 0.55rem;
+  background: var(--adm-accent, #3c71b8);
+}
+.atlas .agents-span-bar-attention {
+  background: var(--adm-warn-icon, #c45900);
+}
+.atlas .agents-span-selected {
+  outline: 2px solid var(--adm-select-ring, var(--adm-ink, #111));
+}
+.atlas .agents-drawer {
+  border: 1px solid var(--adm-line, var(--adm-card-border, #c3cbd4));
+  background: var(--adm-surface, var(--adm-card, #fff));
+  color: var(--adm-ink, #111);
+  padding: 1rem;
+}
+.atlas .agents-impact table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.atlas .agents-impact th,
+.atlas .agents-impact td {
+  border-bottom: 1px solid var(--adm-line, var(--adm-card-border, #c3cbd4));
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}

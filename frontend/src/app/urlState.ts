@@ -12,6 +12,7 @@ export const PAGES = [
   "endpoints",
   "multicast",
   "protocols",
+  "agents",
   "data_health",
   "setup",
   "help",
@@ -22,13 +23,14 @@ export const PAGES = [
 export type Page = (typeof PAGES)[number];
 /** Top-level navigation sections; each owns one or more Splunk views. */
 export type Section =
-  "explore" | "cases" | "map" | "protocols" | "admin" | "help";
+  "explore" | "cases" | "map" | "protocols" | "agents" | "admin" | "help";
 export const SECTION_OF: Record<Page, Section> = {
   applications: "explore",
   cases: "cases",
   endpoints: "explore",
   multicast: "protocols",
   protocols: "protocols",
+  agents: "agents",
   device: "explore",
   impact: "explore",
   migration: "explore",

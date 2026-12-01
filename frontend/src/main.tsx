@@ -64,7 +64,7 @@ async function mount(node: HTMLElement) {
       return;
     }
     const graphParams =
-      page === "multicast" || page === "protocols"
+      page === "multicast" || page === "protocols" || page === "agents"
         ? new URLSearchParams(
             params.has("mode") ? { mode: params.get("mode")! } : {},
           )
@@ -73,7 +73,12 @@ async function mount(node: HTMLElement) {
       graphParams,
       __ADM_SPLUNK_BUILD__,
     );
-    if (notice && page !== "multicast" && page !== "protocols")
+    if (
+      notice &&
+      page !== "multicast" &&
+      page !== "protocols" &&
+      page !== "agents"
+    )
       writeUrlState(state);
     if (
       !__ADM_SPLUNK_BUILD__ &&

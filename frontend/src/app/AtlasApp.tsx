@@ -15,6 +15,7 @@ import { ImpactLazyPage } from "../impact/ImpactLazyPage";
 import { CasesPage } from "../pages/CasesPage";
 import { MulticastLazyPage } from "../multicast/MulticastLazyPage";
 import { ProtocolsLazyPage } from "../protocols/ProtocolsLazyPage";
+import { AgentsLazyPage } from "../agents/AgentsLazyPage";
 import { MigrationLazyPage } from "../migration/MigrationLazyPage";
 import type { SearchClient } from "../data/searchClient";
 import type { Page, UrlState } from "./urlState";
@@ -49,7 +50,8 @@ export function AtlasApp({
     page !== "help" &&
     page !== "cases" &&
     page !== "multicast" &&
-    page !== "protocols";
+    page !== "protocols" &&
+    page !== "agents";
   const deployment =
     deploymentClient ?? (inSplunk ? nativeDeploymentClient : undefined);
   return (
@@ -100,6 +102,14 @@ export function AtlasApp({
           />
         ) : page === "protocols" ? (
           <ProtocolsLazyPage
+            key={`${user ?? "anonymous"}:${mode}`}
+            client={client}
+            live={live}
+            timezone={timezone}
+            theme={theme}
+          />
+        ) : page === "agents" ? (
+          <AgentsLazyPage
             key={`${user ?? "anonymous"}:${mode}`}
             client={client}
             live={live}

@@ -29,6 +29,7 @@ import { validateRemoteSaseExtra } from "./lenses/remote_sase/validate";
 import { validateWirelessRfExtra } from "./lenses/wireless_rf/validate";
 import { validateEvpnOverlayExtra } from "./lenses/evpn_overlay/validate";
 import { validateAiFabricExtra } from "./lenses/ai_fabric/validate";
+import { validateAgentProtocolsExtra } from "./lenses/agent_protocols/validate";
 
 /**
  * Builds Splunk-aware lazy loaders for a lens.
@@ -74,7 +75,7 @@ function makeDevLensLoaders(
 }
 
 /**
- * Central registry of all 21 protocol workbenches.
+ * Central registry of all protocol workbenches.
  * Wave 0 populates metadata and validators; Waves 1–4 add lens implementations
  * and per-lens optional bundles (`pages/protocol-<lens>.js`).
  */
@@ -744,6 +745,34 @@ export const PROTOCOL_LENSES: readonly ProtocolLensRegistration[] = [
               await import("./lenses/ai_fabric/adapter");
             return (client, request, configuration, signal) =>
               summarizeAiFabric(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "agent_protocols",
+    source: sourceForLens("agent_protocols"),
+    title: "AI Agent & MCP Protocols",
+    shortTitle: "Agent MCP",
+    category: "application",
+    summary:
+      "MCP, A2A, and LLM API transport health plus Instrumented vs Shadow AI egress.",
+    sources: ["otel:traces", "stream:http", "cilium:hubble:flow"],
+    streamIds: ["http"],
+    operatorDoc: "protocol-agent-protocols.md",
+    validateExtra: validateAgentProtocolsExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("agent_protocols")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/agent_protocols/AgentProtocolsLensPage"))
+              .AgentProtocolsLensPage,
+          async () => {
+            const { summarizeAgentProtocols } =
+              await import("./lenses/agent_protocols/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeAgentProtocols(client, request, configuration, signal, {
                 profileValidators: registeredProfileValidators(),
               });
           },

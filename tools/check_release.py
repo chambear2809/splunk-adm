@@ -46,6 +46,11 @@ MULTICAST_MANIFEST_PATH = "splunk_adm/appserver/static/multicast-manifest.json"
 MULTICAST_CSS_PATH = "splunk_adm/appserver/static/multicast.css"
 MAX_MULTICAST_GZIP_BYTES = 64 * 1024
 MAX_MULTICAST_CSS_BYTES = 16 * 1024
+AGENTS_BUNDLE_PATH = "splunk_adm/appserver/static/pages/agents.js"
+AGENTS_MANIFEST_PATH = "splunk_adm/appserver/static/agents-manifest.json"
+AGENTS_CSS_PATH = "splunk_adm/appserver/static/agents.css"
+MAX_AGENTS_GZIP_BYTES = 96 * 1024
+MAX_AGENTS_CSS_BYTES = 16 * 1024
 PROTOCOLS_CORE_BUNDLE_PATH = "splunk_adm/appserver/static/pages/protocols-core.js"
 PROTOCOLS_CORE_MANIFEST_PATH = (
     "splunk_adm/appserver/static/protocols-core-manifest.json"
@@ -1031,6 +1036,7 @@ EXPECTED_PROTOCOL_LENS_IDS: frozenset[str] = frozenset(
         "wireless_rf",
         "evpn_overlay",
         "ai_fabric",
+        "agent_protocols",
     }
 )
 PROTOCOL_OPERATOR_GUIDES: frozenset[str] = frozenset(
@@ -1056,6 +1062,9 @@ STATIC_ALLOWLIST = frozenset(
         MULTICAST_BUNDLE_PATH,
         MULTICAST_MANIFEST_PATH,
         MULTICAST_CSS_PATH,
+        AGENTS_BUNDLE_PATH,
+        AGENTS_MANIFEST_PATH,
+        AGENTS_CSS_PATH,
         PROTOCOLS_CORE_BUNDLE_PATH,
         PROTOCOLS_CORE_MANIFEST_PATH,
         PROTOCOLS_CORE_CSS_PATH,
@@ -1158,6 +1167,7 @@ def _required_files(files: dict[str, bytes], version: str, registry: bytes) -> N
                 "impact",
                 "cases",
                 "migration",
+                "agents",
             )
         },
         "splunk_adm/default/app.conf",
@@ -1390,6 +1400,47 @@ def _required_files(files: dict[str, bytes], version: str, registry: bytes) -> N
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise ValueError(
                 "Multicast asset version/hash does not match the main bundle"
+            ) from exc
+    agents_files = {
+        AGENTS_BUNDLE_PATH,
+        AGENTS_MANIFEST_PATH,
+        AGENTS_CSS_PATH,
+    }
+    agents_registered = any(
+        marker in files[ATLAS_BUNDLE_PATH]
+        for marker in (b"__AtlasAgentsHost", b"pages/agents.js")
+    )
+    if agents_registered or agents_files.intersection(files):
+        missing = sorted(agents_files - files.keys())
+        if missing:
+            raise ValueError(
+                f"archive missing required Agents files: {', '.join(missing)}"
+            )
+        if (
+            len(gzip.compress(files[AGENTS_BUNDLE_PATH], compresslevel=9, mtime=0))
+            > MAX_AGENTS_GZIP_BYTES
+        ):
+            raise ValueError("Agents optional bundle exceeds its 96 KiB gzip budget")
+        if len(files[AGENTS_CSS_PATH]) > MAX_AGENTS_CSS_BYTES:
+            raise ValueError("Agents optional CSS exceeds its 16 KiB budget")
+        try:
+            manifest = json.loads(files[AGENTS_MANIFEST_PATH])
+            agents_version = manifest["assetVersion"]
+            if (
+                manifest.get("schemaVersion") != 1
+                or not isinstance(agents_version, str)
+                or not re.fullmatch(r"[0-9a-f]{24}", agents_version)
+                or manifest.get("javascriptSha256")
+                != hashlib.sha256(files[AGENTS_BUNDLE_PATH]).hexdigest()
+                or manifest.get("cssSha256")
+                != hashlib.sha256(files[AGENTS_CSS_PATH]).hexdigest()
+                or agents_version.encode() not in files[ATLAS_BUNDLE_PATH]
+                or agents_version.encode() not in files[AGENTS_BUNDLE_PATH]
+            ):
+                raise ValueError("mismatch")
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ValueError(
+                "Agents asset version/hash does not match the main bundle"
             ) from exc
     protocols_core_files = {
         PROTOCOLS_CORE_BUNDLE_PATH,

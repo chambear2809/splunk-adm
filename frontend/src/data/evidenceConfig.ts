@@ -53,6 +53,8 @@ export interface ObserverMapping {
   te_bindings?: string;
   te_path_sources?: string;
   thousandeyes_origin?: string;
+  ao_project_id?: string;
+  agent_obs_origin?: string;
 }
 /** Operator-configured origin only; event-provided URLs never enter this boundary. */
 export function configuredHttpsOrigin(value: string): string {
@@ -269,7 +271,7 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
       sort: "_key:1",
       fields:
         name === "adm_observer_scope"
-          ? "_key,observer_kind,observer,scope,cluster,mapping_status,account_id,region,vpc_id,subscription_id,gcp_project_id,transit_resource_id,organization_id,realm,apm_mms_id,detector_ids,controller_origin,observability_origin,te_account_group_id,te_stream_account_id,te_alert_account_id,te_organization_id,te_families,te_bindings,te_path_sources,thousandeyes_origin"
+          ? "_key,observer_kind,observer,scope,cluster,mapping_status,account_id,region,vpc_id,subscription_id,gcp_project_id,transit_resource_id,organization_id,realm,apm_mms_id,detector_ids,controller_origin,observability_origin,te_account_group_id,te_stream_account_id,te_alert_account_id,te_organization_id,te_families,te_bindings,te_path_sources,thousandeyes_origin,ao_project_id,agent_obs_origin"
           : "_key,ip,scope,scope_mapping_verified,entity_kind,entity_id,valid_from,valid_end",
     });
     const value = await this.get(
@@ -500,6 +502,8 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
             "te_bindings",
             "te_path_sources",
             "thousandeyes_origin",
+            "ao_project_id",
+            "agent_obs_origin",
           ]
             .filter((key) => typeof r[key] === "string")
             .map((key) => [key, r[key] as string]),
@@ -685,6 +689,12 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
         "adm_o11y_health_schema_qualified",
       ],
       [
+        "agent_obs",
+        "agent_obs_export",
+        "adm_index_agent_obs",
+        "adm_agent_obs_schema_qualified",
+      ],
+      [
         "o11y_detector_events",
         "o11y_detector",
         "adm_index_o11y_detector_events",
@@ -846,6 +856,16 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
                   if (row.observability_origin !== undefined)
                     configuredHttpsOrigin(row.observability_origin);
                 }
+                if (source === "agent_obs") {
+                  literal(row.organization_id ?? "");
+                  literal(row.cluster);
+                  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(row.ao_project_id ?? ""))
+                    throw new Error(
+                      "Agent Observability project ID is invalid.",
+                    );
+                  if (row.agent_obs_origin !== undefined)
+                    configuredHttpsOrigin(row.agent_obs_origin);
+                }
                 if (source === "thousandeyes") {
                   const group = thousandEyesAccountGroupId(
                     row.te_account_group_id,
@@ -895,6 +915,15 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
               );
             });
             const authorities = verified.map((row) => row.observer).sort();
+            if (source === "agent_obs") {
+              const keys = verified.map(
+                (row) => `${row.scope}\0${row.cluster}`,
+              );
+              if (new Set(keys).size !== keys.length)
+                throw new Error(
+                  "Optional source authority mapping is missing or ambiguous.",
+                );
+            }
             if (
               !authorities.length ||
               authorities.length > 32 ||

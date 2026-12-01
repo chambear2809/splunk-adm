@@ -24,6 +24,14 @@ export const FORBIDDEN_SENSITIVE_FIELDS = new Set<string>([
   "dest_content",
   "src_user",
   "dest_user",
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
+  "gen_ai.system_instructions",
+  "gen_ai.tool.definitions",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.call.result",
+  "gen_ai.retrieval.query.text",
+  "gen_ai.retrieval.documents",
   "ssl_session_id",
   "_raw",
 ]);
@@ -925,6 +933,54 @@ export const LENS_FIELD_ALLOWLISTS: Record<ProtocolLensId, readonly string[]> =
       "signature",
       "mnemonic",
     ],
+    agent_protocols: [
+      ...BASE_FIELDS,
+      "src_ip",
+      "dest_ip",
+      "src_port",
+      "dest_port",
+      "status",
+      "status_code",
+      "http_status",
+      "method",
+      "time_taken",
+      "duration_ms",
+      "bytes",
+      "bytes_in",
+      "bytes_out",
+      "error.type",
+      "server.address",
+      "service.name",
+      "k8s.cluster.name",
+      "k8s.namespace.name",
+      "k8s.pod.name",
+      "gen_ai.operation.name",
+      "gen_ai.agent.name",
+      "gen_ai.conversation.id",
+      "gen_ai.provider.name",
+      "gen_ai.system",
+      "gen_ai.request.model",
+      "gen_ai.response.model",
+      "gen_ai.response.finish_reasons",
+      "gen_ai.tool.name",
+      "gen_ai.tool.type",
+      "gen_ai.tool.call.id",
+      "gen_ai.usage.input_tokens",
+      "gen_ai.usage.output_tokens",
+      "gen_ai.security.event_id",
+      "mcp.method.name",
+      "graph.node.id",
+      "graph.node.parent_id",
+      "parent_span_id",
+      "span_kind",
+      "deployment.environment.name",
+      "trace_id",
+      "span_id",
+      "tls_version",
+      "sni",
+      "query",
+      "query_type",
+    ],
   };
 
 /** Generic aggregated/derived stat field names safe across all lenses. */
@@ -1047,14 +1103,22 @@ export function assertNoForbiddenFieldsInSpl(
       "IN ()",
     );
   const tokens =
-    withoutRhsLiterals.toLowerCase().match(/[a-z_][a-z0-9_]*/g) ?? [];
+    withoutRhsLiterals.toLowerCase().match(/[a-z_][a-z0-9_.]*/g) ?? [];
   for (const token of tokens) {
-    if (FORBIDDEN_SENSITIVE_FIELDS.has(token)) {
+    const segments = token.split(".");
+    if (
+      FORBIDDEN_SENSITIVE_FIELDS.has(token) ||
+      segments.some((segment) => FORBIDDEN_SENSITIVE_FIELDS.has(segment))
+    ) {
       throw new Error(
         `Protocol lens "${lens}" SPL references forbidden sensitive field "${token}".`,
       );
     }
-    if (lens === "app_transactions" && SQL_FORBIDDEN_FIELDS.has(token)) {
+    if (
+      lens === "app_transactions" &&
+      (SQL_FORBIDDEN_FIELDS.has(token) ||
+        segments.some((segment) => SQL_FORBIDDEN_FIELDS.has(segment)))
+    ) {
       throw new Error(
         `Protocol lens "${lens}" SPL must not select SQL query text ("${token}").`,
       );

@@ -1,0 +1,56 @@
+{
+  "schema": "application_atlas.agent_obs.v1",
+  "events": [
+    {
+      "time": 1792763300,
+      "host": "ao-observer-prod",
+      "source": "atlas:agent_obs/export",
+      "sourcetype": "atlas:agent_obs",
+      "event": {
+        "schema": "application_atlas.agent_obs.v1",
+        "event_type": "agent_metric",
+        "capture_id": "demo-cap-1",
+        "record_id": "rec-groundedness",
+        "captured_at": 1792763300,
+        "observer_id": "ao-observer-prod",
+        "organization_id": "org-demo-01",
+        "ao_project_id": "prj_incident_triage",
+        "scope": "prod-east",
+        "cluster": "eks-prod-east",
+        "environment": "production",
+        "capture_window_start": 1792763000,
+        "capture_window_end": 1792763300,
+        "agent_name": "incident-triage-agent",
+        "evaluator": "groundedness",
+        "score": 0.41,
+        "guardrail": "cisco_ai_defense",
+        "verdict": "block",
+        "input_tokens": 18420,
+        "output_tokens": 612,
+        "estimated_cost_usd": 0.42
+      }
+    },
+    {
+      "time": 1792763300,
+      "host": "ao-observer-prod",
+      "source": "atlas:agent_obs/export",
+      "sourcetype": "atlas:agent_obs",
+      "event": {
+        "schema": "application_atlas.agent_obs.v1",
+        "event_type": "export_completion",
+        "capture_id": "demo-cap-1",
+        "captured_at": 1792763300,
+        "observer_id": "ao-observer-prod",
+        "organization_id": "org-demo-01",
+        "ao_project_id": "prj_incident_triage",
+        "scope": "prod-east",
+        "cluster": "eks-prod-east",
+        "environment": "production",
+        "capture_window_start": 1792763000,
+        "capture_window_end": 1792763300,
+        "expected_record_count": 1,
+        "signals_with_data": 1
+      }
+    }
+  ]
+}

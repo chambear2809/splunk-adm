@@ -1,0 +1,1 @@
+{"src_ip":"10.42.8.91","dest_ip":"104.18.11.10","dest_port":443,"status":"forwarded","method":"POST","service.name":"shadow-notebook","k8s.pod.name":"jupyter-untracked-3","k8s.namespace.name":"ml-sandbox","k8s.cluster.name":"eks-prod-east","server.address":"api.anthropic.com"}

@@ -39,6 +39,7 @@ const NAV: [Section, Page, string][] = [
   ["cases", "cases", "Cases"],
   ["map", "map", "Map"],
   ["protocols", "protocols", "Protocols"],
+  ["agents", "agents", "Agents"],
   ["admin", "setup", "Admin"],
 ];
 
@@ -103,10 +104,13 @@ export function Shell({
       page === "multicast" ||
       target === "multicast" ||
       page === "protocols" ||
-      target === "protocols";
+      target === "protocols" ||
+      page === "agents" ||
+      target === "agents";
     if (!isolated) return params;
     // Multicast owns only `mode` and `mc_*`; Protocols owns only `mode` and `p_*`.
-    // Entering or leaving carries `mode` alone so page-specific filters never leak.
+    // Agents owns only `mode` and `ag_*`. Entering or leaving carries `mode`
+    // alone so page-specific filters never leak.
     const selected = new URLSearchParams();
     if (params.has("mode")) selected.set("mode", params.get("mode")!);
     if (page === "multicast" && target === "multicast")
@@ -116,6 +120,10 @@ export function Shell({
     if (page === "protocols" && target === "protocols")
       params.forEach((value, key) => {
         if (key.startsWith("p_")) selected.append(key, value);
+      });
+    if (page === "agents" && target === "agents")
+      params.forEach((value, key) => {
+        if (key.startsWith("ag_")) selected.append(key, value);
       });
     return selected;
   };

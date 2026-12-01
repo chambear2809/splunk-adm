@@ -136,6 +136,10 @@ await copyPackableFile(
   `${stage}/docs/operators/multicast.md`,
 );
 await copyPackableFile(
+  "docs/operators/agent-observability.md",
+  `${stage}/docs/operators/agent-observability.md`,
+);
+await copyPackableFile(
   "docs/operators/sc4s-sc4snmp-guide.md",
   `${stage}/docs/operators/sc4s-sc4snmp-guide.md`,
 );

@@ -359,6 +359,31 @@
       "probeMacro": ""
     },
     {
+      "id": "agent_obs",
+      "readinessImpact": "optional_evidence",
+      "label": "Splunk Agent Observability",
+      "healthNames": ["Splunk Agent Observability"],
+      "indexMacros": ["adm_index_agent_obs"],
+      "qualitySources": [],
+      "evidence": ["metrics", "health"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1200,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": ["agent_obs_export"],
+      "requiredFields": [
+        "schema",
+        "ao_project_id",
+        "organization_id",
+        "capture_window_start",
+        "capture_window_end"
+      ],
+      "probeMacro": ""
+    },
+    {
       "id": "catalyst",
       "readinessImpact": "core",
       "label": "Catalyst client observations",
@@ -1260,6 +1285,25 @@
       "contract": null,
       "observerKinds": [],
       "requiredFields": ["device", "sourceKind"],
+      "probeMacro": ""
+    },
+    {
+      "id": "protocol_agent_protocols",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: AI Agent & MCP Protocols",
+      "healthNames": ["Protocol lens: AI Agent & MCP Protocols"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["service.name", "gen_ai.agent.name"],
       "probeMacro": ""
     },
     {

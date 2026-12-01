@@ -43,6 +43,7 @@ Versions are the inspected pins in [`research/package-manifest.json`](../../rese
 | AWS VPC Flow Logs | AWS add-on | Vendor input | `adm_index_aws_vpc_flow` (unset) | Optional cloud flow evidence | [`splunk-aws-ta-setup`][s-aws] (platform only) | [aws-vpc-flow-evidence](aws-vpc-flow-evidence.md) |
 | Load balancers / NGFW / Azure VNet / GCP VPC / ServiceNow | Existing Splunkbase TAs | Search-time only | `adm_index_f5`, `adm_index_haproxy`, `adm_index_aws`, `adm_index_azure`, `adm_index_gcp`, `adm_index_pan`, `adm_index_fortigate`, `adm_index_snow` (unset) | Optional VIP legs, VNet/VPC flows, NGFW traffic, CMDB context | — | [ecosystem-tas](ecosystem-tas.md) |
 | Observability Cloud health / detectors | Atlas exporters | Operator host → HEC | `adm_index_o11y_health`, `adm_index_o11y_detector_events` (unset) | Optional health evidence | — | [o11y-health](o11y-health.md), [o11y-detector-events](o11y-detector-events.md) |
+| Splunk Agent Observability | Atlas exporters (`export_agent_obs.py`) | Operator host → HEC | `adm_index_agent_obs` (unset) / `atlas:agent_obs` | Optional agent evals, guardrails, token/cost | — | [agent-observability](agent-observability.md) |
 | Asset history (CMDB/IPAM export) | Atlas importer | Operator host → HEC | `adm_index_asset_history` (unset) / `adm:asset_history` | Optional ownership history | — | [asset-history](asset-history.md) |
 | CMDB relationships / ITSI export | Operator CSV lookup; ITSI import (no write-back) | Search-time only | `adm_cmdb_relationship_rows` (inert), `adm_cmdb_relationships_schema_qualified` (0) | CMDB reconciliation; ITSI service/entity CSV drafts | — | [itsi-cmdb](itsi-cmdb.md) |
 
@@ -200,6 +201,7 @@ Application Atlas includes 21 scoped, on-demand protocol workbenches under **Pro
 | Wireless RF Health (`wireless_rf`) | Meraki packet loss, Catalyst Center client health, 9800 WLC syslog | [protocol-wireless-rf](protocol-wireless-rf.md) |
 | EVPN Overlay (`evpn_overlay`) | Cisco Streaming MDT (`yang_grpc`) + OpenConfig EVPN NVE/VNI/BGP (`| mstats`) | [protocol-evpn-overlay](protocol-evpn-overlay.md) |
 | AI Fabric & RDMA (`ai_fabric`) | Hyperfabric + SC4S QOS/PFC watchdog syslog; opt-in GPU NIC RDMA, NVIDIA UFM, SONiC/OpenConfig gNMI (`| mstats`, fail-closed) | [protocol-ai-fabric](protocol-ai-fabric.md) |
+| AI Agent & MCP Protocols (`agent_protocols`) | `otel:traces` (`gen_ai.*` / `mcp.*`), `stream:http`, Hubble, firewall egress | [protocol-agent-protocols](protocol-agent-protocols.md) |
 
 ### Routing scopes and profile rules
 

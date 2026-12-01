@@ -121,6 +121,7 @@ import {
   normalizeWirelessRfRow,
   resolveWirelessRfThresholds,
 } from "../../frontend/src/protocols/lenses/wireless_rf/adapter";
+import { AgentProtocolsLensPage } from "../../frontend/src/protocols/lenses/agent_protocols/AgentProtocolsLensPage";
 import { EvpnOverlayLensPage } from "../../frontend/src/protocols/lenses/evpn_overlay/EvpnOverlayLensPage";
 import {
   buildEvpnOverlayAnalysis,
@@ -2824,6 +2825,129 @@ function WirelessRfShowcase() {
   );
 }
 
+function AgentProtocolsShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>(
+    params.get("drawer") === "open"
+      ? "jupyter-untracked-3:api.openai.com"
+      : undefined,
+  );
+  const rows = [
+    {
+      id: "incident-triage-agent:api.openai.com",
+      attention: false,
+      workload: "incident-triage-agent",
+      endpoint: "api.openai.com",
+      status: "ok" as const,
+      calls: 31,
+      errors: 0,
+      p95Ms: 812,
+      instrumented: true,
+    },
+    {
+      id: "jupyter-untracked-3:api.openai.com",
+      attention: true,
+      workload: "jupyter-untracked-3",
+      endpoint: "api.openai.com",
+      status: "attention" as const,
+      calls: 9,
+      errors: 0,
+      p95Ms: 240,
+      instrumented: false,
+    },
+    {
+      id: "incident-triage-agent:mcp-servicenow",
+      attention: true,
+      workload: "incident-triage-agent",
+      endpoint: "mcp-servicenow.internal",
+      status: "attention" as const,
+      calls: 22,
+      errors: 4,
+      p95Ms: 2400,
+      instrumented: true,
+    },
+  ];
+  return (
+    <AgentProtocolsLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{ profiles: [], fingerprint: "agent-protocols-demo" }}
+      initialResult={{
+        verdict:
+          "1 Shadow AI workload and ServiceNow transport errors need review.",
+        verdictStatus: "attention",
+        coverageStatus: "attention",
+        coverageLabel: "Attention",
+        kpis: [
+          {
+            id: "calls",
+            label: "AI API calls",
+            value: "62",
+            unit: "calls",
+            status: "attention",
+          },
+          {
+            id: "errors",
+            label: "5xx / 429",
+            value: "6.5",
+            unit: "%",
+            status: "attention",
+          },
+          {
+            id: "p95",
+            label: "p95 latency",
+            value: "2400",
+            unit: "ms",
+            status: "attention",
+          },
+          {
+            id: "shadow",
+            label: "Shadow AI",
+            value: "1",
+            unit: "workloads",
+            status: "attention",
+          },
+        ],
+        rows,
+        cells: rows.map((row) => ({
+          row: row.workload,
+          col: row.endpoint,
+          status: row.status,
+          value: String(row.calls),
+          count: row.calls,
+          detail: row.instrumented ? "Instrumented" : "Shadow AI",
+          itemId: row.id,
+        })),
+        outcomes: [
+          {
+            source: "otel",
+            profile: "agent-protocols-demo",
+            state: "complete",
+          },
+        ],
+        capped: false,
+        checkedAt: NOW * 1000,
+      }}
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
 function EvpnOverlayShowcase() {
   const [view, setView] = useState<ProtocolViewMode>(
     params.get("view") === "matrix" ? "matrix" : "overview",
@@ -3119,6 +3243,8 @@ createRoot(document.getElementById("adm-root")!).render(
         <EvpnOverlayShowcase />
       ) : scenario === "ai_fabric" ? (
         <AiFabricShowcase />
+      ) : scenario === "agent_protocols" ? (
+        <AgentProtocolsShowcase />
       ) : (
         <SampleLensShowcase />
       )}

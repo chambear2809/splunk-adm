@@ -42,6 +42,8 @@ class ScopeConfigTest(unittest.TestCase):
                 "te_bindings",
                 "te_path_sources",
                 "thousandeyes_origin",
+                "ao_project_id",
+                "agent_obs_origin",
                 "valid_from",
                 "valid_end",
             },
@@ -81,6 +83,8 @@ class ScopeConfigTest(unittest.TestCase):
                 "te_bindings",
                 "te_path_sources",
                 "thousandeyes_origin",
+                "ao_project_id",
+                "agent_obs_origin",
                 "valid_from",
                 "valid_end",
             },
@@ -96,6 +100,21 @@ class ScopeConfigTest(unittest.TestCase):
         for name in ("collections/adm_observer_scope", "transforms/adm_observer_scope"):
             match = re.search(
                 r"(?m)^\[" + re.escape(name) + r"\]\naccess = ([^\n]+)", metadata
+            )
+            self.assertIsNotNone(match)
+            self.assertEqual(
+                match[1],
+                "read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]",
+            )
+
+    def test_agents_view_and_profiles_explicitly_restrict_writes(self):
+        metadata = (APP / "metadata/default.meta").read_text()
+        for name in ("views/agents", "collections/adm_agent_profiles"):
+            match = re.search(
+                r"(?ms)^\["
+                + re.escape(name)
+                + r"\]\naccess = ([^\n]+)\nexport = none\n",
+                metadata,
             )
             self.assertIsNotNone(match)
             self.assertEqual(

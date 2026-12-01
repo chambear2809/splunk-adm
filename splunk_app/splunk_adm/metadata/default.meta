@@ -14,6 +14,10 @@ access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admi
 [collections/adm_protocol_profiles]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
 
+[collections/adm_agent_profiles]
+access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
+export = none
+
 [collections/adm_observer_scope]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
 
@@ -119,6 +123,10 @@ access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
 
 [views/setup]
 access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = none
+
+[views/agents]
+access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
 export = none
 
 [collections/adm_app_catalog]

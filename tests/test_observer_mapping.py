@@ -111,6 +111,7 @@ class ObserverMappingTests(unittest.TestCase):
             "observability_origin",
             "controller_origin",
             "thousandeyes_origin",
+            "agent_obs_origin",
         ):
             for bad in (
                 "http://example.com",
@@ -192,6 +193,7 @@ class ObserverMappingTests(unittest.TestCase):
             "observability_origin",
             "controller_origin",
             "thousandeyes_origin",
+            "agent_obs_origin",
         ):
             for good in (
                 "https://host",

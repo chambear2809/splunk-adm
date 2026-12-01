@@ -20,6 +20,7 @@ export type SupplementalSource =
   | "aws_vpc_flow"
   | "asset_history"
   | "o11y_health"
+  | "agent_obs"
   | "o11y_detector_events"
   | "appdynamics_inventory"
   | "thousandeyes"
@@ -58,6 +59,7 @@ export type ProtocolSource =
   | "protocol_wireless_rf"
   | "protocol_evpn_overlay"
   | "protocol_ai_fabric"
+  | "protocol_agent_protocols"
   | "protocol_stream_readiness"
   | "protocol_traffic_mix";
 export type OptionalSource =

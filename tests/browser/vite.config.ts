@@ -44,6 +44,7 @@ export default defineConfig({
               "/endpoints",
               "/multicast",
               "/protocols",
+              "/agents",
               "/map",
               "/data_health",
               "/setup",
