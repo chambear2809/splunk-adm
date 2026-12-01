@@ -30,6 +30,6 @@ Do not add a UI-only alias. A new extra must:
 
 1. Already exist on `LENS_FIELD_ALLOWLISTS[lens]` (or be added there with TA/OTel grounding).
 2. Use `METRIC_ALIAS_RE` / `METRIC_NAME_RE` (no wildcards).
-3. Declare `rowKey` (matching the normalized `RowT` property) and an explicit `format` (`count`, `integer`, `decimal`, `percent`, `bytes`, `duration_ms`, or `duration_us`).
+3. Declare `rowProp` (matching the normalized `RowT` property) and an explicit `format` (`count`, `integer`, `decimal`, `percent`, `bytes`, `duration_ms`, or `duration_us`).
 4. For `kind: "mstats"`, declare its exact `sourceGroup`.
 5. Stay unpinned unless it is one of the lens's always-on KPI tiles.

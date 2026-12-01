@@ -36,7 +36,7 @@ export interface ProtocolMetricCatalogEntry {
   /** Allowlisted SPL / raw field name. */
   field: string;
   /** Normalized display-row property name on `RowT` (when present). */
-  rowKey?: string;
+  rowProp?: string;
   /** Value formatter so ports/VLANs/ASNs and decimals are never mangled. */
   format: ProtocolMetricFormat;
   /** Splunk metric name when `kind` is `mstats`. */
@@ -68,7 +68,7 @@ function mstats(
   metric: string,
   agg: MetricAggregation,
   options?: {
-    rowKey?: string;
+    rowProp?: string;
     format?: ProtocolMetricFormat;
     sourceGroup?: string;
     pinned?: boolean;
@@ -80,7 +80,7 @@ function mstats(
     unit,
     kind: "mstats",
     field: id,
-    rowKey: options?.rowKey,
+    rowProp: options?.rowProp,
     format: options?.format ?? "count",
     metric,
     agg,
@@ -94,7 +94,7 @@ function field(
   label: string,
   unit: string,
   options?: {
-    rowKey?: string;
+    rowProp?: string;
     format?: ProtocolMetricFormat;
     pinned?: boolean;
   },
@@ -105,7 +105,7 @@ function field(
     unit,
     kind: "field",
     field: id,
-    rowKey: options?.rowKey,
+    rowProp: options?.rowProp,
     format: options?.format ?? "count",
     pinned: options?.pinned ?? false,
   };
@@ -115,67 +115,67 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
   {
     tcp_tls: [
       field("server_rtt", "Server RTT p95", "", {
-        rowKey: "serverRttP95Ms",
+        rowProp: "serverRttP95Ms",
         format: "duration_ms",
         pinned: true,
       }),
       field("packets", "Packets", "pkts", {
-        rowKey: "totalPackets",
+        rowProp: "totalPackets",
         format: "count",
         pinned: true,
       }),
       field("bytes", "Bytes", "", {
-        rowKey: "totalBytes",
+        rowProp: "totalBytes",
         format: "bytes",
         pinned: true,
       }),
       field("client_rtt", "Client RTT p95", "", {
-        rowKey: "clientRttP95Ms",
+        rowProp: "clientRttP95Ms",
         format: "duration_ms",
       }),
       field("initial_rtt", "Server RTT p50", "", {
-        rowKey: "serverRttP50Ms",
+        rowProp: "serverRttP50Ms",
         format: "duration_ms",
       }),
       field("ssl_cert_days_remaining", "Cert expiry", "d", {
-        rowKey: "certDaysRemaining",
+        rowProp: "certDaysRemaining",
         format: "integer",
       }),
       field("tcp_status", "TCP resets", "resets", {
-        rowKey: "resets",
+        rowProp: "resets",
         format: "count",
       }),
       field("duplicate_packets_out", "Retransmits", "pkts", {
-        rowKey: "retransmits",
+        rowProp: "retransmits",
         format: "count",
       }),
     ],
     dns_ops: [
       mstats("response_time", "Latency p95", "", "dns.check.duration", "avg", {
-        rowKey: "latencyP95Ms",
+        rowProp: "latencyP95Ms",
         format: "duration_ms",
         sourceGroup: "dns_check",
         pinned: true,
       }),
       field("reply_code_id", "SERVFAIL count", "queries", {
-        rowKey: "servfailCount",
+        rowProp: "servfailCount",
         format: "count",
         pinned: true,
       }),
       field("time_taken", "Latency p50", "", {
-        rowKey: "latencyP50Ms",
+        rowProp: "latencyP50Ms",
         format: "duration_ms",
       }),
       field("rcode", "NXDOMAIN count", "queries", {
-        rowKey: "nxdomainCount",
+        rowProp: "nxdomainCount",
         format: "count",
       }),
       field("query", "Total queries", "queries", {
-        rowKey: "queryCount",
+        rowProp: "queryCount",
         format: "count",
       }),
       field("answers", "Answer churn", "changes", {
-        rowKey: "answerChurnCount",
+        rowProp: "answerChurnCount",
         format: "count",
       }),
     ],
@@ -202,41 +202,41 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "",
         "sc4snmp.BGP4-MIB.bgpPeerRemoteAs",
         "latest",
-        { rowKey: "peerAsn", format: "integer", sourceGroup: "sc4snmp_bgp" },
+        { rowProp: "peerAsn", format: "integer", sourceGroup: "sc4snmp_bgp" },
       ),
       field("local_asn", "Local ASN", "", {
-        rowKey: "localAsn",
+        rowProp: "localAsn",
         format: "integer",
       }),
       field("prefixes_received", "Prefixes received", "prefixes", {
-        rowKey: "prefixesReceived",
+        rowProp: "prefixesReceived",
         format: "count",
       }),
       field("flap_count", "Flap count", "flaps", {
-        rowKey: "flapCount",
+        rowProp: "flapCount",
         format: "count",
       }),
       field("bytes", "sFlow bytes", "", {
-        rowKey: "sflowBytes",
+        rowProp: "sflowBytes",
         format: "bytes",
       }),
       field("packets", "sFlow packets", "pkts", {
-        rowKey: "sflowPackets",
+        rowProp: "sflowPackets",
         format: "count",
       }),
     ],
     l2_control: [
       field("stp_root", "Anomalies", "events", {
-        rowKey: "anomalyCount",
+        rowProp: "anomalyCount",
         format: "count",
         pinned: true,
       }),
       field("dot1dBasePort", "Bridge port", "", {
-        rowKey: "dot1dBasePort",
+        rowProp: "dot1dBasePort",
         format: "integer",
       }),
       field("vlan_id", "Observed events", "events", {
-        rowKey: "eventCount",
+        rowProp: "eventCount",
         format: "count",
       }),
     ],
@@ -248,7 +248,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifInErrors",
         "rate",
         {
-          rowKey: "ifInErrorsRate",
+          rowProp: "ifInErrorsRate",
           format: "decimal",
           sourceGroup: "sc4snmp_ifmib",
           pinned: true,
@@ -261,7 +261,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifOutErrors",
         "rate",
         {
-          rowKey: "ifOutErrorsRate",
+          rowProp: "ifOutErrorsRate",
           format: "decimal",
           sourceGroup: "sc4snmp_ifmib",
           pinned: true,
@@ -274,7 +274,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifHCInOctets",
         "rate",
         {
-          rowKey: "ifInOctetsRate",
+          rowProp: "ifInOctetsRate",
           format: "count",
           sourceGroup: "sc4snmp_ifmib",
           pinned: true,
@@ -287,7 +287,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifHCOutOctets",
         "rate",
         {
-          rowKey: "ifOutOctetsRate",
+          rowProp: "ifOutOctetsRate",
           format: "count",
           sourceGroup: "sc4snmp_ifmib",
           pinned: true,
@@ -300,7 +300,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifInDiscards",
         "rate",
         {
-          rowKey: "ifInDiscardsRate",
+          rowProp: "ifInDiscardsRate",
           format: "decimal",
           sourceGroup: "sc4snmp_ifmib",
         },
@@ -312,7 +312,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifOutDiscards",
         "rate",
         {
-          rowKey: "ifOutDiscardsRate",
+          rowProp: "ifOutDiscardsRate",
           format: "decimal",
           sourceGroup: "sc4snmp_ifmib",
         },
@@ -324,41 +324,41 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.IF-MIB.ifHighSpeed",
         "latest",
         {
-          rowKey: "ifHighSpeedMbps",
+          rowProp: "ifHighSpeedMbps",
           format: "integer",
           sourceGroup: "sc4snmp_ifmib",
         },
       ),
       field("utilization_pct", "Utilization", "", {
-        rowKey: "utilizationPct",
+        rowProp: "utilizationPct",
         format: "percent",
       }),
       field("flap_count", "Flaps", "flaps", {
-        rowKey: "flapCount",
+        rowProp: "flapCount",
         format: "count",
       }),
       field("crc_errors", "CRC errors", "pkts", {
-        rowKey: "crcErrors",
+        rowProp: "crcErrors",
         format: "count",
       }),
       field("fcs_errors", "FCS errors", "pkts", {
-        rowKey: "fcsErrors",
+        rowProp: "fcsErrors",
         format: "count",
       }),
       field("mtu", "MTU", "B", {
-        rowKey: "mtu",
+        rowProp: "mtu",
         format: "integer",
       }),
     ],
     qos_icmp: [
       mstats("probe_rtt_ms", "Probe RTT", "", "icmp.check.rtt", "avg", {
-        rowKey: "probeRttMs",
+        rowProp: "probeRttMs",
         format: "duration_ms",
         sourceGroup: "icmp_check",
         pinned: true,
       }),
       mstats("probe_loss_pct", "Probe loss", "", "icmp.check.loss", "latest", {
-        rowKey: "probeLossPct",
+        rowProp: "probeLossPct",
         format: "percent",
         sourceGroup: "icmp_check",
         pinned: true,
@@ -370,151 +370,151 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "openconfig.qos.queue.dropped-pkts",
         "latest",
         {
-          rowKey: "ocQosQueueDrops",
+          rowProp: "ocQosQueueDrops",
           format: "count",
           sourceGroup: "oc_qos_queue",
         },
       ),
       field("dropPktCount", "Fabric drop pkts", "pkts", {
-        rowKey: "dropPktCount",
+        rowProp: "dropPktCount",
         format: "count",
       }),
       field("min_ttl", "Min TTL", "hops", {
-        rowKey: "minTtl",
+        rowProp: "minTtl",
         format: "integer",
       }),
       field("bytes", "Flow bytes", "", {
-        rowKey: "totalBytes",
+        rowProp: "totalBytes",
         format: "bytes",
       }),
       field("packets", "Flow packets", "pkts", {
-        rowKey: "totalPackets",
+        rowProp: "totalPackets",
         format: "count",
       }),
     ],
     enterprise_l7: [
       field("status_code", "Errors", "errors", {
-        rowKey: "errorCount",
+        rowProp: "errorCount",
         format: "count",
         pinned: true,
       }),
       field("time_taken", "Latency p95", "", {
-        rowKey: "latencyP95Ms",
+        rowProp: "latencyP95Ms",
         format: "duration_ms",
         pinned: true,
       }),
       field("response_time", "Latency p50", "", {
-        rowKey: "latencyP50Ms",
+        rowProp: "latencyP50Ms",
         format: "duration_ms",
       }),
       field("packet_loss_pct", "VoIP max loss", "", {
-        rowKey: "voipMaxPacketLossPct",
+        rowProp: "voipMaxPacketLossPct",
         format: "percent",
       }),
       field("jitter", "VoIP max jitter", "", {
-        rowKey: "voipMaxJitterMs",
+        rowProp: "voipMaxJitterMs",
         format: "duration_ms",
       }),
       field("mos", "VoIP min MOS", "", {
-        rowKey: "voipMinMos",
+        rowProp: "voipMinMos",
         format: "decimal",
       }),
       field("bytes_in", "Total bytes", "", {
-        rowKey: "totalBytes",
+        rowProp: "totalBytes",
         format: "bytes",
       }),
     ],
     drops: [
       field("packets", "Dropped packets", "pkts", {
-        rowKey: "packetCount",
+        rowProp: "packetCount",
         format: "count",
         pinned: true,
       }),
       field("bytes", "Dropped bytes", "", {
-        rowKey: "byteCount",
+        rowProp: "byteCount",
         format: "bytes",
         pinned: true,
       }),
       field("dropPktCount", "Drop events", "events", {
-        rowKey: "eventCount",
+        rowProp: "eventCount",
         format: "count",
       }),
     ],
     endpoint_mobility: [
       field("move_count", "Moves", "moves", {
-        rowKey: "moveCount",
+        rowProp: "moveCount",
         format: "count",
         pinned: true,
       }),
       field("anomalyScore", "Max anomaly score", "", {
-        rowKey: "maxAnomalyScore",
+        rowProp: "maxAnomalyScore",
         format: "decimal",
       }),
       field("ra_guard", "RA guard violations", "events", {
-        rowKey: "raGuardViolationCount",
+        rowProp: "raGuardViolationCount",
         format: "count",
       }),
       field("ndp_type", "NDP events", "events", {
-        rowKey: "ndpCount",
+        rowProp: "ndpCount",
         format: "count",
       }),
       field("arp_opcode", "ARP events", "events", {
-        rowKey: "arpCount",
+        rowProp: "arpCount",
         format: "count",
       }),
     ],
     app_transactions: [
       field("time_taken", "Latency p95", "", {
-        rowKey: "latencyP95Ms",
+        rowProp: "latencyP95Ms",
         format: "duration_ms",
         pinned: true,
       }),
       field("status_code", "Errors", "errors", {
-        rowKey: "errorCount",
+        rowProp: "errorCount",
         format: "count",
         pinned: true,
       }),
       field("response_time", "Latency p50", "", {
-        rowKey: "latencyP50Ms",
+        rowProp: "latencyP50Ms",
         format: "duration_ms",
       }),
       field("bytes_in", "Bytes in", "", {
-        rowKey: "totalBytesIn",
+        rowProp: "totalBytesIn",
         format: "bytes",
       }),
       field("bytes_out", "Bytes out", "", {
-        rowKey: "totalBytesOut",
+        rowProp: "totalBytesOut",
         format: "bytes",
       }),
       field("rows_returned", "Rows returned", "rows", {
-        rowKey: "totalRowsReturned",
+        rowProp: "totalRowsReturned",
         format: "count",
       }),
     ],
     state_events: [
       field("severity", "Worst severity", "", {
-        rowKey: "worstSeverity",
+        rowProp: "worstSeverity",
         format: "integer",
         pinned: true,
       }),
       field("event_count", "Events", "events", {
-        rowKey: "eventCount",
+        rowProp: "eventCount",
         format: "count",
       }),
       field("code", "Critical / error events", "events", {
-        rowKey: "criticalErrorCount",
+        rowProp: "criticalErrorCount",
         format: "count",
       }),
     ],
     mgmt_plane: [
       mstats("offset_ns", "PTP offset", "ns", "ptp.offset", "latest", {
-        rowKey: "offsetNs",
+        rowProp: "offsetNs",
         format: "decimal",
         sourceGroup: "ptp",
         pinned: true,
       }),
       mstats("drift_ms", "NTP offset", "", "ntp.offset", "latest", {
-        rowKey: "offsetMs",
+        rowProp: "offsetMs",
         format: "duration_ms",
         sourceGroup: "ntp",
         pinned: true,
@@ -526,7 +526,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "ptp.path_delay",
         "latest",
         {
-          rowKey: "pathDelayNs",
+          rowProp: "pathDelayNs",
           format: "decimal",
           sourceGroup: "ptp",
         },
@@ -538,98 +538,98 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "ptp.clock_class",
         "latest",
         {
-          rowKey: "clockClass",
+          rowProp: "clockClass",
           format: "integer",
           sourceGroup: "ptp",
         },
       ),
       mstats("stratum", "NTP stratum", "", "ntp.stratum", "latest", {
-        rowKey: "stratum",
+        rowProp: "stratum",
         format: "integer",
         sourceGroup: "ntp",
       }),
       mstats("chrony_reach", "Chrony reach", "", "chrony.reach", "latest", {
-        rowKey: "chronyReach",
+        rowProp: "chronyReach",
         format: "integer",
         sourceGroup: "chrony",
       }),
       field("bytes", "Total bytes", "", {
-        rowKey: "totalBytes",
+        rowProp: "totalBytes",
         format: "bytes",
       }),
       field("dest_port", "Dest port", "", {
-        rowKey: "destPort",
+        rowProp: "destPort",
         format: "integer",
       }),
     ],
     lb_health: [
       field("time_taken", "Latency p95", "", {
-        rowKey: "p95LatencyMs",
+        rowProp: "p95LatencyMs",
         format: "duration_ms",
         pinned: true,
       }),
       field("response_time", "Latency p50", "", {
-        rowKey: "p50LatencyMs",
+        rowProp: "p50LatencyMs",
         format: "duration_ms",
       }),
       field("connection_time_ms", "Avg connect time", "", {
-        rowKey: "avgConnectionTimeMs",
+        rowProp: "avgConnectionTimeMs",
         format: "duration_ms",
       }),
       field("bytes_in", "Bytes in", "", {
-        rowKey: "bytesIn",
+        rowProp: "bytesIn",
         format: "bytes",
       }),
       field("bytes_out", "Bytes out", "", {
-        rowKey: "bytesOut",
+        rowProp: "bytesOut",
         format: "bytes",
       }),
       field("member_port", "Member port", "", {
-        rowKey: "memberPort",
+        rowProp: "memberPort",
         format: "integer",
       }),
     ],
     wan_tunnels: [
       field("loss_pct", "Packet loss", "", {
-        rowKey: "lossPct",
+        rowProp: "lossPct",
         format: "percent",
         pinned: true,
       }),
       field("latency_ms", "Latency", "", {
-        rowKey: "latencyMs",
+        rowProp: "latencyMs",
         format: "duration_ms",
       }),
       field("jitter_ms", "Jitter", "", {
-        rowKey: "jitterMs",
+        rowProp: "jitterMs",
         format: "duration_ms",
       }),
       field("flap_count", "Flaps", "flaps", {
-        rowKey: "flapCount",
+        rowProp: "flapCount",
         format: "count",
       }),
     ],
     fabric_congestion: [
       field("pfc_count", "PFC", "frames", {
-        rowKey: "pfcCount",
+        rowProp: "pfcCount",
         format: "count",
         pinned: true,
       }),
       field("ecn_count", "ECN", "pkts", {
-        rowKey: "ecnCount",
+        rowProp: "ecnCount",
         format: "count",
         pinned: true,
       }),
       field("b2b_zero_count", "B2B zero", "events", {
-        rowKey: "b2bZeroCount",
+        rowProp: "b2bZeroCount",
         format: "count",
         pinned: true,
       }),
       field("pause_frames", "Pause / drops", "pkts", {
-        rowKey: "pauseOrDropCount",
+        rowProp: "pauseOrDropCount",
         format: "count",
       }),
       field("lanz_latency", "LANZ latency", "", {
-        rowKey: "lanzLatency",
+        rowProp: "lanzLatency",
         format: "duration_us",
       }),
     ],
@@ -641,7 +641,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.ENTITY-SENSOR-MIB.entPhySensorValue",
         "latest",
         {
-          rowKey: "rawSensorValue",
+          rowProp: "rawSensorValue",
           format: "decimal",
           sourceGroup: "sc4snmp_sensor",
           pinned: true,
@@ -654,7 +654,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.CISCO-ENVMON-MIB.ciscoEnvMonSupplyState",
         "latest",
         {
-          rowKey: "psuStatus",
+          rowProp: "psuStatus",
           format: "integer",
           sourceGroup: "sc4snmp_chassis",
           pinned: true,
@@ -667,90 +667,90 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "sc4snmp.HOST-RESOURCES-MIB.hrProcessorLoad",
         "avg",
         {
-          rowKey: "cpuPct",
+          rowProp: "cpuPct",
           format: "percent",
           sourceGroup: "sc4snmp_chassis",
         },
       ),
       field("mem_pct", "Memory utilization", "", {
-        rowKey: "memPct",
+        rowProp: "memPct",
         format: "percent",
       }),
       field("dom_rx_power", "Rx power", "dBm", {
-        rowKey: "domRxPowerDbm",
+        rowProp: "domRxPowerDbm",
         format: "decimal",
       }),
       field("dom_tx_power", "Tx power", "dBm", {
-        rowKey: "domTxPowerDbm",
+        rowProp: "domTxPowerDbm",
         format: "decimal",
       }),
       field("dom_temp", "Temperature", "°C", {
-        rowKey: "domTempC",
+        rowProp: "domTempC",
         format: "decimal",
       }),
       field("dom_voltage", "Voltage", "V", {
-        rowKey: "domVoltageV",
+        rowProp: "domVoltageV",
         format: "decimal",
       }),
     ],
     network_access: [
       field("status", "Failures", "failures", {
-        rowKey: "failureCount",
+        rowProp: "failureCount",
         format: "count",
         pinned: true,
       }),
       field("ise_event", "Total auth events", "events", {
-        rowKey: "eventCount",
+        rowProp: "eventCount",
         format: "count",
       }),
       field("policy", "Passed auths", "passed", {
-        rowKey: "passedCount",
+        rowProp: "passedCount",
         format: "count",
       }),
     ],
     remote_sase: [
       field("bytes", "Total bytes", "", {
-        rowKey: "totalBytes",
+        rowProp: "totalBytes",
         format: "bytes",
         pinned: true,
       }),
       field("duration", "Max latency", "", {
-        rowKey: "maxLatencyMs",
+        rowProp: "maxLatencyMs",
         format: "duration_ms",
       }),
       field("action", "Blocked count", "events", {
-        rowKey: "blockedCount",
+        rowProp: "blockedCount",
         format: "count",
       }),
       field("adm_rapid_reconnect", "Flap count", "flaps", {
-        rowKey: "flapCount",
+        rowProp: "flapCount",
         format: "count",
       }),
     ],
     wireless_rf: [
       field("snr", "SNR", "dB", {
-        rowKey: "snrDb",
+        rowProp: "snrDb",
         format: "decimal",
         pinned: true,
       }),
       field("rssi", "RSSI", "dBm", {
-        rowKey: "rssiDbm",
+        rowProp: "rssiDbm",
         format: "decimal",
       }),
       field("client_count", "Clients", "clients", {
-        rowKey: "clientCount",
+        rowProp: "clientCount",
         format: "count",
       }),
       field("packet_loss", "Packet loss", "", {
-        rowKey: "packetLossPct",
+        rowProp: "packetLossPct",
         format: "percent",
       }),
       field("retry_pct", "Retries", "", {
-        rowKey: "retryPct",
+        rowProp: "retryPct",
         format: "percent",
       }),
       field("airtime", "Airtime", "", {
-        rowKey: "airtimePct",
+        rowProp: "airtimePct",
         format: "percent",
       }),
     ],
@@ -762,7 +762,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "Cisco-IOS-XE-bgp-oper.bgp-state-data.neighbor.prefix-received",
         "max",
         {
-          rowKey: "routeCount",
+          rowProp: "routeCount",
           format: "count",
           sourceGroup: "yang_iosxe_bgp",
           pinned: true,
@@ -775,7 +775,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "Cisco-IOS-XE-nve-oper.nve-oper-data.nve-peer.peer-state",
         "latest",
         {
-          rowKey: "nveState",
+          rowProp: "nveState",
           format: "integer",
           sourceGroup: "yang_iosxe_nve",
           pinned: true,
@@ -788,13 +788,13 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "Cisco-IOS-XE-bgp-oper.bgp-state-data.neighbor.hold-time",
         "min",
         {
-          rowKey: "holdTimeSec",
+          rowProp: "holdTimeSec",
           format: "integer",
           sourceGroup: "yang_iosxe_bgp",
         },
       ),
       field("metric_value", "Observed events", "events", {
-        rowKey: "eventCount",
+        rowProp: "eventCount",
         format: "count",
       }),
     ],
@@ -806,7 +806,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "Cisco-NX-OS-device.System.qos-items.pfcwd-items.watchdogCount",
         "max",
         {
-          rowKey: "pfcWatchdog",
+          rowProp: "pfcWatchdog",
           format: "count",
           sourceGroup: "yang_ai",
           pinned: true,
@@ -819,7 +819,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "Cisco-NX-OS-device.System.intf-items.phys-items.fecUncorrected",
         "max",
         {
-          rowKey: "fecUncorrected",
+          rowProp: "fecUncorrected",
           format: "count",
           sourceGroup: "yang_ai",
           pinned: true,
@@ -832,7 +832,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "rdma_out_of_sequence_total",
         "max",
         {
-          rowKey: "rdmaRetransmits",
+          rowProp: "rdmaRetransmits",
           format: "count",
           sourceGroup: "gpu_nic_rdma",
           pinned: true,
@@ -845,7 +845,7 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
         "PortXmitWaitExtended",
         "max",
         {
-          rowKey: "xmitWait",
+          rowProp: "xmitWait",
           format: "count",
           sourceGroup: "nvidia_ufm",
           pinned: true,
@@ -938,16 +938,16 @@ const CATALOGS: Record<ProtocolLensId, readonly ProtocolMetricCatalogEntry[]> =
     ],
     agent_protocols: [
       field("duration_ms", "Latency p95", "", {
-        rowKey: "p95Ms",
+        rowProp: "p95Ms",
         format: "duration_ms",
         pinned: true,
       }),
       field("status_code", "Errors", "errors", {
-        rowKey: "errors",
+        rowProp: "errors",
         format: "count",
       }),
       field("time_taken", "Calls", "calls", {
-        rowKey: "calls",
+        rowProp: "calls",
         format: "count",
       }),
     ],
@@ -1101,7 +1101,7 @@ export function collectExtraMetricValues(
     const entry = catalogEntryById(lens, id);
     if (!entry) continue;
     const value =
-      (entry.rowKey ? asFiniteNumber(source[entry.rowKey]) : undefined) ??
+      (entry.rowProp ? asFiniteNumber(source[entry.rowProp]) : undefined) ??
       asFiniteNumber(source[entry.field]) ??
       asFiniteNumber(source[id]);
     values.push({

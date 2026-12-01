@@ -9,6 +9,14 @@
 0a1c044244d1bc16822eae051ad323c8ea3619b8:fixtures/demo-networking-find.json:generic-api-key:511
 0a1c044244d1bc16822eae051ad323c8ea3619b8:fixtures/demo-networking-find.json:generic-api-key:551
 0a1c044244d1bc16822eae051ad323c8ea3619b8:fixtures/demo-networking-find.json:generic-api-key:577
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:155
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:166
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:402
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:407
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:468
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:478
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:567
+0a40502c325a37b249ec5a0ee89883bb5426b771:frontend/src/protocols/shared/metricCatalog.ts:generic-api-key:572
 0c03b7b2b6224230a9d0182263666d4d441fe137:docs/FEATURE_QUALIFICATION.json:generic-api-key:28
 0c03b7b2b6224230a9d0182263666d4d441fe137:docs/FEATURE_QUALIFICATION.json:generic-api-key:33
 14bd024c7cd0f6b92730d682e0020089c491355d:.env.example:generic-api-key:25
