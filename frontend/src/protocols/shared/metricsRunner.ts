@@ -19,6 +19,7 @@ import {
   isFieldAllowedForLens,
   projectRowToLensAllowlist,
 } from "./fields";
+import { mergePickedMetricSeries } from "./metricCatalog";
 import type { BoundedSearchResult, ProtocolRow } from "./runner";
 import {
   queuedSearchSignal,
@@ -69,6 +70,10 @@ export interface BoundedMetricsSummaryOptions {
   maxRows?: number;
   signal: AbortSignal;
   keySuffix?: string;
+  /** Extra catalog ids merged into the `| mstats` summary (never the trend). */
+  pickedMetricIds?: readonly string[];
+  /** Query source group that must match a catalog entry's `sourceGroup` to merge. */
+  metricGroup?: string;
 }
 
 export interface BoundedMetricsTrendOptions extends Omit<
@@ -306,7 +311,22 @@ function validateSpecsAndDimensions(
       `Metrics query for "${lens}" requires at least one BY dimension.`,
     );
   }
+  const dimParts: string[] = [];
+  const dimSet = new Set<string>();
+  for (const dim of dimensions) {
+    if (!METRIC_DIMENSION_RE.test(dim)) {
+      throw new Error(`Invalid metrics dimension "${dim}".`);
+    }
+    if (!isFieldAllowedForLens(lens, dim)) {
+      throw new Error(
+        `Metrics dimension "${dim}" is not allowlisted for protocol lens "${lens}".`,
+      );
+    }
+    dimSet.add(dim);
+    dimParts.push(quoteDimIdent(dim));
+  }
   const aggParts: string[] = [];
+  const seenAliases = new Set<string>();
   for (const spec of metrics) {
     if (!VALID_AGGS.has(spec.agg)) {
       throw new Error(`Unsupported metrics aggregation "${String(spec.agg)}".`);
@@ -322,21 +342,20 @@ function validateSpecsAndDimensions(
         `Metric alias "${spec.alias}" is not allowlisted for protocol lens "${lens}".`,
       );
     }
+    if (seenAliases.has(spec.alias)) {
+      throw new Error(
+        `Duplicate metric alias "${spec.alias}" for protocol lens "${lens}".`,
+      );
+    }
+    if (dimSet.has(spec.alias)) {
+      throw new Error(
+        `Metric alias "${spec.alias}" collides with BY dimension for protocol lens "${lens}".`,
+      );
+    }
+    seenAliases.add(spec.alias);
     aggParts.push(
       `${spec.agg}(${quoteMetricIdent(spec.metric)}) AS ${spec.alias}`,
     );
-  }
-  const dimParts: string[] = [];
-  for (const dim of dimensions) {
-    if (!METRIC_DIMENSION_RE.test(dim)) {
-      throw new Error(`Invalid metrics dimension "${dim}".`);
-    }
-    if (!isFieldAllowedForLens(lens, dim)) {
-      throw new Error(
-        `Metrics dimension "${dim}" is not allowlisted for protocol lens "${lens}".`,
-      );
-    }
-    dimParts.push(quoteDimIdent(dim));
   }
   const filterParts = (filters ?? []).map((cond) =>
     compileMetricFilterCondition(lens, cond),
@@ -364,14 +383,20 @@ export function buildBoundedMstatsSummarySpl(
     );
   }
   const idx = literal(options.profile.index, 80);
-  const { aggClause, dimClause, filterClause } = validateSpecsAndDimensions(
+  const metrics = mergePickedMetricSeries(
     options.lens,
     options.metrics,
+    options.pickedMetricIds,
+    options.metricGroup,
+  );
+  const { aggClause, dimClause, filterClause } = validateSpecsAndDimensions(
+    options.lens,
+    metrics,
     options.dimensions,
     options.filters,
   );
-  const rankAlias = options.rankBy ?? options.metrics[0].alias;
-  if (!options.metrics.some((m) => m.alias === rankAlias)) {
+  const rankAlias = options.rankBy ?? metrics[0].alias;
+  if (!metrics.some((m) => m.alias === rankAlias)) {
     throw new Error(
       `Metrics rankBy "${rankAlias}" must match one of the requested metric aliases.`,
     );
@@ -699,8 +724,35 @@ export async function runBoundedMetricsSummary(
   options: BoundedMetricsSummaryOptions,
 ): Promise<BoundedSearchResult> {
   const maxRows = options.maxRows ?? MAX_INPUT_ROWS;
-  const spl = buildBoundedMstatsSummarySpl(options);
-  const rateAliases = options.metrics
+  let spl: string;
+  let metrics: MetricSeriesSpec[];
+  try {
+    metrics = mergePickedMetricSeries(
+      options.lens,
+      options.metrics,
+      options.pickedMetricIds,
+      options.metricGroup,
+    );
+    spl = buildBoundedMstatsSummarySpl(options);
+  } catch (error) {
+    return {
+      rows: [],
+      capped: false,
+      outcome: {
+        source: options.profile.source,
+        profile: options.profile.id,
+        state: "unavailable",
+        detail:
+          error instanceof Error
+            ? error.message
+            : "Metrics summary query could not be built.",
+        ...(options.profile.sharedIndexScopes?.length
+          ? { sharedIndexScopes: options.profile.sharedIndexScopes }
+          : {}),
+      },
+    };
+  }
+  const rateAliases = metrics
     .filter((m) => m.agg === "rate")
     .map((m) => m.alias);
   return dispatchMetricsSpl(

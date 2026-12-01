@@ -92,6 +92,8 @@ export interface ProtocolRequest {
   latest: number;
   windowMode?: ProtocolWindowMode;
   filter?: ProtocolFilter;
+  /** Allowlisted extra metric ids from the shared picker (`p_xmet`). */
+  extraMetrics?: readonly string[];
 }
 
 export interface BaseProtocolProfile {
@@ -217,6 +219,7 @@ export interface ProtocolLensComponentProps {
   windowMode?: ProtocolWindowMode;
   view: ProtocolViewMode;
   filter?: ProtocolFilter;
+  extraMetrics?: readonly string[];
   selectedItem?: string;
   configuration: ProtocolConfiguration;
   profileValidators?: Partial<Record<ProtocolLensId, LensProfileValidator>>;
@@ -227,6 +230,7 @@ export interface ProtocolLensComponentProps {
     windowMode?: ProtocolWindowMode;
     view?: ProtocolViewMode;
     filter?: ProtocolFilter;
+    extraMetrics?: readonly string[];
     item?: string;
   }) => void;
   onBackToHub: () => void;

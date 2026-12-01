@@ -97,6 +97,7 @@ export function EndpointMobilityLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -241,6 +242,7 @@ export function EndpointMobilityLensPage({
           latest,
           ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -587,6 +589,12 @@ export function EndpointMobilityLensPage({
   return (
     <ProtocolLensLayout
       title="Endpoint Mobility & ARP"
+      lensId="endpoint_mobility"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

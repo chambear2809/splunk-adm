@@ -170,6 +170,7 @@ export function RemoteSaseLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -327,6 +328,7 @@ export function RemoteSaseLensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -558,6 +560,12 @@ export function RemoteSaseLensPage({
   return (
     <ProtocolLensLayout
       title="Remote & SASE"
+      lensId="remote_sase"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

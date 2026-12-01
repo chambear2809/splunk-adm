@@ -17,6 +17,7 @@ import {
   validateProtocolWindow,
   type ParsedProtocolLink,
 } from "./inputs";
+import { validateExtraMetricIds } from "./shared/metricCatalog";
 import {
   lensById,
   PROTOCOL_LENSES,
@@ -186,6 +187,15 @@ export function applyProtocolParamPatch(
       // Keep the last valid window rather than dispatching an unbounded search
     }
   }
+  let nextExtraMetrics = current.extraMetrics;
+  if ("extraMetrics" in patch) {
+    try {
+      const ids = validateExtraMetricIds(activeLensId, patch.extraMetrics);
+      nextExtraMetrics = ids.length ? ids : undefined;
+    } catch {
+      // Keep the last valid extra-metric selection
+    }
+  }
   return {
     lens: activeLensId,
     scope,
@@ -197,7 +207,13 @@ export function applyProtocolParamPatch(
         ? patch.view
         : current.view,
     filter: nextFilter,
-    item: protocolItemId(patch.item) ? patch.item : undefined,
+    ...(nextExtraMetrics?.length ? { extraMetrics: nextExtraMetrics } : {}),
+    item:
+      "item" in patch
+        ? protocolItemId(patch.item)
+          ? patch.item
+          : undefined
+        : current.item,
   };
 }
 
@@ -537,6 +553,7 @@ export function ProtocolsPage({
           windowMode={params.windowMode}
           view={params.view}
           filter={params.filter}
+          extraMetrics={params.extraMetrics}
           selectedItem={params.item}
           configuration={config}
           profileValidators={registeredProfileValidators()}

@@ -99,6 +99,7 @@ export function TcpTlsLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -247,6 +248,7 @@ export function TcpTlsLensPage({
           latest,
           ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -699,6 +701,12 @@ export function TcpTlsLensPage({
   return (
     <ProtocolLensLayout
       title="TCP Health & TLS"
+      lensId="tcp_tls"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

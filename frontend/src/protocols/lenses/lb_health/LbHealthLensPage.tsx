@@ -119,6 +119,7 @@ export function LbHealthLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -240,6 +241,7 @@ export function LbHealthLensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -504,6 +506,12 @@ export function LbHealthLensPage({
   return (
     <ProtocolLensLayout
       title="Load Balancer Pool Health"
+      lensId="lb_health"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

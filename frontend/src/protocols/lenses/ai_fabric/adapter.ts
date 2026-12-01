@@ -22,6 +22,12 @@ import {
 } from "../../shared/fields";
 import { formatCount } from "../../shared/format";
 import {
+  catalogEntryById,
+  collectExtraMetricValues,
+  extraMetricCatalogForLens,
+  type ProtocolExtraMetricValue,
+} from "../../shared/metricCatalog";
+import {
   METRIC_NAME_RE,
   buildBoundedMstatsSummarySpl,
   runBoundedMetricsSummary,
@@ -662,6 +668,38 @@ export interface NormalizedAiFabricEvent {
   flagged: boolean;
   reasons: string[];
   nativeDetails: string[];
+  extraMetrics?: ProtocolExtraMetricValue[];
+}
+
+function mergeExtraMetricValues(
+  events: readonly { extraMetrics?: readonly ProtocolExtraMetricValue[] }[],
+): ProtocolExtraMetricValue[] | undefined {
+  const byId = new Map<string, ProtocolExtraMetricValue>();
+  for (const event of events) {
+    for (const extra of event.extraMetrics ?? []) {
+      const prev = byId.get(extra.id);
+      if (!prev) {
+        byId.set(extra.id, { ...extra });
+        continue;
+      }
+      if (extra.value === undefined) continue;
+      if (prev.value === undefined) {
+        byId.set(extra.id, { ...prev, value: extra.value });
+        continue;
+      }
+      const entry = catalogEntryById("ai_fabric", extra.id);
+      const nextVal =
+        entry?.agg === "max"
+          ? Math.max(prev.value, extra.value)
+          : entry?.agg === "min"
+            ? Math.min(prev.value, extra.value)
+            : entry?.agg === "latest"
+              ? extra.value
+              : prev.value + extra.value;
+      byId.set(extra.id, { ...prev, value: nextVal });
+    }
+  }
+  return byId.size ? [...byId.values()] : undefined;
 }
 
 function sumDefined(
@@ -841,6 +879,7 @@ export interface AiFabricRow {
   lastSeen?: number;
   reasons: string[];
   nativeDetails: string[];
+  extraMetrics?: ProtocolExtraMetricValue[];
 }
 
 export interface AiFabricInvestigationResult {
@@ -1233,6 +1272,7 @@ export function buildAiFabricAnalysis(options: {
     const primary = group.events[0];
     if (!primary) continue;
     const attention = reasons.length > 0;
+    const extraMetrics = mergeExtraMetricValues(group.events);
     rows.push({
       id: group.id,
       attention,
@@ -1255,6 +1295,7 @@ export function buildAiFabricAnalysis(options: {
       lastSeen: timestamps.length ? Math.max(...timestamps) : undefined,
       reasons,
       nativeDetails: [...new Set(group.events.flatMap((e) => e.nativeDetails))],
+      ...(extraMetrics ? { extraMetrics } : {}),
     });
   }
 
@@ -1654,6 +1695,21 @@ export async function investigateAiFabric(
     let capped = false;
     const primaryThresholds = resolveAiFabricThresholds(scoped[0]);
     const dispatchedKinds: AiFabricConcreteKind[] = [];
+    const allExtraIds = extraMetricCatalogForLens("ai_fabric").map((e) => e.id);
+    const collectEvent = (
+      row: ProtocolRow,
+      kind: AiFabricConcreteKind,
+      thresholds: ResolvedAiFabricThresholds,
+    ): NormalizedAiFabricEvent | undefined => {
+      const norm = normalizeAiFabricRow(row, kind, thresholds);
+      if (!norm) return undefined;
+      const extraMetrics = collectExtraMetricValues(
+        row,
+        "ai_fabric",
+        allExtraIds,
+      ).filter((item) => item.value !== undefined);
+      return extraMetrics.length ? { ...norm, extraMetrics } : norm;
+    };
 
     for (const profile of scoped) {
       signal.throwIfAborted();
@@ -1696,7 +1752,7 @@ export async function investigateAiFabric(
             outcomes.push(metricsRes.outcome);
             if (metricsRes.capped) capped = true;
             for (const row of metricsRes.rows) {
-              const norm = normalizeAiFabricRow(row, kind, thresholds);
+              const norm = collectEvent(row, kind, thresholds);
               if (norm)
                 collected.push({ event: norm, indexName: profile.index });
             }
@@ -1714,7 +1770,7 @@ export async function investigateAiFabric(
             outcomes.push(res.outcome);
             if (res.capped) capped = true;
             for (const row of res.rows) {
-              const norm = normalizeAiFabricRow(row, kind, thresholds);
+              const norm = collectEvent(row, kind, thresholds);
               if (norm)
                 collected.push({ event: norm, indexName: profile.index });
             }
@@ -1736,7 +1792,7 @@ export async function investigateAiFabric(
         outcomes.push(metricsRes.outcome);
         if (metricsRes.capped) capped = true;
         for (const row of metricsRes.rows) {
-          const norm = normalizeAiFabricRow(row, kind, thresholds);
+          const norm = collectEvent(row, kind, thresholds);
           if (norm) collected.push({ event: norm, indexName: profile.index });
         }
       }

@@ -102,6 +102,7 @@ export function MgmtPlaneLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -249,6 +250,7 @@ export function MgmtPlaneLensPage({
           latest,
           ...(isClockSyncOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -596,6 +598,12 @@ export function MgmtPlaneLensPage({
   return (
     <ProtocolLensLayout
       title="Management-Plane Hygiene"
+      lensId="mgmt_plane"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

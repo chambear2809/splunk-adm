@@ -112,6 +112,7 @@ export function RoutingLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -239,6 +240,7 @@ export function RoutingLensPage({
           latest,
           ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -465,6 +467,12 @@ export function RoutingLensPage({
   return (
     <ProtocolLensLayout
       title="Routing Control Plane"
+      lensId="routing"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

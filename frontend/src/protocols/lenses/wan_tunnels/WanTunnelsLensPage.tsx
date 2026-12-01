@@ -92,6 +92,7 @@ export function WanTunnelsLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -211,6 +212,7 @@ export function WanTunnelsLensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -435,6 +437,12 @@ export function WanTunnelsLensPage({
   return (
     <ProtocolLensLayout
       title="WAN Tunnels & SLA"
+      lensId="wan_tunnels"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

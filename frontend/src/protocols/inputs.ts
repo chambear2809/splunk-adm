@@ -15,6 +15,7 @@ import {
   type ProtocolViewMode,
   type ProtocolWindowMode,
 } from "./shared/contract";
+import { validateExtraMetricIds } from "./shared/metricCatalog";
 
 const SELECTOR = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
 const ITEM_ID = /^[A-Za-z0-9:][A-Za-z0-9._:/@[\]-]{0,191}$/;
@@ -111,6 +112,10 @@ export function validateProtocolRequest(
     windowMode,
   );
   const filter = validateProtocolFilter(request.filter);
+  const extraMetrics = validateExtraMetricIds(
+    request.lens,
+    request.extraMetrics,
+  );
   return {
     version: PROTOCOL_VERSION,
     lens: request.lens,
@@ -119,6 +124,7 @@ export function validateProtocolRequest(
     latest,
     ...(windowMode === "metrics" ? { windowMode } : {}),
     ...(filter ? { filter } : {}),
+    ...(extraMetrics.length ? { extraMetrics } : {}),
   };
 }
 
@@ -201,6 +207,7 @@ const LINK_KEYS = [
   "p_bidir",
   "p_iface",
   "p_item",
+  "p_xmet",
 ] as const;
 
 const VIEWS: readonly ProtocolViewMode[] = ["overview", "matrix"];
@@ -215,6 +222,7 @@ export interface ParsedProtocolLink {
   windowMode?: ProtocolWindowMode;
   view: ProtocolViewMode;
   filter?: ProtocolFilter;
+  extraMetrics?: readonly string[];
   item?: string;
 }
 
@@ -280,6 +288,10 @@ export function parseProtocolLink(
   const rawItem = params.get("p_item");
   if (rawItem !== null && !ITEM_ID.test(rawItem))
     throw new Error(UNSUPPORTED_LINK);
+  const rawXmet = params.get("p_xmet");
+  if (rawXmet !== null && !rawLens) throw new Error(UNSUPPORTED_LINK);
+  const extraMetrics =
+    rawXmet !== null && rawLens ? validateExtraMetricIds(rawLens, rawXmet) : [];
   return {
     ...(rawLens ? { lens: rawLens } : {}),
     ...(scope ? { scope } : {}),
@@ -288,6 +300,7 @@ export function parseProtocolLink(
     ...(windowMode ? { windowMode } : {}),
     view,
     ...(filter ? { filter } : {}),
+    ...(extraMetrics.length ? { extraMetrics } : {}),
     ...(rawItem ? { item: rawItem } : {}),
   };
 }
@@ -338,6 +351,11 @@ export function protocolLink(
   if (input.item) {
     if (!ITEM_ID.test(input.item)) throw new Error(UNSUPPORTED_LINK);
     params.set("p_item", input.item);
+  }
+  if (input.extraMetrics?.length) {
+    if (!input.lens) throw new Error(UNSUPPORTED_LINK);
+    const extraMetrics = validateExtraMetricIds(input.lens, input.extraMetrics);
+    if (extraMetrics.length) params.set("p_xmet", extraMetrics.join(","));
   }
   return params;
 }

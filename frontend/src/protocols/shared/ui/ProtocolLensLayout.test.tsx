@@ -284,6 +284,171 @@ describe("ProtocolLensLayout verdict status under degraded sources", () => {
   });
 });
 
+describe("ProtocolLensLayout metric picker", () => {
+  it("keeps the catalog out of the closed picker DOM and uses disclosure attributes", () => {
+    const html = renderToStaticMarkup(
+      <ProtocolLensLayout<Row>
+        title="Test Lens"
+        lensId="ai_fabric"
+        extraMetrics={["symbol_errors"]}
+        onExtraMetricsChange={vi.fn()}
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={1700000000}
+        latest={1700003600}
+        view="overview"
+        coverageStatus="ok"
+        coverageLabel="1 source"
+        verdict="RDMA health is within bounds."
+        verdictStatus="ok"
+        kpis={[]}
+        rows={[{ id: "a", name: "a", attention: false }]}
+        columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+        onScopeChange={vi.fn()}
+        onViewChange={vi.fn()}
+        onInvestigate={vi.fn()}
+        onBackToHub={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-testid="protocol-metric-picker"');
+    expect(html).toContain('title="Add metrics"');
+    expect(html).toContain('data-has-selection="true"');
+    expect(html).not.toContain("aria-pressed=");
+    expect(html).not.toContain("protocol-metric-picker-panel");
+    expect(html).not.toContain("IB symbol errors");
+  });
+
+  it("renders formatted extra values in a separated drawer section and downgrades missing extras to Unknown under partial banner", () => {
+    interface RoutingTestRow extends Row {
+      peerAsn?: number;
+    }
+    const okHtml = renderToStaticMarkup(
+      <ProtocolLensLayout<RoutingTestRow>
+        title="Routing"
+        lensId="routing"
+        extraMetrics={["bgpPeerRemoteAs", "local_asn"]}
+        selectedId="r1"
+        onExtraMetricsChange={vi.fn()}
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={1700000000}
+        latest={1700003600}
+        view="overview"
+        coverageStatus="ok"
+        coverageLabel="1 source"
+        verdict="1 peer healthy."
+        verdictStatus="ok"
+        kpis={[]}
+        rows={[{ id: "r1", name: "leaf1", attention: false, peerAsn: 65001 }]}
+        columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+        drawerOpen
+        drawerBody={<div>Base detail</div>}
+        onScopeChange={vi.fn()}
+        onViewChange={vi.fn()}
+        onInvestigate={vi.fn()}
+        onBackToHub={vi.fn()}
+      />,
+    );
+    expect(okHtml).toContain('data-testid="protocol-extra-metrics"');
+    expect(okHtml).toContain("Added metrics");
+    expect(okHtml).toContain("65001");
+    expect(okHtml).not.toContain("65.0k");
+    expect(okHtml).toContain("pl-status-not_covered");
+
+    const partialHtml = renderToStaticMarkup(
+      <ProtocolLensLayout<RoutingTestRow>
+        title="Routing"
+        lensId="routing"
+        extraMetrics={["local_asn"]}
+        selectedId="r1"
+        onExtraMetricsChange={vi.fn()}
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={1700000000}
+        latest={1700003600}
+        view="overview"
+        coverageStatus="attention"
+        coverageLabel="Partial"
+        verdict="Partial evidence."
+        verdictStatus="unknown"
+        banner={{ state: "partial", reason: "One source failed." }}
+        kpis={[]}
+        rows={[{ id: "r1", name: "leaf1", attention: false }]}
+        columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+        drawerOpen
+        drawerBody={<div>Base detail</div>}
+        onScopeChange={vi.fn()}
+        onViewChange={vi.fn()}
+        onInvestigate={vi.fn()}
+        onBackToHub={vi.fn()}
+      />,
+    );
+    expect(partialHtml).toContain("pl-status-unknown");
+    expect(partialHtml).not.toContain("pl-status-not_covered");
+
+    for (const degradedState of ["estimate_only", "stale_config"] as const) {
+      const degradedHtml = renderToStaticMarkup(
+        <ProtocolLensLayout<RoutingTestRow>
+          title="Routing"
+          lensId="routing"
+          extraMetrics={["local_asn"]}
+          selectedId="r1"
+          onExtraMetricsChange={vi.fn()}
+          scope="prod:dc1"
+          scopes={["prod:dc1"]}
+          earliest={1700000000}
+          latest={1700003600}
+          view="overview"
+          coverageStatus="unknown"
+          coverageLabel="Unknown"
+          verdict="Degraded."
+          verdictStatus="unknown"
+          banner={{ state: degradedState, reason: "Degraded state." }}
+          kpis={[]}
+          rows={[{ id: "r1", name: "leaf1", attention: false }]}
+          columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+          drawerOpen
+          drawerBody={<div>Base detail</div>}
+          onScopeChange={vi.fn()}
+          onViewChange={vi.fn()}
+          onInvestigate={vi.fn()}
+          onBackToHub={vi.fn()}
+        />,
+      );
+      expect(degradedHtml).toContain("pl-status-unknown");
+      expect(degradedHtml).not.toContain("pl-status-not_covered");
+    }
+  });
+
+  it("does not crash when passed a malformed extraMetrics prop", () => {
+    const html = renderToStaticMarkup(
+      <ProtocolLensLayout<Row>
+        title="Test Lens"
+        lensId="ai_fabric"
+        extraMetrics={["rdma_*"]}
+        onExtraMetricsChange={vi.fn()}
+        scope="prod:dc1"
+        scopes={["prod:dc1"]}
+        earliest={1700000000}
+        latest={1700003600}
+        view="overview"
+        coverageStatus="ok"
+        coverageLabel="1 source"
+        verdict="OK."
+        verdictStatus="ok"
+        kpis={[]}
+        rows={[]}
+        columns={[{ key: "name", header: "Host", render: (r) => r.name }]}
+        onScopeChange={vi.fn()}
+        onViewChange={vi.fn()}
+        onInvestigate={vi.fn()}
+        onBackToHub={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-testid="protocol-metric-picker"');
+  });
+});
+
 describe("ProtocolLensLayout healthy row preview cap", () => {
   it("collapses > 20 healthy rows to the first 20 with a Show all (N) trigger", () => {
     const rows: Row[] = Array.from({ length: 28 }, (_, idx) => ({

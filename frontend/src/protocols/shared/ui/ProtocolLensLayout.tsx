@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
   type ReactNode,
+  Fragment,
 } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { validateProtocolFilter } from "../../inputs";
@@ -14,12 +15,20 @@ import type {
   ProtocolFilterFieldKey,
   ProtocolFilterFieldSpec,
   ProtocolKpi,
+  ProtocolLensId,
   ProtocolStatus,
   ProtocolViewMode,
 } from "../contract";
 import { formatUtcWindow } from "../format";
+import {
+  collectExtraMetricValues,
+  formatExtraMetricValue,
+  validateExtraMetricIds,
+  type ProtocolExtraMetricValue,
+} from "../metricCatalog";
 import { DegradedStatusContext } from "./degradedStatus";
 import { KpiStrip } from "./KpiStrip";
+import { ProtocolMetricPicker } from "./ProtocolMetricPicker";
 import { ProtocolStateBanner, type BannerState } from "./ProtocolStateBanner";
 import { StatusChip } from "./StatusChip";
 
@@ -101,9 +110,17 @@ function formatWindowPreset(mins: number): string {
  * right-side detail drawer layout for every protocol lens.
  */
 export function ProtocolLensLayout<
-  RowT extends { id: string; attention?: boolean },
+  RowT extends {
+    id: string;
+    attention?: boolean;
+    extraMetrics?: readonly ProtocolExtraMetricValue[];
+  },
 >({
   title,
+  lensId,
+  extraMetrics,
+  onExtraMetricsChange,
+  selectedId,
   scope,
   scopes,
   earliest,
@@ -144,6 +161,10 @@ export function ProtocolLensLayout<
   onCloseDrawer,
 }: {
   title: string;
+  lensId?: ProtocolLensId;
+  extraMetrics?: readonly string[];
+  onExtraMetricsChange?: (ids: string[]) => void;
+  selectedId?: string;
   scope: string;
   scopes: readonly string[];
   earliest: number;
@@ -285,6 +306,33 @@ export function ProtocolLensLayout<
   }, [drawerOpen, onCloseDrawer, capTipOpen]);
 
   const DEFAULT_HEALTHY_PREVIEW_ROWS = 20;
+  const extrasFor = (row: RowT): ProtocolExtraMetricValue[] => {
+    if (!lensId) return [];
+    let activeIds: string[];
+    try {
+      activeIds = validateExtraMetricIds(lensId, extraMetrics);
+    } catch {
+      return [];
+    }
+    if (!activeIds.length) return [];
+    const precollected = new Map(
+      (row.extraMetrics ?? []).map((item) => [item.id, item]),
+    );
+    const fromRow = collectExtraMetricValues(
+      row as unknown as Record<string, unknown>,
+      lensId,
+      activeIds,
+    );
+    return fromRow.map((item) => {
+      const pre = precollected.get(item.id);
+      if (pre && pre.value !== undefined) return pre;
+      return item;
+    });
+  };
+  const selectedRow = selectedId
+    ? rows.find((row) => row.id === selectedId)
+    : undefined;
+  const selectedExtras = selectedRow ? extrasFor(selectedRow) : [];
   const safeColumns = columns.slice(0, 8);
   const flaggedAll = useMemo(() => rows.filter((r) => r.attention), [rows]);
   const hasMixedRows = flaggedAll.length > 0 && flaggedAll.length < rows.length;
@@ -337,6 +385,11 @@ export function ProtocolLensLayout<
     banner?.state === "partial" ||
     banner?.state === "blocked" ||
     banner?.state === "loading";
+  const extrasUnknown =
+    downgradeOkToUnknown ||
+    banner?.state === "estimate_only" ||
+    banner?.state === "stale_config" ||
+    banner?.state === "unavailable";
   const isCapOnlyBanner =
     banner?.state === "partial" &&
     rows.length > 0 &&
@@ -525,6 +578,13 @@ export function ProtocolLensLayout<
               includeDuration: !onWindowChange,
             })}
           </span>
+          {lensId && onExtraMetricsChange ? (
+            <ProtocolMetricPicker
+              lensId={lensId}
+              extraMetrics={extraMetrics}
+              onChange={onExtraMetricsChange}
+            />
+          ) : null}
           {busy && onCancel ? (
             <button
               type="button"
@@ -929,6 +989,35 @@ export function ProtocolLensLayout<
                 </div>
                 <div className="pl-drawer-body" data-pl-data="true">
                   {drawerBody}
+                  {selectedExtras.length ? (
+                    <section
+                      className="pl-drawer-extras"
+                      aria-label="Added metrics"
+                      data-testid="protocol-extra-metrics"
+                    >
+                      <h3 className="pl-drawer-extras-title">Added metrics</h3>
+                      <dl className="pl-kv">
+                        {selectedExtras.map((extra) => (
+                          <Fragment key={extra.id}>
+                            <dt>{extra.label}</dt>
+                            <dd className="pl-mono">
+                              {extra.value !== undefined ? (
+                                formatExtraMetricValue(extra)
+                              ) : (
+                                <StatusChip
+                                  status={
+                                    extrasUnknown
+                                      ? "unknown"
+                                      : (extra.status ?? "not_covered")
+                                  }
+                                />
+                              )}
+                            </dd>
+                          </Fragment>
+                        ))}
+                      </dl>
+                    </section>
+                  ) : null}
                 </div>
                 {onFocusFlow || isSafeLink(rawEventsLink) ? (
                   <div className="pl-drawer-foot pl-drawer-actions">

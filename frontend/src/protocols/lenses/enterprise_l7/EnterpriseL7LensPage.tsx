@@ -132,6 +132,7 @@ export function EnterpriseL7LensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -287,6 +288,7 @@ export function EnterpriseL7LensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -648,6 +650,12 @@ export function EnterpriseL7LensPage({
   return (
     <ProtocolLensLayout
       title="Enterprise L7"
+      lensId="enterprise_l7"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

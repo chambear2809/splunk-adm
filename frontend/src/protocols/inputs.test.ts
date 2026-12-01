@@ -237,6 +237,28 @@ describe("protocol inputs and URL contract", () => {
     });
   });
 
+  it("round-trips extra metric ids and drops unknown or pinned catalog ids", () => {
+    const params = protocolLink(
+      {
+        lens: "ai_fabric",
+        scope: "prod:dc1",
+        view: "overview",
+        extraMetrics: ["symbol_errors", "pfc_watchdog", "not_a_metric"],
+      },
+      NOW,
+    );
+    expect(params.get("p_xmet")).toBe("symbol_errors");
+    expect(parseProtocolLink(params, NOW).extraMetrics).toEqual([
+      "symbol_errors",
+    ]);
+    expect(() =>
+      parseProtocolLink(
+        new URLSearchParams("p_lens=ai_fabric&p_xmet=rdma_*"),
+        NOW,
+      ),
+    ).toThrow(/Invalid extra metric selection/);
+  });
+
   it("rejects unknown p_* keys, duplicate keys, bad scopes, and >3600s windows", () => {
     expect(() =>
       parseProtocolLink(new URLSearchParams("p_unknown=1"), NOW),

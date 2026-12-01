@@ -215,10 +215,15 @@ function SampleLensShowcase() {
       ? { row: "198.18.38.241", col: "198.18.38.242" }
       : undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
 
   return (
     <ProtocolLensLayout
       title="TCP Health & TLS"
+      lensId="tcp_tls"
+      extraMetrics={extraMetrics}
+      onExtraMetricsChange={setExtraMetrics}
+      selectedId={selected?.id}
       scope={scope}
       scopes={["lab:dc1", "lab:dc2"]}
       earliest={EARLIEST}
@@ -475,6 +480,7 @@ function TcpTlsShowcase({ mode }: { mode: "stream_tcp" | "netflow" }) {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     params.get("drawer") === "open" ? "198.18.38.11__198.18.38.21" : undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows =
     mode === "netflow"
       ? [
@@ -643,6 +649,7 @@ function TcpTlsShowcase({ mode }: { mode: "stream_tcp" | "netflow" }) {
       view={view}
       filter={filter}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -666,6 +673,8 @@ function TcpTlsShowcase({ mode }: { mode: "stream_tcp" | "netflow" }) {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
         if ("filter" in patch) setFilter(patch.filter);
         if (
@@ -689,6 +698,7 @@ function TcpTlsScopeRaceShowcase() {
   const [latest, setLatest] = useState(NOW);
   const [abortedCount, setAbortedCount] = useState(0);
   const [searchCount, setSearchCount] = useState(0);
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const client = {
     search: ({ signal }: { signal?: AbortSignal }) => {
       setSearchCount((n) => n + 1);
@@ -740,6 +750,7 @@ function TcpTlsScopeRaceShowcase() {
         earliest={earliest}
         latest={latest}
         view={view}
+        extraMetrics={extraMetrics}
         configuration={{
           profiles: [
             {
@@ -773,6 +784,8 @@ function TcpTlsScopeRaceShowcase() {
         onChangeParams={(patch) => {
           if (patch.scope) setScope(patch.scope);
           if (patch.view) setView(patch.view);
+          if ("extraMetrics" in patch)
+            setExtraMetrics([...(patch.extraMetrics ?? [])]);
           if (patch.earliest !== undefined) setEarliest(patch.earliest);
           if (patch.latest !== undefined) setLatest(patch.latest);
         }}
@@ -789,6 +802,7 @@ function DnsOpsShowcase() {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     params.get("drawer") === "open" ? "10.10.20.12__10.10.0.53" : undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rows = [
     {
       _time: EARLIEST + 60,
@@ -861,6 +875,7 @@ function DnsOpsShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -883,6 +898,8 @@ function DnsOpsShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -899,6 +916,7 @@ function RoutingShowcase() {
       ? "leaf1.pseudo.co__BGP__10.255.0.2"
       : undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const syslogEvents = [
     {
       _time: EARLIEST + 120,
@@ -975,6 +993,7 @@ function RoutingShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -997,6 +1016,8 @@ function RoutingShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1009,6 +1030,7 @@ function L2ControlShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 100,
@@ -1077,6 +1099,7 @@ function L2ControlShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1099,6 +1122,8 @@ function L2ControlShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1111,6 +1136,7 @@ function InterfaceHealthShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const dmeEvents = [
     {
       _time: EARLIEST + 100,
@@ -1208,6 +1234,7 @@ function InterfaceHealthShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1230,6 +1257,8 @@ function InterfaceHealthShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1242,6 +1271,7 @@ function QosIcmpShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 120,
@@ -1338,6 +1368,7 @@ function QosIcmpShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1360,6 +1391,8 @@ function QosIcmpShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1372,6 +1405,7 @@ function EnterpriseL7Showcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 100,
@@ -1459,6 +1493,7 @@ function EnterpriseL7Showcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1481,6 +1516,8 @@ function EnterpriseL7Showcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1493,6 +1530,7 @@ function DropsShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 100,
@@ -1561,6 +1599,7 @@ function DropsShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1583,6 +1622,8 @@ function DropsShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1595,6 +1636,7 @@ function EndpointMobilityShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 100,
@@ -1679,6 +1721,7 @@ function EndpointMobilityShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1701,6 +1744,8 @@ function EndpointMobilityShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1715,6 +1760,7 @@ function AppTransactionsShowcase() {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 60,
@@ -1833,6 +1879,7 @@ function AppTransactionsShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1855,6 +1902,8 @@ function AppTransactionsShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -1869,6 +1918,7 @@ function StateEventsShowcase() {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const syslogRows = [
     {
       _time: EARLIEST + 60,
@@ -1973,6 +2023,7 @@ function StateEventsShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -1995,6 +2046,8 @@ function StateEventsShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2009,6 +2062,7 @@ function MgmtPlaneShowcase() {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows: {
     row: Record<string, unknown>;
     defaultSt: "stream:snmp" | "stream:ftp" | "stream:netflow" | "cisco:ios";
@@ -2122,6 +2176,7 @@ function MgmtPlaneShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2144,6 +2199,8 @@ function MgmtPlaneShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2158,6 +2215,7 @@ function LbHealthShowcase() {
   const [selectedItem, setSelectedItem] = useState<string | undefined>(
     undefined,
   );
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 60,
@@ -2248,6 +2306,7 @@ function LbHealthShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2270,6 +2329,8 @@ function LbHealthShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2282,6 +2343,7 @@ function WanTunnelsShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 20,
@@ -2350,6 +2412,7 @@ function WanTunnelsShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2372,6 +2435,8 @@ function WanTunnelsShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2384,6 +2449,7 @@ function FabricCongestionShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const rawRows = [
     {
       _time: EARLIEST + 60,
@@ -2444,6 +2510,7 @@ function FabricCongestionShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2466,6 +2533,8 @@ function FabricCongestionShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2478,6 +2547,7 @@ function OpticsHardwareShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const thresholds = resolveOpticsHardwareThresholds();
   const events = [
     {
@@ -2528,6 +2598,7 @@ function OpticsHardwareShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2551,6 +2622,8 @@ function OpticsHardwareShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2563,6 +2636,7 @@ function NetworkAccessShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const events = [
     {
       _time: EARLIEST + 60,
@@ -2617,6 +2691,7 @@ function NetworkAccessShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2639,6 +2714,8 @@ function NetworkAccessShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2651,6 +2728,7 @@ function RemoteSaseShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const events = [
     {
       _time: EARLIEST + 60,
@@ -2702,6 +2780,7 @@ function RemoteSaseShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2724,6 +2803,8 @@ function RemoteSaseShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2736,6 +2817,7 @@ function WirelessRfShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const events = [
     {
       _time: EARLIEST + 60,
@@ -2797,6 +2879,7 @@ function WirelessRfShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -2819,6 +2902,8 @@ function WirelessRfShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -2954,6 +3039,7 @@ function EvpnOverlayShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const thresholds = resolveEvpnOverlayThresholds();
   const events = [
     {
@@ -3017,6 +3103,7 @@ function EvpnOverlayShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -3040,6 +3127,8 @@ function EvpnOverlayShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />
@@ -3052,6 +3141,7 @@ function AiFabricShowcase() {
   );
   const [scope, setScope] = useState("lab:dc1");
   const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const [extraMetrics, setExtraMetrics] = useState<string[]>([]);
   const thresholds = resolveAiFabricThresholds();
   const events = [
     {
@@ -3120,6 +3210,7 @@ function AiFabricShowcase() {
       latest={NOW}
       view={view}
       selectedItem={selectedItem}
+      extraMetrics={extraMetrics}
       configuration={{
         profiles: [
           {
@@ -3143,6 +3234,8 @@ function AiFabricShowcase() {
       onChangeParams={(patch) => {
         if (patch.scope) setScope(patch.scope);
         if (patch.view) setView(patch.view);
+        if ("extraMetrics" in patch)
+          setExtraMetrics([...(patch.extraMetrics ?? [])]);
         if ("item" in patch) setSelectedItem(patch.item);
       }}
     />

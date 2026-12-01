@@ -82,6 +82,135 @@
   flex-wrap: wrap;
 }
 
+.pl-metric-picker {
+  position: relative;
+}
+
+.pl-metric-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--adm-card-border);
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+  cursor: pointer;
+}
+
+.pl-metric-picker-btn[data-has-selection="true"],
+.pl-metric-picker-btn[aria-expanded="true"] {
+  border-color: var(--adm-focus);
+  color: var(--adm-focus);
+}
+
+.pl-metric-picker-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  min-width: 1em;
+}
+
+.pl-metric-picker-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: min(280px, 70vw);
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--adm-card-border);
+  background: var(--adm-surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.pl-metric-picker-panel-left {
+  left: 0;
+  right: auto;
+}
+
+.pl-metric-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.pl-metric-picker-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--adm-ink-2);
+}
+
+.pl-metric-picker-clear {
+  flex: none;
+  min-height: 24px;
+  padding: 0 4px;
+  font-size: 0.75rem;
+}
+
+.pl-metric-picker-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.pl-metric-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pl-metric-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.pl-metric-picker-option:hover:not(.pl-metric-picker-option-disabled) {
+  background: color-mix(in srgb, var(--adm-focus) 8%, transparent);
+}
+
+.pl-metric-picker-option-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pl-metric-picker-unit {
+  margin-left: auto;
+  color: var(--adm-ink-2);
+  font-size: 0.72rem;
+}
+
+.pl-drawer-extras {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--adm-line);
+}
+
+.pl-drawer-extras-title {
+  margin: 0 0 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--adm-ink-2);
+}
+
 .pl-title {
   margin: 0;
   font-size: 1.05rem;

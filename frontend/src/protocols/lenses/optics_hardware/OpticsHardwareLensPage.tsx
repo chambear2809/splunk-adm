@@ -101,6 +101,7 @@ export function OpticsHardwareLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -222,6 +223,7 @@ export function OpticsHardwareLensPage({
           latest,
           ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -435,6 +437,12 @@ export function OpticsHardwareLensPage({
   return (
     <ProtocolLensLayout
       title="Optics & Hardware"
+      lensId="optics_hardware"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

@@ -88,6 +88,7 @@ export function FabricCongestionLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -208,6 +209,7 @@ export function FabricCongestionLensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -401,6 +403,12 @@ export function FabricCongestionLensPage({
   return (
     <ProtocolLensLayout
       title="Fabric Congestion & PFC/ECN"
+      lensId="fabric_congestion"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

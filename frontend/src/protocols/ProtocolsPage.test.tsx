@@ -180,4 +180,24 @@ describe("ProtocolsPage hub landing", () => {
     );
     expect(next.filter).toEqual({ dst: "2001:db8::2" });
   });
+
+  it("persists extra metric picks, preserves open drawer item, and drops unknown catalog ids", () => {
+    const win = { earliest: 1800000000 - 900, latest: 1800000000 };
+    const next = applyProtocolParamPatch(
+      { lens: "ai_fabric", scope: "dc1", view: "overview", item: "row-1" },
+      "ai_fabric",
+      "dc1",
+      win,
+      { extraMetrics: ["symbol_errors", "pfc_watchdog", "not_a_metric"] },
+    );
+    expect(next.extraMetrics).toEqual(["symbol_errors"]);
+    expect(next.item).toBe("row-1");
+    const qs = protocolLink(next, 1800000000);
+    expect(qs.get("p_xmet")).toBe("symbol_errors");
+    const cleared = applyProtocolParamPatch(next, "ai_fabric", "dc1", win, {
+      extraMetrics: [],
+    });
+    expect(cleared.extraMetrics).toBeUndefined();
+    expect(cleared.item).toBe("row-1");
+  });
 });

@@ -72,6 +72,7 @@ export function AgentProtocolsLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -112,6 +113,7 @@ export function AgentProtocolsLensPage({
           earliest,
           latest,
           filter,
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -140,6 +142,12 @@ export function AgentProtocolsLensPage({
   return (
     <ProtocolLensLayout
       title="AI Agent & MCP Protocols"
+      lensId="agent_protocols"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes}
       earliest={earliest}

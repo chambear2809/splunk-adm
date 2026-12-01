@@ -140,6 +140,7 @@ export function AppTransactionsLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -270,6 +271,7 @@ export function AppTransactionsLensPage({
           earliest,
           latest,
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -583,6 +585,12 @@ export function AppTransactionsLensPage({
   return (
     <ProtocolLensLayout
       title="HTTP & DB Transactions"
+      lensId="app_transactions"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

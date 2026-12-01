@@ -103,6 +103,7 @@ export function QosIcmpLensPage({
   latest,
   view,
   filter,
+  extraMetrics = [],
   selectedItem,
   configuration,
   profileValidators,
@@ -275,6 +276,7 @@ export function QosIcmpLensPage({
           latest,
           ...(isMetricsOnlyScope ? { windowMode: "metrics" as const } : {}),
           ...(filter ? { filter } : {}),
+          ...(extraMetrics.length ? { extraMetrics } : {}),
         },
         configuration,
         controller.signal,
@@ -688,6 +690,12 @@ export function QosIcmpLensPage({
   return (
     <ProtocolLensLayout
       title="QoS/DSCP & ICMP"
+      lensId="qos_icmp"
+      extraMetrics={extraMetrics}
+      selectedId={selectedItem}
+      onExtraMetricsChange={(ids) => {
+        onChangeParams({ extraMetrics: ids });
+      }}
       scope={scope}
       scopes={scopes.length ? scopes : scope ? [scope] : ["unconfigured"]}
       earliest={earliest}

@@ -847,4 +847,77 @@ test.describe("Protocol Lens UX contract", () => {
       )
       .toBeGreaterThan(countBeforeFocus);
   });
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const viewport of [
+      { width: 1280, height: 800 },
+      { width: 1440, height: 900 },
+    ] as const) {
+      test(`metric picker renders drawer values without closing drawer or re-searching (${viewport.width}x${viewport.height} ${theme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        await page.goto(
+          `/tests/browser/protocols.html?scenario=tcp_tls&drawer=open&theme=${theme}`,
+        );
+        const picker = page.getByTestId("protocol-metric-picker");
+        await expect(picker).toBeVisible();
+        await expect(picker).toHaveAttribute("title", "Add metrics");
+        await expect(page.getByTestId("protocol-detail-drawer")).toBeVisible();
+        await expect(
+          page.getByTestId("protocol-metric-picker-panel"),
+        ).toHaveCount(0);
+        expect(await measureChromeWords(page)).toBeLessThan(60);
+        expect(
+          await page.getByTestId("protocol-kpi-tile").count(),
+        ).toBeLessThanOrEqual(4);
+
+        const searchesBefore = await page.evaluate(
+          () =>
+            (window as unknown as { __protocolHarnessSearches?: unknown[] })
+              .__protocolHarnessSearches?.length ?? 0,
+        );
+
+        await picker.click();
+        const panel = page.getByTestId("protocol-metric-picker-panel");
+        await expect(panel).toBeVisible();
+        const panelBox = await panel.boundingBox();
+        expect(panelBox).not.toBeNull();
+        expect(panelBox!.x).toBeGreaterThanOrEqual(0);
+        expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(
+          viewport.width,
+        );
+
+        await panel.getByRole("checkbox", { name: /Client RTT p95/i }).check();
+        await expect(picker).toHaveAttribute("data-has-selection", "true");
+        await expect(page.getByTestId("protocol-detail-drawer")).toBeVisible();
+        const extras = page.getByTestId("protocol-extra-metrics");
+        await expect(extras).toBeVisible();
+        await expect(extras).toContainText("Added metrics");
+        await expect(extras).toContainText("Client RTT p95");
+        await expect(extras).toContainText(/\d+(\.\d+)?\s*(ms|µs)/);
+
+        const searchesAfter = await page.evaluate(
+          () =>
+            (window as unknown as { __protocolHarnessSearches?: unknown[] })
+              .__protocolHarnessSearches?.length ?? 0,
+        );
+        expect(searchesAfter).toBe(searchesBefore);
+        expect(
+          await page.getByTestId("protocol-kpi-tile").count(),
+        ).toBeLessThanOrEqual(4);
+
+        await page.keyboard.press("Escape");
+        await expect(
+          page.getByTestId("protocol-metric-picker-panel"),
+        ).toHaveCount(0);
+        await expect(picker).toBeFocused();
+        await expect(page.getByTestId("protocol-detail-drawer")).toBeVisible();
+
+        await picker.click();
+        await page.getByTestId("protocol-metric-picker-clear").click();
+        await expect(page.getByTestId("protocol-extra-metrics")).toHaveCount(0);
+      });
+    }
+  }
 });

@@ -75,6 +75,107 @@ describe("metricsRunner bounded | mstats contract", () => {
     expect(spl).toContain("| sort 0 + status | head 11");
   });
 
+  it("merges picked extra metric series only for the matching metricGroup and never cross-contaminates sources", () => {
+    const spl = buildBoundedMstatsSummarySpl({
+      lens: "ai_fabric",
+      profile: {
+        ...PROFILE,
+        source: "protocol_ai_fabric",
+        lens: "ai_fabric",
+        index: "netmetrics",
+      },
+      metrics: [
+        {
+          metric: "rdma_out_of_sequence_total",
+          agg: "max",
+          alias: "out_of_sequence",
+        },
+      ],
+      dimensions: ["host"],
+      metricGroup: "gpu_nic_rdma",
+      pickedMetricIds: ["packet_seq_err", "symbol_errors", "out_of_sequence"],
+      earliest: NOW - 3600,
+      latest: NOW,
+    });
+    expect(spl).toContain("AS out_of_sequence");
+    expect(spl).toContain("AS packet_seq_err");
+    expect(spl).toContain("rdma_packet_seq_err_total");
+    expect(spl).not.toContain("SymbolErrorCounterExtended");
+    expect(spl).not.toContain("AS symbol_errors");
+    expect(spl).not.toContain("*");
+  });
+
+  it("rejects alias-vs-dimension collisions and duplicate aliases, and degrades summary builder errors cleanly", async () => {
+    expect(() =>
+      buildBoundedMstatsSummarySpl({
+        lens: "l2_control",
+        profile: {
+          ...PROFILE,
+          source: "protocol_l2_control",
+          lens: "l2_control",
+        },
+        metrics: [
+          {
+            metric: "sc4snmp.BRIDGE-MIB.dot1dBasePortIfIndex",
+            agg: "latest",
+            alias: "dot1dBasePortIfIndex",
+          },
+        ],
+        dimensions: ["host", "dot1dBasePortIfIndex"],
+        earliest: NOW - 3600,
+        latest: NOW,
+      }),
+    ).toThrow(/collides with BY dimension/i);
+
+    expect(() =>
+      buildBoundedMstatsSummarySpl({
+        lens: "interface_health",
+        profile: PROFILE,
+        metrics: [
+          {
+            metric: "sc4snmp.IF-MIB.ifInErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+          {
+            metric: "sc4snmp.IF-MIB.ifOutErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+        ],
+        dimensions: ["host"],
+        earliest: NOW - 3600,
+        latest: NOW,
+      }),
+    ).toThrow(/Duplicate metric alias/i);
+
+    const unusedClient: SearchClient = {
+      search: vi.fn(),
+    };
+    const res = await runBoundedMetricsSummary(unusedClient, {
+      lens: "l2_control",
+      profile: {
+        ...PROFILE,
+        source: "protocol_l2_control",
+        lens: "l2_control",
+      },
+      metrics: [
+        {
+          metric: "sc4snmp.BRIDGE-MIB.dot1dBasePortIfIndex",
+          agg: "latest",
+          alias: "dot1dBasePortIfIndex",
+        },
+      ],
+      dimensions: ["host", "dot1dBasePortIfIndex"],
+      earliest: NOW - 3600,
+      latest: NOW,
+      signal: new AbortController().signal,
+    });
+    expect(res.outcome.state).toBe("unavailable");
+    expect(res.outcome.detail).toMatch(/collides with BY dimension/i);
+    expect(unusedClient.search).not.toHaveBeenCalled();
+  });
+
   it("rejects wildcard metrics and unallowlisted aliases or dimensions before dispatch", () => {
     expect(() =>
       buildBoundedMstatsSummarySpl({

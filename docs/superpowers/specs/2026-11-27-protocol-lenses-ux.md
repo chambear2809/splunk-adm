@@ -10,7 +10,7 @@ Network engineers, Splunk admins, application teams, and SREs should digest prot
 
 ## Layout (identical in every lens)
 
-- One header row: lens name, scope, UTC window, Investigate, coverage pill. Data starts within 120 px of the top.
+- One header row: lens name, scope, UTC window, icon-only Metrics picker, Investigate, coverage pill. Data starts within 120 px of the top. The metric catalog is not in the DOM until the picker is open (mark the panel `data-pl-data`). Extra picks persist as `p_xmet`, render in the drawer, and never add a fifth KPI tile.
 - One plain-language **verdict line** always above the fold, for example "2 of 14 resolvers need attention: 12% SERVFAIL on 10.0.0.53".
 - At most 4 KPI tiles, each with a unit and a sparkline.
 - Overview, then Matrix, then a detail drawer. Raw events are one click deeper.

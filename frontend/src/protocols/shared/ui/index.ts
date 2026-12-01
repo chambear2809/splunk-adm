@@ -10,3 +10,4 @@ export {
   ProtocolLensLayout,
   type ProtocolTableColumn,
 } from "./ProtocolLensLayout";
+export { ProtocolMetricPicker } from "./ProtocolMetricPicker";
