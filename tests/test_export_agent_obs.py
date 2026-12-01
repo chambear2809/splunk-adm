@@ -174,6 +174,41 @@ class ExportAgentObsTests(unittest.TestCase):
             self.assertEqual(events[-1]["event_type"], "export_completion")
             self.assertTrue(output.exists())
 
+    def test_rejects_path_traversal_dotdot_and_non_record_payloads(self):
+        with self.assertRaisesRegex(ValueError, "ao_project_id"):
+            request(ao_project_id="prj..admin").validate()
+        with self.assertRaisesRegex(ValueError, "records"):
+            export.records_from_export({"error": "upstream failure"})
+        with self.assertRaisesRegex(ValueError, "no allowed metric fields"):
+            export.records_from_export({"records": [{"prompt": "secret"}]})
+        with self.assertRaises(export.ExportCapExceededError):
+            export.records_from_export(
+                {
+                    "records": [
+                        {"score": i} for i in range(export.MAX_METRIC_RECORDS + 1)
+                    ]
+                }
+            )
+
+    def test_fetch_rejects_empty_body_and_non_200_status(self):
+        with self.assertRaisesRegex(ValueError, "empty response"):
+            export.fetch_export(
+                request(), "env-token", opener_factory=lambda: FakeOpener(b"")
+            )
+        opener_204 = FakeOpener(b"")
+        orig_open = opener_204.open
+
+        def open_204(req, timeout=None):
+            resp = orig_open(req, timeout=timeout)
+            resp.status = 204
+            return resp
+
+        opener_204.open = open_204
+        with self.assertRaisesRegex(ValueError, "HTTP 204"):
+            export.fetch_export(
+                request(), "env-token", opener_factory=lambda: opener_204
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

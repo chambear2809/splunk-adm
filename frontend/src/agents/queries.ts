@@ -34,6 +34,7 @@ function assertAgentSplSafe(spl: string): void {
 }
 
 export const AGENT_OTEL_FIELDS = [
+  "_time",
   "trace_id",
   "span_id",
   "parent_span_id",
@@ -57,6 +58,8 @@ export const AGENT_OTEL_FIELDS = [
   "gen_ai.tool.name",
   "gen_ai.tool.type",
   "gen_ai.tool.call.id",
+  "gen_ai.usage.input_tokens",
+  "gen_ai.usage.output_tokens",
   "mcp.method.name",
   "server.address",
   "graph.node.id",
@@ -72,35 +75,60 @@ function requireIndex(name: string): string {
 
 export function buildAgentTraceSearch(options: {
   index: string;
+  agentName?: string;
   conversationId?: string;
+  traceId?: string;
   maxRows?: number;
 }): string {
   const index = requireIndex(options.index);
   const head = Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256)));
-  const conversation = options.conversationId
-    ? ` "gen_ai.conversation.id"=${literal(options.conversationId)}`
-    : ' "gen_ai.agent.name"=*';
+  const predicates: string[] = [];
+  if (options.traceId?.trim()) {
+    predicates.push(`trace_id="${literal(options.traceId.trim(), 128)}"`);
+  }
+  if (options.conversationId?.trim()) {
+    predicates.push(
+      `"gen_ai.conversation.id"="${literal(options.conversationId.trim(), 128)}"`,
+    );
+  }
+  if (options.agentName?.trim()) {
+    const val = literal(options.agentName.trim(), 128);
+    predicates.push(
+      `("gen_ai.agent.name"="${val}" OR "service.name"="${val}")`,
+    );
+  }
+  if (!predicates.length) {
+    predicates.push('("gen_ai.agent.name"=* OR "mcp.method.name"=*)');
+  }
   const spl =
-    `search index=${index} sourcetype="otel:traces"${conversation} ` +
+    `search index=${index} sourcetype="otel:traces" ${predicates.join(" ")} ` +
+    `| head 2048 ` +
     `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
-    `| dedup tool_key ` +
+    `| dedup keepempty=true tool_key span_kind ` +
     `| head ${head} ` +
     `| table ${AGENT_OTEL_FIELDS.join(" ")}`;
   assertAgentSplSafe(spl);
   return spl;
 }
 
-export function buildAgentFleetSearch(options: { index: string }): string {
+export function buildAgentFleetSearch(options: {
+  index: string;
+  agentName?: string;
+}): string {
   const index = requireIndex(options.index);
+  const filter = options.agentName?.trim()
+    ? ` "gen_ai.agent.name"="${literal(options.agentName.trim(), 128)}"`
+    : ' "gen_ai.agent.name"=*';
   const spl =
-    `search index=${index} sourcetype="otel:traces" "gen_ai.agent.name"=* ` +
+    `search index=${index} sourcetype="otel:traces"${filter} ` +
     `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
     `| stats dc(tool_key) AS calls, ` +
     `p95(duration_ms) AS p95, ` +
-    `dc("gen_ai.agent.name") AS agents ` +
-    `by "gen_ai.agent.name" "service.name" "k8s.cluster.name" "k8s.namespace.name" ` +
+    `dc("gen_ai.conversation.id") AS conversations, ` +
+    `latest(trace_id) AS last_trace_id ` +
+    `by "gen_ai.agent.name" "service.name" "deployment.environment.name" "k8s.cluster.name" "k8s.namespace.name" ` +
     `| head 100 ` +
-    `| table "gen_ai.agent.name" "service.name" "k8s.cluster.name" "k8s.namespace.name" calls p95 agents`;
+    `| table "gen_ai.agent.name" "service.name" "deployment.environment.name" "k8s.cluster.name" "k8s.namespace.name" calls p95 conversations last_trace_id`;
   assertAgentSplSafe(spl);
   return spl;
 }

@@ -108,6 +108,35 @@ class ScheduledAgentObsCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(scheduled.CaptureStateError, "SPLUNK_AO_API_KEY"):
             self.run_capture(token="")
 
+    def test_read_config_rejects_group_or_world_writable_file(self):
+        cfg = self.root / "agent-obs.json"
+        cfg.write_text(json.dumps({"schema_version": 1, **CONFIG}))
+        cfg.chmod(0o664)
+        with self.assertRaisesRegex(scheduled.CaptureStateError, "unsafe"):
+            scheduled.read_config(cfg)
+        cfg.chmod(0o600)
+        parsed = scheduled.read_config(cfg)
+        self.assertEqual(parsed["ao_project_id"], "prj_lab")
+
+    def test_cap_exceeded_surfaces_actionable_state_error(self):
+        def capped_capture(_request, _output, *, token):
+            raise exporter.ExportCapExceededError("export exceeds the metric row cap")
+
+        with self.assertRaisesRegex(scheduled.CaptureStateError, "Export cap exceeded"):
+            self.run_capture(capture=capped_capture)
+
+    def test_crash_after_pending_write_recovers_without_recapturing(self):
+        class CrashQueue(Queue):
+            def enqueue_capture(self, path, spool, *, source_id):
+                raise Interrupted("simulated process death")
+
+        with self.assertRaises(Interrupted):
+            self.run_capture(delivery=CrashQueue())
+        self.assertTrue((self.state / "pending.ndjson").exists())
+        recovered = self.run_capture()
+        self.assertEqual(recovered["status"], "recovered_to_queue")
+        self.assertEqual(len(self.captures), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

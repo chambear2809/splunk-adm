@@ -1,10 +1,21 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { pageURL } from "../app/urlState";
-import type { SearchClient } from "../data/searchClient";
+import {
+  SearchAccessDeniedError,
+  requireNoSearchErrors,
+  type SearchClient,
+} from "../data/searchClient";
+import type { Row } from "../rows";
 import type { Theme } from "../theme";
-import type { AgentCoverageStatus, AgentFleetKpi } from "./contract";
+import type {
+  AgentCoverageStatus,
+  AgentFleetKpi,
+  AgentFleetRow,
+  AgentTimeWindow,
+} from "./contract";
 import {
   DEMO_DRIFT,
+  DEMO_FLEET,
   DEMO_GRAPH,
   DEMO_KPIS,
   DEMO_SPANS,
@@ -13,7 +24,9 @@ import {
 import { DriftPanel } from "./drift/DriftPanel";
 import { BlastRadiusPanel } from "./impact/BlastRadiusPanel";
 import { InspectorDrawer } from "./InspectorDrawer";
+import { buildAgentObsSearch, buildAgentTraceSearch } from "./queries";
 import { AgentTopologyGraph } from "./topology/AgentTopologyGraph";
+import { buildLiveAgentAnalysis, type LiveAgentAnalysis } from "./transform";
 import { SessionWaterfall } from "./waterfall/SessionWaterfall";
 import "./agents.css";
 
@@ -55,33 +68,285 @@ const EMPTY_KPIS: readonly AgentFleetKpi[] = [
   },
 ];
 
-function exportSummary(payload: unknown): void {
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {
-    type: "application/json",
-  });
+const STATUS_LABEL: Record<AgentCoverageStatus, string> = {
+  ok: "OK",
+  attention: "Attention",
+  not_covered: "Not covered",
+  none_observed: "None observed",
+  unknown: "Unknown",
+};
+
+function readInitialQuery(): {
+  otelIndex: string;
+  aoIndex: string;
+  agent: string;
+  conversationId: string;
+  traceId: string;
+  earliest: string;
+  latest: string;
+} {
+  const params =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
+  return {
+    otelIndex: params.get("ag_index") || "otel_traces",
+    aoIndex: params.get("ag_ao_index") || "",
+    agent: params.get("ag_agent") || "",
+    conversationId: params.get("ag_conv") || "",
+    traceId: params.get("ag_trace") || "",
+    earliest: params.get("ag_earliest") || "-15m",
+    latest: params.get("ag_latest") || "now",
+  };
+}
+
+function syncAgentsUrl(values: {
+  otelIndex: string;
+  aoIndex: string;
+  agent: string;
+  conversationId: string;
+  traceId: string;
+  earliest: string;
+  latest: string;
+}): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  const setOrDelete = (key: string, val: string, fallback = "") => {
+    const trimmed = val.trim();
+    if (trimmed && trimmed !== fallback) url.searchParams.set(key, trimmed);
+    else url.searchParams.delete(key);
+  };
+  setOrDelete("ag_index", values.otelIndex, "otel_traces");
+  setOrDelete("ag_ao_index", values.aoIndex);
+  setOrDelete("ag_agent", values.agent);
+  setOrDelete("ag_conv", values.conversationId);
+  setOrDelete("ag_trace", values.traceId);
+  setOrDelete("ag_earliest", values.earliest, "-15m");
+  setOrDelete("ag_latest", values.latest, "now");
+  window.history.replaceState(null, "", url.toString());
+}
+
+function downloadBlob(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "atlas-agents-summary.json";
+  link.download = filename;
   link.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function AgentsPage({ live }: AgentsPageProps) {
+function csvCell(value: string | number | undefined): string {
+  const text = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+function renderCsv(fleet: readonly AgentFleetRow[]): string {
+  const header = [
+    "agent",
+    "service",
+    "environment",
+    "cluster",
+    "namespace",
+    "status",
+    "calls",
+    "errors",
+    "tokens",
+    "p95_ms",
+    "conversations",
+    "last_trace_id",
+  ].join(",");
+  const lines = fleet.map((row) =>
+    [
+      row.agentName,
+      row.serviceName,
+      row.environment,
+      row.cluster,
+      row.namespace,
+      row.status,
+      row.calls,
+      row.errors,
+      row.tokens,
+      row.p95Ms,
+      row.conversations,
+      row.lastTraceId,
+    ]
+      .map(csvCell)
+      .join(","),
+  );
+  return `${header}\n${lines.join("\n")}\n`;
+}
+
+function Sparkline({ points }: { points: readonly number[] }) {
+  if (points.length < 2) return null;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = Math.max(1, max - min);
+  const coords = points
+    .map((val, index) => {
+      const x = (index / (points.length - 1)) * 76 + 2;
+      const y = 20 - ((val - min) / span) * 16;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg
+      className="agents-sparkline"
+      viewBox="0 0 80 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <polyline
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        points={coords}
+      />
+    </svg>
+  );
+}
+
+export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
+  const initial = useMemo(() => readInitialQuery(), []);
+  const [otelIndex, setOtelIndex] = useState(initial.otelIndex);
+  const [aoIndex, setAoIndex] = useState(initial.aoIndex);
+  const [agentFilter, setAgentFilter] = useState(initial.agent);
+  const [conversationId, setConversationId] = useState(initial.conversationId);
+  const [traceId, setTraceId] = useState(initial.traceId);
+  const [earliest, setEarliest] = useState(initial.earliest);
+  const [latest, setLatest] = useState(initial.latest);
+  const [busy, setBusy] = useState(false);
+  const [liveResult, setLiveResult] = useState<LiveAgentAnalysis>();
+  const [liveError, setLiveError] = useState<string>();
+  const [liveStatus, setLiveStatus] =
+    useState<AgentCoverageStatus>("not_covered");
+  const [showAllFleet, setShowAllFleet] = useState(false);
   const [selectedId, setSelectedId] = useState<string | undefined>(
     live ? undefined : "incident-triage-agent",
   );
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(new Set());
-  const covered = !live;
-  const kpis = covered ? DEMO_KPIS : EMPTY_KPIS;
-  const verdict = covered
-    ? DEMO_VERDICT
-    : "Not covered: Agent Observability is not configured for this scope.";
-  const status: AgentCoverageStatus = covered ? "attention" : "not_covered";
+  const abortRef = useRef<AbortController | null>(null);
+
+  const timeWindow: AgentTimeWindow = { earliest, latest };
+
+  const runLiveInvestigation = async () => {
+    if (!client) {
+      setLiveStatus("not_covered");
+      setLiveError("Search client is unavailable in this context.");
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true);
+    setLiveError(undefined);
+    syncAgentsUrl({
+      otelIndex,
+      aoIndex,
+      agent: agentFilter,
+      conversationId,
+      traceId,
+      earliest,
+      latest,
+    });
+    try {
+      const traceSpl = buildAgentTraceSearch({
+        index: otelIndex.trim(),
+        agentName: agentFilter.trim() || undefined,
+        conversationId: conversationId.trim() || undefined,
+        traceId: traceId.trim() || undefined,
+        maxRows: 256,
+      });
+      const traceRun = requireNoSearchErrors(
+        await client.search({
+          search: traceSpl,
+          earliest: earliest.trim() || "-15m",
+          latest: latest.trim() || "now",
+          timezone,
+          maxRows: 256,
+          allowEmpty: true,
+          overflow: "truncate",
+          signal: controller.signal,
+        }),
+        "Agent trace search",
+      );
+      let aoRows: Row[] = [];
+      if (aoIndex.trim()) {
+        try {
+          const aoSpl = buildAgentObsSearch({ index: aoIndex.trim() });
+          const aoRun = await client.search({
+            search: aoSpl,
+            earliest: earliest.trim() || "-15m",
+            latest: latest.trim() || "now",
+            timezone,
+            maxRows: 64,
+            allowEmpty: true,
+            overflow: "truncate",
+            optionalSource: "agent_obs",
+            signal: controller.signal,
+          });
+          aoRows = aoRun.rows;
+        } catch {
+          // Optional AO enrichment stays fail-closed without blocking OTel trace view.
+          aoRows = [];
+        }
+      }
+      if (controller.signal.aborted) return;
+      const analysis = buildLiveAgentAnalysis({
+        traceRows: traceRun.rows,
+        aoRows,
+      });
+      setLiveResult(analysis);
+      setLiveStatus(analysis.status);
+      setSelectedId(analysis.graph.nodes[0]?.id);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setLiveResult(undefined);
+      if (error instanceof SearchAccessDeniedError) {
+        setLiveStatus("unknown");
+        setLiveError(
+          "Unknown: caller lacks search access to the selected OTel trace index.",
+        );
+      } else {
+        setLiveStatus("unknown");
+        setLiveError(
+          error instanceof Error
+            ? error.message
+            : "Agent trace investigation failed.",
+        );
+      }
+    } finally {
+      if (abortRef.current === controller) setBusy(false);
+    }
+  };
+
+  const activeGraph = live ? liveResult?.graph : DEMO_GRAPH;
+  const activeSpans = live ? (liveResult?.spans ?? []) : DEMO_SPANS;
+  const activeFleet = live ? (liveResult?.fleet ?? []) : DEMO_FLEET;
+  const activeFindings = live ? (liveResult?.findings ?? []) : DEMO_DRIFT;
+  const kpis = live ? (liveResult?.kpis ?? EMPTY_KPIS) : DEMO_KPIS;
+  const status: AgentCoverageStatus = live ? liveStatus : "attention";
+  const verdict = live
+    ? liveError
+      ? liveError
+      : liveResult
+        ? liveResult.verdict
+        : "Not covered — click Investigate to trace OTel gen_ai/MCP spans and network hops for this window."
+    : DEMO_VERDICT;
+
+  const hasData = Boolean(activeGraph && activeGraph.nodes.length > 0);
   const selectedNode = useMemo(
-    () => DEMO_GRAPH.nodes.find((node) => node.id === selectedId),
-    [selectedId],
+    () => activeGraph?.nodes.find((node) => node.id === selectedId),
+    [activeGraph, selectedId],
   );
+  const visibleFleet = showAllFleet
+    ? activeFleet
+    : (() => {
+        const attention = activeFleet.filter((row) => row.attention);
+        return attention.length ? attention : activeFleet.slice(0, 5);
+      })();
+
   return (
     <main
       className="atlas-page atlas-page-wide agents-page"
@@ -90,10 +355,113 @@ export function AgentsPage({ live }: AgentsPageProps) {
       <header className="atlas-page-head">
         <h1>Agents</h1>
         <span className="agents-status" data-status={status}>
-          {status === "not_covered" ? "Not covered" : "Attention"}
+          {STATUS_LABEL[status]}
         </span>
       </header>
       <p data-testid="agents-verdict">{verdict}</p>
+      <form
+        className="agents-controls"
+        aria-label="Agent time window and trace filters"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (live) void runLiveInvestigation();
+        }}
+      >
+        <label>
+          Window
+          <select
+            aria-label="Time preset"
+            value={
+              ["-15m", "-1h", "-4h", "-24h"].includes(earliest) &&
+              latest === "now"
+                ? earliest
+                : "custom"
+            }
+            onChange={(event) => {
+              if (event.target.value !== "custom") {
+                setEarliest(event.target.value);
+                setLatest("now");
+              }
+            }}
+          >
+            <option value="-15m">Last 15m</option>
+            <option value="-1h">Last 1h</option>
+            <option value="-4h">Last 4h</option>
+            <option value="-24h">Last 24h</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label>
+          Earliest
+          <input
+            type="text"
+            value={earliest}
+            onChange={(event) => setEarliest(event.target.value)}
+            placeholder="-15m or epoch"
+          />
+        </label>
+        <label>
+          Latest
+          <input
+            type="text"
+            value={latest}
+            onChange={(event) => setLatest(event.target.value)}
+            placeholder="now or epoch"
+          />
+        </label>
+        <label>
+          Agent / service
+          <input
+            type="text"
+            value={agentFilter}
+            onChange={(event) => setAgentFilter(event.target.value)}
+            placeholder="incident-triage-agent"
+          />
+        </label>
+        <label>
+          Conversation / Trace ID
+          <input
+            type="text"
+            value={traceId || conversationId}
+            onChange={(event) => {
+              const val = event.target.value;
+              if (/^[0-9a-f]{16,32}$/i.test(val.trim())) {
+                setTraceId(val);
+                setConversationId("");
+              } else {
+                setConversationId(val);
+                setTraceId("");
+              }
+            }}
+            placeholder="conv-inc-42 or trace_id"
+          />
+        </label>
+        {live ? (
+          <>
+            <label>
+              OTel index
+              <input
+                type="text"
+                value={otelIndex}
+                onChange={(event) => setOtelIndex(event.target.value)}
+                placeholder="otel_traces"
+              />
+            </label>
+            <label>
+              AO index (optional)
+              <input
+                type="text"
+                value={aoIndex}
+                onChange={(event) => setAoIndex(event.target.value)}
+                placeholder="atlas_agent_obs"
+              />
+            </label>
+            <button type="submit" disabled={busy}>
+              {busy ? "Investigating…" : "Investigate"}
+            </button>
+          </>
+        ) : null}
+      </form>
       <section aria-label="Fleet KPIs" className="agents-kpi-row">
         {kpis.map((kpi) => (
           <article key={kpi.id} data-testid={`agents-kpi-${kpi.id}`}>
@@ -101,14 +469,15 @@ export function AgentsPage({ live }: AgentsPageProps) {
             <p>
               {kpi.value} {kpi.unit}
             </p>
+            {kpi.sparkline ? <Sparkline points={kpi.sparkline} /> : null}
           </article>
         ))}
       </section>
-      {covered ? (
+      {hasData && activeGraph ? (
         <>
           <div className="agents-workspace">
             <AgentTopologyGraph
-              graph={DEMO_GRAPH}
+              graph={activeGraph}
               selectedId={selectedId}
               hiddenLayers={hiddenLayers}
               onSelect={setSelectedId}
@@ -124,33 +493,118 @@ export function AgentsPage({ live }: AgentsPageProps) {
             {selectedNode ? (
               <InspectorDrawer
                 node={selectedNode}
+                window={timeWindow}
+                edges={activeGraph.edges}
+                nodes={activeGraph.nodes}
                 onClose={() => setSelectedId(undefined)}
               />
             ) : null}
           </div>
+          {activeFleet.length ? (
+            <section className="agents-fleet" aria-label="Agent fleet">
+              <div className="agents-fleet-head">
+                <h2>Agent fleet</h2>
+                {activeFleet.length > visibleFleet.length || showAllFleet ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllFleet((v) => !v)}
+                  >
+                    {showAllFleet
+                      ? "Attention only"
+                      : `Show all (${activeFleet.length})`}
+                  </button>
+                ) : null}
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th>Status</th>
+                    <th>Calls</th>
+                    <th>Errors</th>
+                    <th>Tokens</th>
+                    <th>p95</th>
+                    <th>Cluster / Namespace</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleFleet.map((row) => (
+                    <tr
+                      key={row.id}
+                      onClick={() => setSelectedId(row.id)}
+                      className={
+                        selectedId === row.id
+                          ? "agents-fleet-selected"
+                          : undefined
+                      }
+                    >
+                      <td>{row.agentName}</td>
+                      <td>{STATUS_LABEL[row.status]}</td>
+                      <td>{row.calls}</td>
+                      <td>{row.errors}</td>
+                      <td>{row.tokens}</td>
+                      <td>{row.p95Ms} ms</td>
+                      <td>
+                        {[row.cluster, row.namespace]
+                          .filter(Boolean)
+                          .join(" / ") || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
           <SessionWaterfall
-            spans={DEMO_SPANS}
+            spans={activeSpans}
             selectedId={selectedId}
+            window={timeWindow}
             onSelect={(id) => {
-              const span = DEMO_SPANS.find((item) => item.id === id);
+              const span = activeSpans.find((item) => item.id === id);
               setSelectedId(span?.nodeId ?? id);
             }}
           />
-          <DriftPanel findings={DEMO_DRIFT} />
-          <BlastRadiusPanel targetId={selectedId ?? "openai"} />
-          <p>
+          <DriftPanel findings={activeFindings} />
+          <BlastRadiusPanel
+            targetId={selectedId ?? activeGraph.nodes[0]?.id ?? "openai"}
+            graph={live ? activeGraph : undefined}
+          />
+          <p className="agents-exports">
             <button
               type="button"
               onClick={() =>
-                exportSummary({
-                  verdict,
-                  kpis,
-                  graph: DEMO_GRAPH,
-                  spans: DEMO_SPANS,
-                })
+                downloadBlob(
+                  "atlas-agents-summary.json",
+                  JSON.stringify(
+                    {
+                      window: timeWindow,
+                      verdict,
+                      kpis,
+                      fleet: activeFleet,
+                      graph: activeGraph,
+                      spans: activeSpans,
+                      findings: activeFindings,
+                    },
+                    null,
+                    2,
+                  ),
+                  "application/json",
+                )
               }
             >
               Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadBlob(
+                  "atlas-agents-fleet.csv",
+                  renderCsv(activeFleet),
+                  "text/csv;charset=utf-8",
+                )
+              }
+            >
+              Export CSV
             </button>
           </p>
         </>
@@ -158,7 +612,7 @@ export function AgentsPage({ live }: AgentsPageProps) {
       <p>
         <a href={pageURL("setup")}>Open Setup</a>
         {" · "}
-        <a href={pageURL("protocols")}>AI Agent & MCP Protocols</a>
+        <a href={pageURL("protocols")}>AI Agent &amp; MCP Protocols</a>
       </p>
     </main>
   );

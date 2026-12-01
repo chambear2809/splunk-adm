@@ -1,13 +1,19 @@
 import { useEffect } from "react";
 import { pageURL } from "../app/urlState";
-import type { AgentNode } from "./contract";
+import type { AgentEdge, AgentNode, AgentTimeWindow } from "./contract";
 
 export function InspectorDrawer({
   node,
+  window: timeWindow,
+  edges = [],
+  nodes = [],
   originUrl,
   onClose,
 }: {
   node: AgentNode;
+  window?: AgentTimeWindow;
+  edges?: readonly AgentEdge[];
+  nodes?: readonly AgentNode[];
   originUrl?: string;
   onClose: () => void;
 }) {
@@ -18,6 +24,7 @@ export function InspectorDrawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
   const hasMapIdentity = Boolean(
     node.serviceName || node.cluster || node.namespace,
   );
@@ -26,10 +33,49 @@ export function InspectorDrawer({
   if (node.environment) mapParams.set("environment", node.environment);
   if (node.cluster) mapParams.set("cluster", node.cluster);
   if (node.namespace) mapParams.set("namespace", node.namespace);
+  if (timeWindow?.earliest) mapParams.set("earliest", timeWindow.earliest);
+  if (timeWindow?.latest) mapParams.set("latest", timeWindow.latest);
+
+  // Derive a source -> destination pair for network path tracing on Map
+  const outgoingTarget = edges
+    .filter((edge) => edge.from === node.id)
+    .map((edge) => nodes.find((candidate) => candidate.id === edge.to))
+    .find((target) => target?.serverAddress || target?.provider);
+  const traceSrc = node.podName || node.serviceName;
+  const traceDst =
+    node.serverAddress ||
+    outgoingTarget?.serverAddress ||
+    outgoingTarget?.label;
+  const networkTraceParams =
+    traceSrc && traceDst
+      ? (() => {
+          const params = new URLSearchParams(mapParams);
+          params.set("trace_src", traceSrc);
+          params.set("trace_dst", traceDst);
+          return params;
+        })()
+      : undefined;
+
   const protocolParams = new URLSearchParams({
     p_lens: "agent_protocols",
-    p_item: node.id,
+    p_src: node.serviceName ?? node.label,
   });
+  let safeOriginUrl: string | undefined;
+  if (originUrl) {
+    try {
+      const parsed = new URL(originUrl);
+      if (
+        parsed.protocol === "https:" &&
+        parsed.hostname &&
+        !parsed.username &&
+        !parsed.password
+      ) {
+        safeOriginUrl = parsed.origin;
+      }
+    } catch {
+      safeOriginUrl = undefined;
+    }
+  }
   const showDevice = node.kind === "network" || node.kind === "runtime";
   const deviceParams =
     showDevice && node.label
@@ -48,6 +94,28 @@ export function InspectorDrawer({
         <dd>{node.kind}</dd>
         <dt>Status</dt>
         <dd>{node.status}</dd>
+        {node.serviceName ? (
+          <>
+            <dt>Service</dt>
+            <dd>{node.serviceName}</dd>
+          </>
+        ) : null}
+        {node.cluster || node.namespace ? (
+          <>
+            <dt>Kubernetes</dt>
+            <dd>
+              {[node.cluster, node.namespace, node.podName]
+                .filter(Boolean)
+                .join(" / ")}
+            </dd>
+          </>
+        ) : null}
+        {node.serverAddress ? (
+          <>
+            <dt>Endpoint</dt>
+            <dd>{node.serverAddress}</dd>
+          </>
+        ) : null}
         {node.provider ? (
           <>
             <dt>Provider</dt>
@@ -58,6 +126,14 @@ export function InspectorDrawer({
           <>
             <dt>Model</dt>
             <dd>{node.model}</dd>
+          </>
+        ) : null}
+        {node.traceId ? (
+          <>
+            <dt>Trace ID</dt>
+            <dd>
+              <code>{node.traceId}</code>
+            </dd>
           </>
         ) : null}
         {node.calls !== undefined ? (
@@ -79,10 +155,18 @@ export function InspectorDrawer({
           </>
         ) : null}
       </dl>
-      <p>
+      <p className="agents-drawer-links">
         {hasMapIdentity ? (
           <>
             <a href={pageURL("map", mapParams)}>Open Map</a>
+            {" · "}
+          </>
+        ) : null}
+        {networkTraceParams ? (
+          <>
+            <a href={pageURL("map", networkTraceParams)}>
+              Trace across network
+            </a>
             {" · "}
           </>
         ) : null}
@@ -95,10 +179,10 @@ export function InspectorDrawer({
             <a href={pageURL("device", deviceParams)}>Device</a>
           </>
         ) : null}
-        {originUrl ? (
+        {safeOriginUrl ? (
           <>
             {" · "}
-            <a href={originUrl} rel="noopener noreferrer">
+            <a href={safeOriginUrl} rel="noopener noreferrer">
               Splunk Agent Observability
             </a>
           </>

@@ -72,7 +72,9 @@ def _read(path: Path, cap: int, *, private: bool = True) -> bytes:
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1
-            or (private and (info.st_uid != os.getuid() or info.st_mode & 0o077))
+            or info.st_uid != os.getuid()
+            or (private and (info.st_mode & 0o077))
+            or (not private and (info.st_mode & 0o022))
             or info.st_size > cap
         ):
             raise CaptureStateError("State/configuration file is unsafe or oversized.")
@@ -457,7 +459,13 @@ def run_once(
                 )
             state["pending_window"] = interval
             _save(checkpoint, state)
-            capture(request, pending, token=token)
+            try:
+                capture(request, pending, token=token)
+            except exporter.ExportCapExceededError as exc:
+                raise CaptureStateError(
+                    f"Export cap exceeded for window {interval[0]}..{interval[1]}: "
+                    f"{exc}. Reduce --window-seconds before retrying."
+                ) from None
             _directory_budget(state_dir)
         request = exporter.ExportRequest(**config, start=interval[0], end=interval[1])
         _validate_capture(pending, request)

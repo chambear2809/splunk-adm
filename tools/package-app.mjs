@@ -39,6 +39,7 @@ const optionalBundles = [
   "journeys",
   "impact",
   "multicast",
+  "agents",
   "protocols-core",
   "history",
   "migration",

@@ -25,6 +25,11 @@ export type AgentImpactClass = "outage" | "degraded" | "unverified";
 
 export type AgentProvenance = "observed" | "inferred";
 
+export interface AgentTimeWindow {
+  earliest: string;
+  latest: string;
+}
+
 export interface AgentNode {
   id: string;
   kind: AgentNodeKind;
@@ -35,9 +40,13 @@ export interface AgentNode {
   cluster?: string;
   namespace?: string;
   podName?: string;
+  serverAddress?: string;
   provider?: string;
   model?: string;
+  traceId?: string;
+  conversationId?: string;
   calls?: number;
+  errors?: number;
   tokens?: number;
   p95Ms?: number;
 }
@@ -65,6 +74,23 @@ export interface AgentFleetKpi {
   hint?: string;
 }
 
+export interface AgentFleetRow {
+  id: string;
+  agentName: string;
+  serviceName: string;
+  environment?: string;
+  cluster?: string;
+  namespace?: string;
+  status: AgentCoverageStatus;
+  attention: boolean;
+  calls: number;
+  errors: number;
+  tokens: number;
+  p95Ms: number;
+  conversations: number;
+  lastTraceId?: string;
+}
+
 export interface AgentGraph {
   nodes: AgentNode[];
   edges: AgentEdge[];
@@ -74,13 +100,39 @@ export interface AgentGraph {
 export interface AgentSessionSpan {
   id: string;
   parentId?: string;
+  traceId?: string;
+  conversationId?: string;
   name: string;
   operation: string;
   startMs: number;
+  timestampMs?: number;
   durationMs: number;
   tokens?: number;
   status: AgentCoverageStatus;
   finishReason?: string;
   securityEventId?: string;
+  serviceName?: string;
+  environment?: string;
+  cluster?: string;
+  namespace?: string;
+  podName?: string;
+  serverAddress?: string;
+  requestModel?: string;
+  responseModel?: string;
   nodeId?: string;
+}
+
+export interface AgentDriftFinding {
+  id: string;
+  title: string;
+  detail: string;
+  status: AgentCoverageStatus;
+  kind?: "loop" | "semantic" | "model_swap" | "guardrail" | "drift";
+}
+
+export interface AgentImpactRow {
+  id: string;
+  label: string;
+  classification: AgentImpactClass;
+  reason: string;
 }

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { pageURL } from "../../../app/urlState";
 import type { ProtocolLensComponentProps } from "../../shared/contract";
 import {
   HeatMatrix,
@@ -86,6 +87,12 @@ export function AgentProtocolsLensPage({
     () => initialResult ?? emptyAgentProtocolsResult(scope, live),
   );
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (initialResult) return;
+    abortRef.current?.abort();
+    setBusy(false);
+    setResult(emptyAgentProtocolsResult(scope, live));
+  }, [initialResult, scope, earliest, latest, live]);
   const selected = useMemo(
     () => result.rows.find((row) => row.id === selectedItem),
     [result.rows, selectedItem],
@@ -110,6 +117,7 @@ export function AgentProtocolsLensPage({
         controller.signal,
         { profileValidators },
       );
+      if (controller.signal.aborted) return;
       setResult(next);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -126,7 +134,7 @@ export function AgentProtocolsLensPage({
         bannerReason: "Investigation failed.",
       });
     } finally {
-      setBusy(false);
+      if (abortRef.current === controller) setBusy(false);
     }
   };
   return (
@@ -157,14 +165,50 @@ export function AgentProtocolsLensPage({
       drawerTitle={selected?.workload}
       drawerBody={
         selected ? (
-          <dl>
-            <dt>Workload</dt>
-            <dd>{selected.workload}</dd>
-            <dt>Endpoint</dt>
-            <dd>{selected.endpoint}</dd>
-            <dt>Mode</dt>
-            <dd>{selected.instrumented ? "Instrumented" : "Shadow AI"}</dd>
-          </dl>
+          <>
+            <dl>
+              <dt>Workload</dt>
+              <dd>{selected.workload}</dd>
+              <dt>Endpoint</dt>
+              <dd>{selected.endpoint}</dd>
+              <dt>Calls / Errors</dt>
+              <dd>
+                {selected.calls} / {selected.errors}
+              </dd>
+              <dt>p95 latency</dt>
+              <dd>{selected.p95Ms} ms</dd>
+              <dt>Mode</dt>
+              <dd>{selected.instrumented ? "Instrumented" : "Shadow AI"}</dd>
+            </dl>
+            <p>
+              <a
+                href={pageURL(
+                  "map",
+                  new URLSearchParams({
+                    trace_src: selected.workload,
+                    trace_dst: selected.endpoint,
+                    earliest: String(earliest),
+                    latest: String(latest),
+                  }),
+                )}
+              >
+                Trace across network
+              </a>
+              {" · "}
+              <a
+                href={pageURL(
+                  "agents",
+                  new URLSearchParams({
+                    ag_agent: selected.workload,
+                    ag_earliest: String(earliest),
+                    ag_latest: String(latest),
+                  }),
+                )}
+              >
+                Open in Agents
+              </a>
+            </p>
+          </>
         ) : undefined
       }
       matrixView={

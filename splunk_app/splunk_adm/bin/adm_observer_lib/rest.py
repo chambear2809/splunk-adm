@@ -14,6 +14,7 @@ OBSERVER = re.compile(r"[a-z0-9][a-z0-9._:/@-]{0,253}\Z")
 SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 CLUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,253}\Z")
 REALM = re.compile(r"[a-z][a-z0-9]{0,7}\Z")
+AO_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}\Z")
 RESOURCE_ID = re.compile(r"(?:[A-Za-z0-9]|/[A-Za-z0-9])[A-Za-z0-9._:/@-]{0,253}\Z")
 UNMAPPED = re.compile(r"(?i)^(unmapped|unknown|reserved)(:|$)")
@@ -216,8 +217,19 @@ def validate_mapping(body):
             document[field] = _https_origin(value, field)
         elif field == "transit_resource_id":
             document[field] = _text(value, RESOURCE_ID, field)
+        elif field == "ao_project_id":
+            cleaned = _text(value, AO_PROJECT_ID, field)
+            if ".." in cleaned:
+                raise Invalid("ao_project_id cannot contain '..'.")
+            document[field] = cleaned
         else:
             document[field] = _text(value, TOKEN, field)
+    if kind == "agent_obs_export":
+        for required in ("cluster", "organization_id", "ao_project_id"):
+            if not document.get(required):
+                raise Invalid(
+                    f"agent_obs_export mapping requires a non-empty {required}."
+                )
     return document
 
 

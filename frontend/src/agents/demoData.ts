@@ -1,9 +1,10 @@
 import type {
-  AgentCoverageStatus,
+  AgentDriftFinding,
   AgentEdge,
   AgentFleetKpi,
+  AgentFleetRow,
   AgentGraph,
-  AgentImpactClass,
+  AgentImpactRow,
   AgentNode,
   AgentSessionSpan,
 } from "./contract";
@@ -272,73 +273,138 @@ export const DEMO_KPIS: readonly AgentFleetKpi[] = [
 export const DEMO_SPANS: readonly AgentSessionSpan[] = [
   {
     id: "1111111111111111",
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    conversationId: DEMO_CONVERSATION_ID,
     name: "incident-triage-agent",
     operation: "invoke_agent",
     startMs: 0,
+    timestampMs: 1_796_100_000_000,
     durationMs: 812,
     tokens: 4380,
     status: "ok",
     finishReason: "stop",
+    serviceName: "incident-triage-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    podName: "incident-triage-agent-7f8d",
+    serverAddress: "api.openai.com",
     nodeId: "incident-triage-agent",
   },
   {
     id: "2222222222222222",
     parentId: "1111111111111111",
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    conversationId: DEMO_CONVERSATION_ID,
     name: "mcp-servicenow create_incident",
     operation: "execute_tool",
     startMs: 120,
+    timestampMs: 1_796_100_000_120,
     durationMs: 2400,
     status: "attention",
+    serviceName: "incident-triage-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    podName: "incident-triage-agent-7f8d",
+    serverAddress: "mcp-servicenow.internal",
     nodeId: "mcp-servicenow",
   },
   {
     id: "3333333333333333",
     parentId: "1111111111111111",
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    conversationId: DEMO_CONVERSATION_ID,
     name: "Cisco AI Defense",
     operation: "chat",
     startMs: 620,
+    timestampMs: 1_796_100_000_620,
     durationMs: 96,
     status: "attention",
     finishReason: "content_filter",
     securityEventId: "aidefense-block-9",
+    serviceName: "incident-triage-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    podName: "incident-triage-agent-7f8d",
+    serverAddress: "gateway.aidefense.cisco.com",
     nodeId: "ai-defense",
   },
 ];
 
-export interface AgentDriftFinding {
-  id: string;
-  title: string;
-  detail: string;
-  status: AgentCoverageStatus;
-}
+export const DEMO_FLEET: readonly AgentFleetRow[] = [
+  {
+    id: "incident-triage-agent",
+    agentName: "incident-triage-agent",
+    serviceName: "incident-triage-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    status: "attention",
+    attention: true,
+    calls: 48,
+    errors: 4,
+    tokens: 19032,
+    p95Ms: 2400,
+    conversations: 6,
+    lastTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+  },
+  {
+    id: "network-diag-agent",
+    agentName: "network-diag-agent",
+    serviceName: "network-diag-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    status: "ok",
+    attention: false,
+    calls: 11,
+    errors: 0,
+    tokens: 2200,
+    p95Ms: 640,
+    conversations: 4,
+  },
+  {
+    id: "k8s-ops-agent",
+    agentName: "k8s-ops-agent",
+    serviceName: "k8s-ops-agent",
+    environment: "production",
+    cluster: "eks-prod-east",
+    namespace: "agents",
+    status: "ok",
+    attention: false,
+    calls: 9,
+    errors: 0,
+    tokens: 1450,
+    p95Ms: 410,
+    conversations: 3,
+  },
+];
 
 export const DEMO_DRIFT: readonly AgentDriftFinding[] = [
   {
     id: "loop-snow",
+    kind: "loop",
     title: "Runaway tool loop",
     detail: "mcp-servicenow create_incident repeated 8 times in one session.",
     status: "attention",
   },
   {
     id: "guardrail",
+    kind: "guardrail",
     title: "Guardrail block",
     detail: "Cisco AI Defense content_filter on conversation conv-inc-42.",
     status: "attention",
   },
   {
     id: "shadow",
+    kind: "drift",
     title: "Shadow AI egress",
     detail: "jupyter-untracked-3 called api.anthropic.com with no gen_ai span.",
     status: "attention",
   },
 ];
-
-export interface AgentImpactRow {
-  id: string;
-  label: string;
-  classification: AgentImpactClass;
-  reason: string;
-}
 
 export function classifyBlastRadius(targetId: string): AgentImpactRow[] {
   if (targetId === "openai") {

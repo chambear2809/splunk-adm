@@ -52,6 +52,67 @@
   margin: 0;
   font-size: 1.1rem;
 }
+.atlas .agents-sparkline {
+  width: 80px;
+  height: 24px;
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--adm-accent, #3c71b8);
+}
+.atlas .agents-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: end;
+  margin: 0.5rem 0 0.75rem;
+}
+.atlas .agents-controls label {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+}
+.atlas .agents-controls input,
+.atlas .agents-controls select {
+  min-height: 30px;
+  padding: 0.2rem 0.45rem;
+}
+.atlas .agents-fleet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.atlas .agents-fleet table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 0.75rem;
+}
+.atlas .agents-fleet th,
+.atlas .agents-fleet td {
+  border-bottom: 1px solid var(--adm-line, var(--adm-card-border, #c3cbd4));
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+.atlas .agents-fleet tbody tr {
+  cursor: pointer;
+}
+.atlas .agents-fleet-selected {
+  background: var(--adm-select-bg, #e3f2fd);
+}
+.atlas .agents-span-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+.atlas .agents-hop-link {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.atlas .agents-exports {
+  display: flex;
+  gap: 0.5rem;
+}
 .atlas .agents-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;

@@ -142,21 +142,24 @@ def _safe_identifier(value: str, name: str) -> None:
         raise ValueError(f"{name} is not a safe identifier")
 
 
+class ExportCapExceededError(ValueError):
+    """Raised when an AO export exceeds the bounded record or byte cap."""
+
+
 def _safe_project_id(value: str) -> None:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value
+    if (
+        not isinstance(value, str)
+        or ".." in value
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value)
     ):
         raise ValueError("ao_project_id is not a safe identifier")
 
 
 def _safe_dimension(value: str, name: str) -> None:
-    if (
-        not isinstance(value, str)
-        or not value
-        or len(value) > 255
-        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value
     ):
-        raise ValueError(f"{name} must be a non-empty dimension value")
+        raise ValueError(f"{name} must be a safe dimension value")
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -190,22 +193,32 @@ def _redact_record(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def records_from_export(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, dict):
-        rows = payload.get("records")
-        if rows is None and "metrics" in payload:
+        if "records" in payload:
+            rows = payload["records"]
+        elif "metrics" in payload:
             rows = payload["metrics"]
-        if rows is None:
-            rows = [payload]
+        else:
+            raise ValueError(
+                "Agent Observability export object must contain 'records' or 'metrics'."
+            )
     elif isinstance(payload, list):
         rows = payload
     else:
         raise ValueError("Agent Observability export payload is unsupported.")
-    if not isinstance(rows, list) or len(rows) > MAX_METRIC_RECORDS:
-        raise ValueError("export exceeds the metric row cap")
+    if not isinstance(rows, list):
+        raise ValueError("Agent Observability export rows must be a list.")
+    if len(rows) > MAX_METRIC_RECORDS:
+        raise ExportCapExceededError(
+            f"export exceeds the metric row cap ({MAX_METRIC_RECORDS})"
+        )
     cleaned: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("export row must be an object")
-        cleaned.append(_redact_record(row))
+        redacted = _redact_record(row)
+        if not redacted:
+            raise ValueError("export row contains no allowed metric fields")
+        cleaned.append(redacted)
     return cleaned
 
 
@@ -372,19 +385,24 @@ def fetch_export(
     http_request = Request(url, data=body, headers=headers, method="POST")
     try:
         with opener.open(http_request, timeout=request.timeout_seconds) as response:
+            status = getattr(response, "status", 200)
+            if status != 200:
+                raise ValueError(
+                    f"Agent Observability export returned HTTP {status}; expected 200."
+                )
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
         raise ValueError("Agent Observability export failed.") from exc
     except URLError as exc:
         raise ValueError("Agent Observability export is unreachable.") from exc
     if len(raw) > MAX_RESPONSE_BYTES:
-        raise ValueError("export response exceeds the byte cap")
+        raise ExportCapExceededError("export response exceeds the byte cap")
     text = raw.decode("utf-8")
     lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("Agent Observability export returned an empty response.")
     if len(lines) > 1:
         return [json.loads(line, object_pairs_hook=_unique) for line in lines]
-    if not lines:
-        return []
     return json.loads(lines[0], object_pairs_hook=_unique)
 
 
@@ -437,8 +455,14 @@ def main(argv: list[str] | None = None) -> int:
         or os.environ.get("SPLUNK_AO_O11Y_TOKEN")
         or ""
     )
-    start = datetime.fromisoformat(args.start.replace("Z", "+00:00")).timestamp()
-    end = datetime.fromisoformat(args.end.replace("Z", "+00:00")).timestamp()
+    start_dt = datetime.fromisoformat(args.start.replace("Z", "+00:00"))
+    end_dt = datetime.fromisoformat(args.end.replace("Z", "+00:00"))
+    if start_dt.tzinfo is None or end_dt.tzinfo is None:
+        raise ValueError(
+            "--start and --end must include an explicit timezone (e.g. Z)."
+        )
+    start = start_dt.timestamp()
+    end = end_dt.timestamp()
     request = ExportRequest(
         observer=args.observer,
         organization_id=args.organization_id,

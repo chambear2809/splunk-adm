@@ -73,8 +73,12 @@ describe("agent_protocols contract", () => {
     const spl = buildAgentProtocolsSearch({
       index: "otel",
       sourcetype: "otel:traces",
+      filter: { src: "incident-triage-agent", dst: "api.openai.com" },
     });
-    expect(spl).toContain("dedup tool_key");
+    expect(spl).toContain("dedup keepempty=true tool_key span_kind");
+    expect(spl).toContain("head 257");
+    expect(spl).toContain('"service.name"="incident-triage-agent"');
+    expect(spl).toContain('"server.address"="api.openai.com"');
     expect(spl).not.toMatch(/gen_ai\.input\.messages/);
     expect(spl).not.toMatch(/\b_raw\b/);
   });
@@ -120,16 +124,115 @@ describe("agent_protocols contract", () => {
     expect(result.verdictStatus).not.toBe("none_observed");
   });
 
-  it("fails closed to not_covered for unbound firewall sourceKind", async () => {
+  it("fails closed to not_covered for unbound firewall and hubble sourceKinds", async () => {
+    for (const sourceKind of ["firewall", "hubble"] as const) {
+      const result = await investigateAgentProtocols(
+        { search: vi.fn() },
+        makeRequest(),
+        makeConfig([makeProfile({ extra: { sourceKind } })]),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+      expect(result.verdictStatus).toBe("not_covered");
+      expect(result.bannerState).toBe("unavailable");
+      expect(result.outcomes[0]?.state).toBe("unavailable");
+    }
+  });
+
+  it("aggregates OTel + Stream µs latency, keys Instrumented per (workload, endpoint), and marks MCP-only spans instrumented", async () => {
+    const client: SearchClient = {
+      search: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              "service.name": "incident-triage-agent",
+              "server.address": "api.openai.com",
+              "gen_ai.agent.name": "incident-triage-agent",
+              duration_ms: "800",
+              status_code: "200",
+            },
+            {
+              "service.name": "mcp-bridge",
+              "server.address": "mcp-splunk.internal",
+              "mcp.method.name": "tools/call",
+              duration_ms: "120",
+              status_code: "200",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              src_ip: "10.42.8.91",
+              sni: "api.anthropic.com",
+              http_status: "200",
+              time_taken: "640000",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        }),
+    };
     const result = await investigateAgentProtocols(
-      { search: vi.fn() },
+      client,
       makeRequest(),
-      makeConfig([makeProfile({ extra: { sourceKind: "firewall" } })]),
+      makeConfig([makeProfile()]),
       new AbortController().signal,
       { skipConfigRecheck: true },
     );
-    expect(result.verdictStatus).toBe("not_covered");
-    expect(result.bannerState).toBe("unavailable");
-    expect(result.outcomes[0]?.state).toBe("unavailable");
+    expect(result.rows).toHaveLength(3);
+    const otelRow = result.rows.find(
+      (r) => r.workload === "incident-triage-agent",
+    );
+    expect(otelRow?.instrumented).toBe(true);
+    expect(otelRow?.p95Ms).toBe(800);
+    const mcpRow = result.rows.find((r) => r.workload === "mcp-bridge");
+    expect(mcpRow?.instrumented).toBe(true);
+    const shadowRow = result.rows.find((r) => r.workload === "10.42.8.91");
+    expect(shadowRow?.instrumented).toBe(false);
+    expect(shadowRow?.p95Ms).toBe(640);
+    expect(result.verdictStatus).toBe("attention");
+  });
+
+  it("detects 256-row cap via head 257 and shows partial banner when zero rows with a blocked source", async () => {
+    const rows257 = Array.from({ length: 257 }, (_, i) => ({
+      "service.name": "agent-a",
+      "server.address": "api.openai.com",
+      "gen_ai.agent.name": "agent-a",
+      duration_ms: String(100 + (i % 10)),
+      status_code: "200",
+    }));
+    const cappedRes = await investigateAgentProtocols(
+      {
+        search: vi
+          .fn()
+          .mockResolvedValueOnce({ rows: rows257, warnings: [], errors: [] }),
+      },
+      makeRequest(),
+      makeConfig([makeProfile({ extra: { sourceKind: "otel_traces" } })]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(cappedRes.capped).toBe(true);
+    expect(cappedRes.verdictStatus).toBe("attention");
+    expect(cappedRes.bannerState).toBe("partial");
+
+    const partialZero = await investigateAgentProtocols(
+      {
+        search: vi
+          .fn()
+          .mockResolvedValueOnce({ rows: [], warnings: [], errors: [] })
+          .mockRejectedValueOnce(new SearchAccessDeniedError()),
+      },
+      makeRequest(),
+      makeConfig([makeProfile()]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(partialZero.verdictStatus).toBe("attention");
+    expect(partialZero.bannerState).toBe("partial");
   });
 });

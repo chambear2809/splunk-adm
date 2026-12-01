@@ -21,10 +21,10 @@ Missing sources stay **Not covered**.
 - `errorRateWarnPct`: 5xx/429 share that raises Attention
 - `latencyWarnMs`: p95 transport latency that raises Attention
 
-`auto` runs OTel traces plus Stream HTTP plus Hubble. Firewall stays
-unbound: a `sourceKind=firewall` profile is **Not covered** until a
-dedicated mapping exists, so Investigate never silently searches the
-wrong index.
+`auto` runs OTel traces plus Stream HTTP. Hubble and firewall stay
+unbound: `sourceKind=hubble` and `sourceKind=firewall` report **Not
+covered** until their field mappings are qualified, so Investigate never
+silently searches the wrong index or non-existent fields.
 
 ## Shadow AI matrix
 

@@ -16,6 +16,7 @@ import type {
 import { buildAllowedFieldsClause } from "../../shared/fields";
 import { formatCount } from "../../shared/format";
 import {
+  ProtocolConfigurationChangedError,
   runBoundedProtocolSearch,
   selectActiveProfiles,
   withProtocolConfigRecheck,
@@ -36,6 +37,11 @@ export const AGENT_PROTOCOLS_HTTP_SOURCETYPES = [
   "stream:http",
   "otel:traces",
   "cilium:hubble:flow",
+] as const;
+
+const AGENT_PROTOCOLS_AUTO_SOURCETYPES = [
+  "otel:traces",
+  "stream:http",
 ] as const;
 
 export const AGENT_PROTOCOLS_OTEL_FIELDS = [
@@ -115,7 +121,7 @@ export interface AgentProtocolsInvestigationResult {
   outcomes: ProtocolSourceOutcome[];
   capped: boolean;
   checkedAt: number;
-  bannerState?: "empty" | "unavailable" | "partial";
+  bannerState?: "empty" | "unavailable" | "partial" | "stale_config";
   bannerReason?: string;
 }
 
@@ -195,6 +201,35 @@ export function matchesAgentProtocolEndpoints(
   return true;
 }
 
+function buildFilterPredicates(
+  sourcetype: (typeof AGENT_PROTOCOLS_HTTP_SOURCETYPES)[number],
+  filter?: ProtocolFilter,
+): string {
+  if (!filter?.src && !filter?.dst) return "";
+  const srcFields =
+    sourcetype === "otel:traces"
+      ? ['"service.name"', '"k8s.pod.name"', '"gen_ai.agent.name"', "host"]
+      : ["src_ip", '"k8s.pod.name"', "host"];
+  const dstFields =
+    sourcetype === "otel:traces"
+      ? ['"server.address"', '"gen_ai.provider.name"']
+      : ["sni", '"server.address"', "dest_ip"];
+  const clauses: string[] = [];
+  const orClause = (fields: readonly string[], raw: string): string => {
+    const val = literal(raw, 128);
+    return `(${fields.map((field) => `${field}="${val}"`).join(" OR ")})`;
+  };
+  if (filter.bidirectional) {
+    const allFields = [...srcFields, ...dstFields];
+    if (filter.src) clauses.push(orClause(allFields, filter.src));
+    if (filter.dst) clauses.push(orClause(allFields, filter.dst));
+  } else {
+    if (filter.src) clauses.push(orClause(srcFields, filter.src));
+    if (filter.dst) clauses.push(orClause(dstFields, filter.dst));
+  }
+  return clauses.length ? ` ${clauses.join(" ")}` : "";
+}
+
 export function buildAgentProtocolsSearch(options: {
   index: string;
   sourcetype: (typeof AGENT_PROTOCOLS_HTTP_SOURCETYPES)[number];
@@ -202,17 +237,23 @@ export function buildAgentProtocolsSearch(options: {
   maxRows?: number;
 }): string {
   const index = literal(options.index);
-  const head = Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256)));
+  const headLimit =
+    Math.min(256, Math.max(1, Math.trunc(options.maxRows ?? 256))) + 1;
+  const filterClause = buildFilterPredicates(
+    options.sourcetype,
+    options.filter,
+  );
   if (options.sourcetype === "otel:traces") {
     const table = buildAllowedFieldsClause(
       "agent_protocols",
       AGENT_PROTOCOLS_OTEL_FIELDS,
     );
     return (
-      `search index=${index} sourcetype="otel:traces" ("gen_ai.agent.name"=* OR "mcp.method.name"=*) ` +
+      `search index=${index} sourcetype="otel:traces" ("gen_ai.agent.name"=* OR "mcp.method.name"=*)${filterClause} ` +
+      `| head 2048 ` +
       `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
-      `| dedup tool_key ` +
-      `| head ${head} ${table}`
+      `| dedup keepempty=true tool_key span_kind ` +
+      `| head ${headLimit} ${table}`
     );
   }
   const table = buildAllowedFieldsClause(
@@ -226,7 +267,7 @@ export function buildAgentProtocolsSearch(options: {
     options.sourcetype === "cilium:hubble:flow"
       ? `sourcetype="cilium:hubble:flow"`
       : `sourcetype="stream:http"`;
-  return `search index=${index} ${kind} (${sni}) | head ${head} ${table}`;
+  return `search index=${index} ${kind} (${sni})${filterClause} | head ${headLimit} ${table}`;
 }
 
 function text(row: Record<string, unknown>, key: string): string {
@@ -299,45 +340,67 @@ export async function investigateAgentProtocols(
   if (options?.skipConfigRecheck || !configuration.fingerprint) {
     return investigateAgentProtocolsBody();
   }
-  return withProtocolConfigRecheck(
-    configuration.fingerprint,
-    options?.profileValidators ?? {},
-    investigateAgentProtocolsBody,
-    abortSignal,
-  );
+  try {
+    return await withProtocolConfigRecheck(
+      configuration.fingerprint,
+      options?.profileValidators ?? {},
+      investigateAgentProtocolsBody,
+      abortSignal,
+    );
+  } catch (error) {
+    if (error instanceof ProtocolConfigurationChangedError) {
+      return {
+        ...emptyAgentProtocolsResult(request.scope, true),
+        verdict: error.message,
+        verdictStatus: "unknown",
+        coverageStatus: "unknown",
+        coverageLabel: "Stale config",
+        bannerState: "stale_config",
+        bannerReason: error.message,
+      };
+    }
+    throw error;
+  }
 
   async function investigateAgentProtocolsBody(): Promise<AgentProtocolsInvestigationResult> {
-    const thresholds = resolveAgentProtocolsThresholds(profiles[0]?.extra);
+    const defaultThresholds = resolveAgentProtocolsThresholds(
+      profiles[0]?.extra,
+    );
     const outcomes: ProtocolSourceOutcome[] = [];
-    const instrumented = new Set<string>();
+    const instrumentedPairs = new Set<string>();
+    const allDurations: number[] = [];
     const buckets = new Map<
       string,
-      { calls: number; errors: number; durations: number[] }
+      {
+        calls: number;
+        errors: number;
+        durations: number[];
+        thresholds: { errorRateWarnPct: number; latencyWarnMs: number };
+      }
     >();
     let capped = false;
     for (const profile of profiles) {
       abortSignal.throwIfAborted();
-      const sourceKind = resolveAgentProtocolsThresholds(
-        profile.extra,
-      ).sourceKind;
-      if (sourceKind === "firewall") {
+      const profileThresholds = resolveAgentProtocolsThresholds(profile.extra);
+      const sourceKind = profileThresholds.sourceKind;
+      if (sourceKind === "firewall" || sourceKind === "hubble") {
         outcomes.push({
           source: profile.index,
           profile: profile.id,
           state: "unavailable",
           detail:
-            "Firewall sourceKind is not bound; keep agent_protocols on otel_traces, stream_http, or hubble.",
+            sourceKind === "firewall"
+              ? "Firewall sourceKind is not bound; keep agent_protocols on otel_traces or stream_http."
+              : "Hubble sourceKind is not bound until destination DNS fields are qualified; keep agent_protocols on otel_traces or stream_http.",
         });
         continue;
       }
       const kinds =
         sourceKind === "otel_traces"
           ? (["otel:traces"] as const)
-          : sourceKind === "hubble"
-            ? (["cilium:hubble:flow"] as const)
-            : sourceKind === "stream_http"
-              ? (["stream:http"] as const)
-              : AGENT_PROTOCOLS_HTTP_SOURCETYPES;
+          : sourceKind === "stream_http"
+            ? (["stream:http"] as const)
+            : AGENT_PROTOCOLS_AUTO_SOURCETYPES;
       for (const sourcetype of kinds) {
         const spl = buildAgentProtocolsSearch({
           index: profile.index,
@@ -357,14 +420,22 @@ export async function investigateAgentProtocols(
         if (result.capped) capped = true;
         for (const row of result.rows) {
           const workload =
-            text(row, "service.name") ||
-            text(row, "k8s.pod.name") ||
-            text(row, "host") ||
-            "unknown";
+            sourcetype === "otel:traces"
+              ? text(row, "service.name") ||
+                text(row, "k8s.pod.name") ||
+                text(row, "gen_ai.agent.name") ||
+                text(row, "host") ||
+                "unknown"
+              : text(row, "k8s.pod.name") ||
+                text(row, "src_ip") ||
+                text(row, "service.name") ||
+                text(row, "host") ||
+                "unknown";
           const endpoint =
             text(row, "server.address") ||
             text(row, "sni") ||
             text(row, "gen_ai.provider.name") ||
+            text(row, "dest_ip") ||
             "unknown";
           if (
             !matchesAgentProtocolEndpoints(
@@ -378,6 +449,7 @@ export async function investigateAgentProtocols(
             calls: 0,
             errors: 0,
             durations: [],
+            thresholds: profileThresholds,
           };
           bucket.calls += 1;
           const statusCode =
@@ -389,31 +461,43 @@ export async function investigateAgentProtocols(
             text(row, "error.type")
           )
             bucket.errors += 1;
-          const duration =
-            number(row, "duration_ms") || number(row, "time_taken");
-          if (duration) bucket.durations.push(duration);
+          const durationMs =
+            sourcetype === "stream:http"
+              ? number(row, "time_taken") / 1000
+              : number(row, "duration_ms");
+          if (durationMs > 0) {
+            bucket.durations.push(durationMs);
+            allDurations.push(durationMs);
+          }
           buckets.set(key, bucket);
-          if (sourcetype === "otel:traces" && text(row, "gen_ai.agent.name"))
-            instrumented.add(workload);
+          if (
+            sourcetype === "otel:traces" &&
+            (text(row, "gen_ai.agent.name") || text(row, "mcp.method.name"))
+          )
+            instrumentedPairs.add(key);
         }
       }
     }
+    const percentile95 = (values: readonly number[]): number => {
+      if (!values.length) return 0;
+      const sorted = [...values].sort((a, b) => a - b);
+      const index = Math.min(
+        sorted.length - 1,
+        Math.max(0, Math.ceil(sorted.length * 0.95) - 1),
+      );
+      return sorted[index];
+    };
     const rows: AgentProtocolsRow[] = [...buckets.entries()]
       .map(([key, bucket]) => {
         const [workload, endpoint] = key.split("\0");
-        const instrumentedRow = instrumented.has(workload);
-        const sorted = [...bucket.durations].sort((a, b) => a - b);
-        const p95Ms = sorted.length
-          ? sorted[
-              Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))
-            ]
-          : 0;
+        const instrumentedRow = instrumentedPairs.has(key);
+        const p95Ms = Math.round(percentile95(bucket.durations));
         const status = rowStatus(
           bucket.errors,
           bucket.calls,
           p95Ms,
           instrumentedRow,
-          thresholds,
+          bucket.thresholds,
         );
         return {
           id: `${workload}:${endpoint}`,
@@ -443,7 +527,7 @@ export async function investigateAgentProtocols(
     const totalCalls = rows.reduce((sum, row) => sum + row.calls, 0);
     const totalErrors = rows.reduce((sum, row) => sum + row.errors, 0);
     const shadow = rows.filter((row) => !row.instrumented).length;
-    const p95 = Math.max(0, ...rows.map((row) => row.p95Ms));
+    const p95 = percentile95(allDurations);
     const errorPct = totalCalls ? (totalErrors / totalCalls) * 100 : 0;
     const attention = rows.some((row) => row.status === "attention");
     const none = rows.length === 0;
@@ -473,6 +557,7 @@ export async function investigateAgentProtocols(
       verdictStatus = "attention";
       verdict = `${verdict.replace(/\.$/, "")}, but one or more sources were capped, blocked, or unavailable.`;
     }
+    const degraded = capped || anyBlocked || anyUnavailable;
     return {
       verdict,
       verdictStatus,
@@ -501,7 +586,7 @@ export async function investigateAgentProtocols(
           value: errorPct.toFixed(1),
           unit: "%",
           status:
-            errorPct >= thresholds.errorRateWarnPct
+            errorPct >= defaultThresholds.errorRateWarnPct
               ? "attention"
               : verdictStatus,
         },
@@ -510,7 +595,10 @@ export async function investigateAgentProtocols(
           label: "p95 latency",
           value: String(Math.round(p95)),
           unit: "ms",
-          status: p95 >= thresholds.latencyWarnMs ? "attention" : verdictStatus,
+          status:
+            p95 >= defaultThresholds.latencyWarnMs
+              ? "attention"
+              : verdictStatus,
         },
         {
           id: "shadow",
@@ -528,18 +616,20 @@ export async function investigateAgentProtocols(
       bannerState:
         !anySuccess && (anyBlocked || anyUnavailable)
           ? "unavailable"
-          : none
-            ? "empty"
-            : capped || anyBlocked || anyUnavailable
-              ? "partial"
+          : degraded
+            ? "partial"
+            : none
+              ? "empty"
               : undefined,
       bannerReason:
         !anySuccess && (anyBlocked || anyUnavailable)
           ? verdict
-          : none
-            ? "None observed — no matching agent or AI egress events."
-            : capped
+          : degraded
+            ? capped
               ? "Results were capped at 256 rows."
+              : "One or more agent protocol sources were blocked or unavailable."
+            : none
+              ? "None observed — no matching agent or AI egress events."
               : undefined,
     };
   }

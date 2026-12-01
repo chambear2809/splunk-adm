@@ -437,6 +437,44 @@ class ObserverMappingTests(unittest.TestCase):
                 }
             )
 
+    def test_agent_obs_export_requires_fields_and_safe_project_id(self):
+        self.assertEqual(
+            validate_mapping(
+                {
+                    "observer_kind": "agent_obs_export",
+                    "observer": "ao-prod",
+                    "scope": "dc1",
+                    "cluster": "eks-prod",
+                    "organization_id": "org-1",
+                    "ao_project_id": "prj_1",
+                    "agent_obs_origin": "https://app.us1.signalfx.com",
+                }
+            )["ao_project_id"],
+            "prj_1",
+        )
+        for bad in ("prj/../../admin", "prj..1", ".leading-dot"):
+            with self.assertRaises(Invalid):
+                validate_mapping(
+                    {
+                        "observer_kind": "agent_obs_export",
+                        "observer": "ao-prod",
+                        "scope": "dc1",
+                        "cluster": "eks-prod",
+                        "organization_id": "org-1",
+                        "ao_project_id": bad,
+                    }
+                )
+        with self.assertRaises(Invalid):
+            validate_mapping(
+                {
+                    "observer_kind": "agent_obs_export",
+                    "observer": "ao-prod",
+                    "scope": "dc1",
+                    "organization_id": "org-1",
+                    "ao_project_id": "prj_1",
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
