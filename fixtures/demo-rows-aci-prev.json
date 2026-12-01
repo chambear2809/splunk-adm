@@ -90,13 +90,22 @@
     "captured_at": 1792294645,
     "reviewed_macro_compatibility": {
       "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
-      "reviewed_macro_file_sha256": "05e6789a918913fe6d7f69dbbc287c065bbb323d46c9ad2243e5282427350d5d",
+      "reviewed_macro_file_sha256": "ef46eea4150271e67f2dabbcdd39b6970c11add661bacd2114dcb7ed7a1f5f5c",
       "method": "static review only; no recapture",
-      "reason": "Mapped FTD AC_RuleAction Allow/Trust to action=permit in adm_path_flow_normalize so adm_path_trace observation rows count FTD permits for asymmetric-firewall diagnostics. adm_path_flow_normalize is expanded only by adm_impact_flows_raw(2), adm_path_trace(2), adm_path_trace(3), adm_device_flows(1) and adm_device_flows(4), none of which is in the adm_graph(4) expansion; the adm_graph(4) body hash is unchanged. Captured legacy rows remain valid and no recapture is claimed.",
+      "reason": "Flagged malformed recovery claims with null or non-numeric expires_at as uncertain in adm_health_missed_slots. adm_health_missed_slots is a scheduler-health and assisted-recovery alert macro outside the adm_graph(4) expansion; the adm_graph(4) body hash remains 6c48e8cd94b8734be7b9965deb1226b96dcfa1fa9da2901f76f0a4b258c8b132. Captured legacy rows remain valid and no recapture is claimed.",
       "modified_macro_stanzas": [
-        "adm_path_flow_normalize"
+        "adm_health_missed_slots"
       ],
       "prior_reviews": [
+        {
+          "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
+          "reviewed_macro_file_sha256": "05e6789a918913fe6d7f69dbbc287c065bbb323d46c9ad2243e5282427350d5d",
+          "method": "static review only; no recapture",
+          "reason": "Mapped FTD AC_RuleAction Allow/Trust to action=permit in adm_path_flow_normalize so adm_path_trace observation rows count FTD permits for asymmetric-firewall diagnostics. adm_path_flow_normalize is expanded only by adm_impact_flows_raw(2), adm_path_trace(2), adm_path_trace(3), adm_device_flows(1) and adm_device_flows(4), none of which is in the adm_graph(4) expansion; the adm_graph(4) body hash is unchanged. Captured legacy rows remain valid and no recapture is claimed.",
+          "modified_macro_stanzas": [
+            "adm_path_flow_normalize"
+          ]
+        },
         {
           "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
           "reviewed_macro_file_sha256": "64246d90036c1e1764b159b40e49ea68ff179a6e7c1eabfe75f0020501b223cb",

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
 import {
   SearchAccessDeniedError,
@@ -49,6 +49,10 @@ import {
   summarizeMgmtPlane,
   validateMgmtPlaneExtra,
 } from "./adapter";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const EARLIEST = 1764244700;
 const NOW = 1764247100;
@@ -1428,7 +1432,16 @@ describe("OTel PTP/NTP/chrony clock-sync hygiene", () => {
       expect(maxInFlight).toBe(1);
       expect(dispatchedOrder).toEqual(["ptp", "ntp", "chrony"]);
 
-      vi.useFakeTimers();
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+        ],
+      });
+      const slowController = new AbortController();
       try {
         const slowClient: SearchClient = {
           search: vi.fn((req) => {
@@ -1452,13 +1465,20 @@ describe("OTel PTP/NTP/chrony clock-sync hygiene", () => {
           slowClient,
           makeRequest(),
           makeConfig([clockProfile]),
-          new AbortController().signal,
+          slowController.signal,
           { skipConfigRecheck: true, clockSyncSchemaQualifiedOverride: true },
         ).finally(() => {
           settled = true;
         });
-        for (let step = 0; step < 30 && !settled; step += 1) {
-          await vi.advanceTimersByTimeAsync(10_000);
+        let timerSteps = 0;
+        while (!settled) {
+          if (vi.getTimerCount() > 0) {
+            if (timerSteps >= 30) break;
+            timerSteps += 1;
+            await vi.advanceTimersByTimeAsync(10_000);
+          } else {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
         const slowRes = await pending;
         expect(
@@ -1467,6 +1487,7 @@ describe("OTel PTP/NTP/chrony clock-sync hygiene", () => {
           ),
         ).toBe(false);
       } finally {
+        slowController.abort();
         vi.useRealTimers();
       }
 

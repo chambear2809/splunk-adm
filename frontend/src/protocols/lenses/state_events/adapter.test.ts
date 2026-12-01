@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
 import {
   SearchAccessDeniedError,
@@ -41,6 +41,10 @@ import {
   summarizeStateEvents,
   validateStateEventsExtra,
 } from "./adapter";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const EARLIEST = 1764246600;
 const NOW = 1764248400;
@@ -1674,7 +1678,16 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
       );
 
       // Part 2: fake timers — N × 50s jobs never hit SEARCH_QUEUE_TIMEOUT_DETAIL
-      vi.useFakeTimers();
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+        ],
+      });
+      const slowController = new AbortController();
       try {
         const slowClient: SearchClient = {
           search: vi.fn((req) => {
@@ -1700,13 +1713,20 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
           makeConfig([
             makeProfile({ index: "netops", extra: { sourceKind: "auto" } }),
           ]),
-          new AbortController().signal,
+          slowController.signal,
           { skipConfigRecheck: true },
         ).finally(() => {
           settled = true;
         });
-        for (let step = 0; step < 80 && !settled; step += 1) {
-          await vi.advanceTimersByTimeAsync(10_000);
+        let timerSteps = 0;
+        while (!settled) {
+          if (vi.getTimerCount() > 0) {
+            if (timerSteps >= 80) break;
+            timerSteps += 1;
+            await vi.advanceTimersByTimeAsync(10_000);
+          } else {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
         const slowRes = await pending;
         expect(
@@ -1718,6 +1738,7 @@ describe("redacted config-change marker overlay (Task 1C.3)", () => {
           true,
         );
       } finally {
+        slowController.abort();
         vi.useRealTimers();
       }
 

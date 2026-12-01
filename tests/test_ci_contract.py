@@ -33,10 +33,11 @@ class CIChecks(unittest.TestCase):
         self.assertIn('test -f "$ADM_UPGRADE_PACKAGE"', self.lab)
 
     def test_lab_refuses_existing_container_before_purge_trap(self):
-        refusal = self.lab.index("docker inspect adm-splunk-lab")
+        self.assertIn("ADM_LAB_NAME: adm-splunk-lab-ci", self.lab)
+        refusal = self.lab.index('docker inspect "$ADM_LAB_NAME"')
         trap = self.lab.index('trap "tests/splunk/lab.sh purge" EXIT')
         self.assertLess(refusal, trap)
-        self.assertIn("Refusing to adopt an existing adm-splunk-lab", self.lab)
+        self.assertIn("Refusing to adopt an existing $ADM_LAB_NAME container", self.lab)
 
     def test_cloud_gate_remains_single_archive_and_report_driven(self):
         self.assertIn('test "${#archives[@]}" -eq 1', self.text)

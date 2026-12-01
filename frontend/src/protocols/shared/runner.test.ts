@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SearchAccessDeniedError,
   type RunResult,
@@ -14,6 +14,27 @@ import {
   selectActiveProfiles,
 } from "./runner";
 import { queuedSearchSignal } from "./searchDeadline";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function drainFakeTimersUntil(
+  done: () => boolean,
+  stepMs = 10_000,
+  maxTimerSteps = 100,
+): Promise<void> {
+  let timerSteps = 0;
+  while (!done()) {
+    if (vi.getTimerCount() > 0) {
+      if (timerSteps >= maxTimerSteps) break;
+      timerSteps += 1;
+      await vi.advanceTimersByTimeAsync(stepMs);
+    } else {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+}
 
 describe("queuedSearchSignal", () => {
   it("aborts only while the job is still queued", () => {
@@ -77,7 +98,16 @@ describe("queuedSearchSignal", () => {
   });
 
   it("lets a parallel fan-out under one lens source finish without queue timeouts", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    const controller = new AbortController();
     try {
       const search = vi.fn(
         (req: Parameters<SearchClient["search"]>[0]) =>
@@ -89,11 +119,12 @@ describe("queuedSearchSignal", () => {
             }, 30_000);
             req.signal.addEventListener("abort", () => {
               clearTimeout(timer);
+              req.onLifecycle?.({ state: "released" });
               reject(new Error("aborted"));
             });
           }),
       );
-      const signal = new AbortController().signal;
+      let settled = false;
       const runs = Promise.all(
         [1, 2, 3, 4, 5].map((n) =>
           runBoundedProtocolSearch(
@@ -104,20 +135,21 @@ describe("queuedSearchSignal", () => {
               spl: `search index=netflow sourcetype=stream:tcp job=${n} | fields _time src_ip`,
               earliest: NOW - 900,
               latest: NOW - 60,
-              signal,
+              signal: controller.signal,
             },
           ),
         ),
-      );
-      for (let step = 0; step < 30; step += 1) {
-        await vi.advanceTimersByTimeAsync(10_000);
-      }
+      ).finally(() => {
+        settled = true;
+      });
+      await drainFakeTimersUntil(() => settled, 10_000, 50);
       const results = await runs;
       expect(search).toHaveBeenCalledTimes(5);
       expect(results.map((r) => r.outcome.state)).toEqual(
         Array(5).fill("complete"),
       );
     } finally {
+      controller.abort();
       vi.useRealTimers();
     }
   });
@@ -462,20 +494,39 @@ describe("runBoundedProtocolSearch", () => {
   });
 
   it("gives the index visibility probe its own queuedSearchSignal instead of reusing the search signal", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
     resetIndexVisibilityCache();
+    const controller = new AbortController();
     try {
       let probeSignal: AbortSignal | undefined;
       let probeOnLifecycle: ((e: { state: string }) => void) | undefined;
+      let markProbeStarted!: () => void;
+      const probeStarted = new Promise<void>((resolve) => {
+        markProbeStarted = resolve;
+      });
       const client: SearchClient = {
         verifiesIndexVisibility: true,
         search: vi.fn((req) => {
           if (req.search.startsWith("| eventcount")) {
             probeSignal = req.signal;
             probeOnLifecycle = req.onLifecycle;
+            markProbeStarted();
             return new Promise<RunResult>((_resolve, reject) => {
-              req.signal.addEventListener("abort", () =>
-                reject(new Error("probe queue timed out")),
+              req.signal.addEventListener(
+                "abort",
+                () => {
+                  req.onLifecycle?.({ state: "released" });
+                  reject(new Error("probe queue timed out"));
+                },
+                { once: true },
               );
             });
           }
@@ -490,14 +541,11 @@ describe("runBoundedProtocolSearch", () => {
         spl: "search index=netflow | head 10 | table _time src_ip",
         earliest: NOW - 300,
         latest: NOW,
-        signal: new AbortController().signal,
+        signal: controller.signal,
       });
 
-      // Allow the async fingerprint + main search + visibility probe enqueue.
-      for (let i = 0; i < 20 && !probeSignal; i += 1) {
-        await Promise.resolve();
-        await vi.advanceTimersByTimeAsync(1);
-      }
+      // Wait deterministically for the async fingerprint + main search + visibility probe enqueue.
+      await probeStarted;
       expect(probeSignal).toBeDefined();
       expect(probeOnLifecycle).toBeDefined();
       expect(probeSignal?.aborted).toBe(false);
@@ -509,6 +557,7 @@ describe("runBoundedProtocolSearch", () => {
       const res = await pending;
       expect(res.outcome.state).toBe("complete");
     } finally {
+      controller.abort();
       resetIndexVisibilityCache();
       vi.useRealTimers();
     }

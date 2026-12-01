@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { protocolConfigClient } from "../../../data/evidenceConfig";
 import { optionalJobs } from "../../../data/optionalJobs";
 import {
@@ -34,6 +34,10 @@ import {
   summarizeEnterpriseL7,
   validateEnterpriseL7Extra,
 } from "./adapter";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const NOW = 1800000500;
 const EARLIEST = 1800000000;
@@ -1048,7 +1052,15 @@ describe("enterprise_l7 serial dispatch, queue-deadline safety, degradation, and
     "never triggers SEARCH_QUEUE_TIMEOUT_DETAIL across 7 sourcetypes taking 50s each and yields non-degraded verdict",
     { timeout: 30_000 },
     async () => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+        ],
+      });
       const controller = new AbortController();
 
       const healthyRowsBySourcetype: Record<string, Record<string, unknown>[]> =
@@ -1173,8 +1185,15 @@ describe("enterprise_l7 serial dispatch, queue-deadline safety, degradation, and
 
         // 7 sourcetypes × 50s = 350s total (> 60s SEARCH_QUEUE_LIMIT_MS), yet each
         // search is only enqueued when reached so none ever expire in queue.
-        for (let step = 0; step < 100 && !settled; step += 1) {
-          await vi.advanceTimersByTimeAsync(10_000);
+        let timerSteps = 0;
+        while (!settled) {
+          if (vi.getTimerCount() > 0) {
+            if (timerSteps >= 100) break;
+            timerSteps += 1;
+            await vi.advanceTimersByTimeAsync(10_000);
+          } else {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
 
         const result = await investigation;
