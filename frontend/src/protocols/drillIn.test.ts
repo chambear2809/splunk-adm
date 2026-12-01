@@ -60,12 +60,13 @@ describe("protocol drill-in helpers", () => {
       "optics_hardware",
       "wireless_rf",
       "evpn_overlay",
+      "ai_fabric",
       "multicast",
     ]);
     const routingUrl = new URL(links[0].href, "https://splunk.local");
     const parsed = parseProtocolLink(routingUrl.searchParams, NOW);
     expect(parsed.filter?.device).toBe("leaf1.pseudo.co");
-    expect(links[9].href).toBe("/app/splunk_adm/multicast");
+    expect(links[10].href).toBe("/app/splunk_adm/multicast");
   });
 
   it("builds Endpoint drill-in links for TCP/TLS, DNS, Mobility, and ICMP", () => {

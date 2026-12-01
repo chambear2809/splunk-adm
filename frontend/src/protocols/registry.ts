@@ -28,6 +28,7 @@ import { validateNetworkAccessExtra } from "./lenses/network_access/validate";
 import { validateRemoteSaseExtra } from "./lenses/remote_sase/validate";
 import { validateWirelessRfExtra } from "./lenses/wireless_rf/validate";
 import { validateEvpnOverlayExtra } from "./lenses/evpn_overlay/validate";
+import { validateAiFabricExtra } from "./lenses/ai_fabric/validate";
 
 /**
  * Builds Splunk-aware lazy loaders for a lens.
@@ -73,7 +74,7 @@ function makeDevLensLoaders(
 }
 
 /**
- * Central registry of all 20 protocol workbenches.
+ * Central registry of all 21 protocol workbenches.
  * Wave 0 populates metadata and validators; Waves 1–4 add lens implementations
  * and per-lens optional bundles (`pages/protocol-<lens>.js`).
  */
@@ -710,6 +711,39 @@ export const PROTOCOL_LENSES: readonly ProtocolLensRegistration[] = [
               await import("./lenses/evpn_overlay/adapter");
             return (client, request, configuration, signal) =>
               summarizeEvpnOverlay(client, request, configuration, signal, {
+                profileValidators: registeredProfileValidators(),
+              });
+          },
+        )),
+  },
+  {
+    id: "ai_fabric",
+    source: sourceForLens("ai_fabric"),
+    title: "AI Fabric & RDMA",
+    shortTitle: "AI Fabric",
+    category: "fabric_qos",
+    summary:
+      "RoCEv2/RDMA retransmits, PFC watchdog, rail skew, uncorrected FEC, and InfiniBand/UFM credit waits.",
+    sources: [
+      "cisco:dc:hyperfabric:performance",
+      "cisco:dc:hyperfabric:notification",
+      "cisco:ios",
+      "otel:gnmi",
+    ],
+    streamIds: [],
+    operatorDoc: "protocol-ai-fabric.md",
+    validateExtra: validateAiFabricExtra,
+    ...(__ADM_SPLUNK_BUILD__
+      ? makeSplunkLensLoaders("ai_fabric")
+      : makeDevLensLoaders(
+          async () =>
+            (await import("./lenses/ai_fabric/AiFabricLensPage"))
+              .AiFabricLensPage,
+          async () => {
+            const { summarizeAiFabric } =
+              await import("./lenses/ai_fabric/adapter");
+            return (client, request, configuration, signal) =>
+              summarizeAiFabric(client, request, configuration, signal, {
                 profileValidators: registeredProfileValidators(),
               });
           },

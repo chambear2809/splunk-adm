@@ -171,6 +171,7 @@ export function deviceProtocolLinks(options: {
     { lens: "optics_hardware", label: "Optics Hardware" },
     { lens: "wireless_rf", label: "Wireless RF" },
     { lens: "evpn_overlay", label: "EVPN Overlay" },
+    { lens: "ai_fabric", label: "AI Fabric" },
   ];
   return [
     ...entries.map(({ lens, label }) => ({

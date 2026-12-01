@@ -32,6 +32,7 @@ export const PROTOCOL_LENS_IDS = [
   "remote_sase",
   "wireless_rf",
   "evpn_overlay",
+  "ai_fabric",
 ] as const;
 
 export type ProtocolLensId = (typeof PROTOCOL_LENS_IDS)[number];

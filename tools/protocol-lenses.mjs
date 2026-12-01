@@ -131,6 +131,11 @@ export const IMPLEMENTED_PROTOCOL_LENSES = [
     pageExport: "EvpnOverlayLensPage",
     summarizeExport: "summarizeEvpnOverlay",
   },
+  {
+    id: "ai_fabric",
+    pageExport: "AiFabricLensPage",
+    summarizeExport: "summarizeAiFabric",
+  },
 ];
 
 /**

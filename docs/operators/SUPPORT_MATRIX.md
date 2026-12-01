@@ -26,7 +26,7 @@ Key:
 | Collaboration (shared saved views, business ownership) | Unverified on an installed host; unit-tested only. Writes are administrator-only | Unverified | Unverified | Unverified | Unverified; needs the `adm_investigate` grant (see [Cloud roles](#splunk-cloud-roles)) |
 | Automated assisted recovery (ships disabled) | Qualified: core milestone live tests | Admitted, unqualified | Refused | Refused | Refused |
 | Cisco V2 migration helper (external tool) | Qualified live | Admitted, unqualified | Admitted, unqualified (any `10.6.x` patch) | Refused | Refused |
-| Protocol workbenches (20 optional IIFE lenses) | Lab-verified synthetic fixtures and Playwright hub/lens screenshots | Admitted, unqualified: 11 of the initial 13 lenses live-verified as a read-only viewer (pre-expansion); `enterprise_l7`, `lb_health`, the 7 newer expansion lenses, and opt-in OTel sourceKinds remain unverified/fail-closed | Unverified | Unverified | Unverified; optional OTel `cisco_os`/`gnmi`/`k8s_events`/`coredns`/`clock_sync` sourceKinds remain fail-closed **Not covered** |
+| Protocol workbenches (21 optional IIFE lenses) | Lab-verified synthetic fixtures and Playwright hub/lens screenshots | Admitted, unqualified: 11 of the initial 13 lenses live-verified as a read-only viewer (pre-expansion); `enterprise_l7`, `lb_health`, the newer expansion lenses including `ai_fabric`, and opt-in OTel sourceKinds remain unverified/fail-closed | Unverified | Unverified | Unverified; optional OTel `cisco_os`/`gnmi`/`k8s_events`/`coredns`/`clock_sync`/`gpu_nic_rdma`/`nvidia_ufm` sourceKinds remain fail-closed **Not covered** |
 
 ## What each gate checks
 

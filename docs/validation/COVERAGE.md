@@ -17,7 +17,7 @@ Every result starts **pending** or **blocked**. Execution outcomes distinguish `
 | scenario | 13 |
 | environment | 2 |
 
-Protocol workbenches (20 independent optional IIFE lenses, including `evpn_overlay`) are software-implemented in this checkout. Synthetic fixture and Playwright hub evidence is recorded under `network_ecosystem_expansion_20261128` in [FEATURE_QUALIFICATION.json](../FEATURE_QUALIFICATION.json). Splunk lab and PseudoCo live readback remain unverified; opt-in OTel `sourceKind`s fail closed as **Not covered**. That ledger is not a row in this historical matrix.
+Protocol workbenches (21 independent optional IIFE lenses, including `evpn_overlay` and `ai_fabric`) are software-implemented in this checkout. Synthetic fixture and Playwright hub evidence is recorded under `network_ecosystem_expansion_20261128` and `ai_fabric_rdma_20261201` in [FEATURE_QUALIFICATION.json](../FEATURE_QUALIFICATION.json). Splunk lab and PseudoCo live readback for the AI Fabric lens remain unverified; opt-in OTel `sourceKind`s fail closed as **Not covered**. That ledger is not a row in this historical matrix.
 
 The eight actual routes include Applications, Map, Endpoints, Data Health, Setup, Help, Device and Impact. `explore` and `admin` are aliases; `dependency_map` is a legacy path. The six newer feature families are incident comparisons, maintenance, dependency drift, cases, business ownership and connected journeys. Their live-source and deployment limits are explicitly retained in the matrix. Every saved-search stanza and KV collection found in the app defaults has its own row; each scheduled search ships disabled. Optional processors and source integrations need their own real-runtime qualification.
 

@@ -1244,6 +1244,25 @@
       "probeMacro": ""
     },
     {
+      "id": "protocol_ai_fabric",
+      "readinessImpact": "optional_evidence",
+      "label": "Protocol lens: AI Fabric & RDMA",
+      "healthNames": ["Protocol lens: AI Fabric & RDMA"],
+      "indexMacros": [],
+      "qualitySources": [],
+      "evidence": ["protocol"],
+      "cadenceSeconds": 300,
+      "staleAfterSeconds": 1800,
+      "quiet": true,
+      "minimumContract": 1,
+      "selectable": true,
+      "derivedFrom": [],
+      "contract": null,
+      "observerKinds": [],
+      "requiredFields": ["device", "sourceKind"],
+      "probeMacro": ""
+    },
+    {
       "id": "juniper_traffic",
       "readinessImpact": "optional_evidence",
       "label": "Juniper SRX firewall traffic (juniper:junos:firewall)",

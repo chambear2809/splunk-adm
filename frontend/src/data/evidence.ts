@@ -57,6 +57,7 @@ export type ProtocolSource =
   | "protocol_remote_sase"
   | "protocol_wireless_rf"
   | "protocol_evpn_overlay"
+  | "protocol_ai_fabric"
   | "protocol_stream_readiness"
   | "protocol_traffic_mix";
 export type OptionalSource =

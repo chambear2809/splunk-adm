@@ -1,0 +1,2 @@
+{"_time":1732752420,"host":"ufm.lab.example","sourcetype":"otel:metrics","sourceKind":"nvidia_ufm","device":"ib-switch-01","port":"12","rail":"12","xmit_wait":1800,"symbol_errors":6,"vl15_dropped":2,"link_downed":1,"rcv_errors":0,"metric_name":"PortXmitWaitExtended"}
+{"_time":1732752480,"host":"ufm.lab.example","sourcetype":"otel:metrics","sourceKind":"nvidia_ufm","device":"ib-switch-02","port":"3","rail":"3","xmit_wait":0,"symbol_errors":0,"vl15_dropped":0,"link_downed":0,"metric_name":"PortXmitWaitExtended"}

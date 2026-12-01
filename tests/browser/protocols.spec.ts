@@ -75,7 +75,7 @@ test.describe("Protocol Lens UX contract", () => {
       { width: 1440, height: 900 },
       { width: 1280, height: 800 },
     ] as const) {
-      test(`hub renders standalone Multicast and 20 lens cards without overflow (${viewport.width}x${viewport.height} ${theme})`, async ({
+      test(`hub renders standalone Multicast and 21 lens cards without overflow (${viewport.width}x${viewport.height} ${theme})`, async ({
         page,
       }) => {
         await page.setViewportSize(viewport);
@@ -106,8 +106,9 @@ test.describe("Protocol Lens UX contract", () => {
         await expect(
           page.getByTestId("protocol-card-evpn_overlay"),
         ).toBeVisible();
+        await expect(page.getByTestId("protocol-card-ai_fabric")).toBeVisible();
         const cards = page.locator('[data-testid^="protocol-card-"]');
-        await expect(cards).toHaveCount(21);
+        await expect(cards).toHaveCount(22);
         const verdict = page.getByTestId("protocol-verdict");
         await expect(verdict).toBeVisible();
         const box = await verdict.boundingBox();
@@ -486,6 +487,7 @@ test.describe("Protocol Lens UX contract", () => {
     "remote_sase",
     "wireless_rf",
     "evpn_overlay",
+    "ai_fabric",
   ] as const) {
     for (const theme of ["light", "dark"] as const) {
       test(`Wave 4 ${lens} lens meets UX contract at 1280x800 (${theme})`, async ({
@@ -606,7 +608,7 @@ test.describe("Protocol Lens UX contract", () => {
     await page.goto(
       "/tests/browser/protocols.html?scenario=hub_live&theme=light",
     );
-    await expect(page.getByText("1/20 configured")).toBeVisible();
+    await expect(page.getByText("1/21 configured")).toBeVisible();
     const mountSearches = await page.evaluate(
       () =>
         (window as unknown as { __protocolHarnessSearches?: string[] })

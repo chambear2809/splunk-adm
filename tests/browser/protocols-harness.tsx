@@ -127,6 +127,12 @@ import {
   normalizeEvpnOverlayRow,
   resolveEvpnOverlayThresholds,
 } from "../../frontend/src/protocols/lenses/evpn_overlay/adapter";
+import { AiFabricLensPage } from "../../frontend/src/protocols/lenses/ai_fabric/AiFabricLensPage";
+import {
+  buildAiFabricAnalysis,
+  normalizeAiFabricRow,
+  resolveAiFabricThresholds,
+} from "../../frontend/src/protocols/lenses/ai_fabric/adapter";
 import {
   AdjacencyOverlay,
   CopyableIp,
@@ -2916,6 +2922,109 @@ function EvpnOverlayShowcase() {
   );
 }
 
+function AiFabricShowcase() {
+  const [view, setView] = useState<ProtocolViewMode>(
+    params.get("view") === "matrix" ? "matrix" : "overview",
+  );
+  const [scope, setScope] = useState("lab:dc1");
+  const [selectedItem, setSelectedItem] = useState<string | undefined>();
+  const thresholds = resolveAiFabricThresholds();
+  const events = [
+    {
+      _time: EARLIEST + 60,
+      host: "hf-collector-01.example",
+      sourcetype: "cisco:dc:hyperfabric:performance",
+      fabric: "hf-ai-pod1",
+      device: "hf-leaf-01",
+      interface: "Ethernet1/8",
+      rail: "rail-a",
+      pfc_watchdog: 3,
+      fec_uncorrected: 12,
+      signature: "PFC_WATCHDOG",
+    },
+    {
+      _time: EARLIEST + 120,
+      host: "198.18.131.3",
+      sourcetype: "cisco:ios",
+      device: "198.18.131.3",
+      interface: "Ethernet1/49",
+      rail: "Ethernet1/49",
+      mnemonic: "PFC_WATCHDOG_QUEUE_SHUT",
+      pfc_watchdog: 1,
+      descr: "%QOS-2-PFC_WATCHDOG_QUEUE_SHUT: PFC watchdog queue shut",
+    },
+    {
+      _time: EARLIEST + 180,
+      host: "hf-collector-01.example",
+      sourcetype: "cisco:dc:hyperfabric:notification",
+      fabric: "hf-ai-pod1",
+      device: "hf-leaf-02",
+      rail: "rail-b",
+      signature: "NODE_UP",
+    },
+  ]
+    .map((r) => normalizeAiFabricRow(r, "cisco_ai_fabric", thresholds))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+    .map((event) => ({ event, indexName: "cisco_dc" }));
+  const initialResult = buildAiFabricAnalysis({
+    events,
+    thresholds,
+    earliest: EARLIEST,
+    latest: NOW,
+    outcomes: [
+      {
+        source: "protocol_ai_fabric",
+        profile: "ai-dc1",
+        state: "complete",
+      },
+    ],
+    capped: false,
+    coveredSignals: {
+      rdma: false,
+      pfcWatchdog: true,
+      fec: true,
+      rail: false,
+    },
+  });
+  return (
+    <AiFabricLensPage
+      live={false}
+      theme={theme}
+      scope={scope}
+      scopes={["lab:dc1"]}
+      earliest={EARLIEST}
+      latest={NOW}
+      view={view}
+      selectedItem={selectedItem}
+      configuration={{
+        profiles: [
+          {
+            id: "ai-dc1",
+            source: "protocol_ai_fabric",
+            lens: "ai_fabric",
+            scope: "lab:dc1",
+            index: "cisco_dc",
+            observer: "hf-collector-01",
+            validFrom: EARLIEST - 3600,
+            validUntil: NOW + 3600,
+            extra: { sourceKind: "cisco_ai_fabric" },
+          },
+        ],
+        fingerprint: "ai-fp",
+      }}
+      initialResult={initialResult}
+      skipConfigRecheck
+      onBackToHub={() => {}}
+      onRefreshConfig={() => {}}
+      onChangeParams={(patch) => {
+        if (patch.scope) setScope(patch.scope);
+        if (patch.view) setView(patch.view);
+        if ("item" in patch) setSelectedItem(patch.item);
+      }}
+    />
+  );
+}
+
 function HubLiveShowcase() {
   const client = {
     search: async (opts: { search: string }) => {
@@ -3008,6 +3117,8 @@ createRoot(document.getElementById("adm-root")!).render(
         <WirelessRfShowcase />
       ) : scenario === "evpn_overlay" ? (
         <EvpnOverlayShowcase />
+      ) : scenario === "ai_fabric" ? (
+        <AiFabricShowcase />
       ) : (
         <SampleLensShowcase />
       )}

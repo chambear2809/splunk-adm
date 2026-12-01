@@ -217,6 +217,8 @@ clusterReceiver:
 
 ---
 
+The **AI Fabric & RDMA** lens (`ai_fabric`) also has opt-in Prometheus jobs for GPU host `rdma_exporter` and NVIDIA UFM Telemetry. Those `sourceKind`s stay **Not covered** until live readback; see [protocol-ai-fabric](protocol-ai-fabric.md).
+
 ## 4. Prometheus Scrape Configs (FRR / BIRD / MetalLB / CoreDNS / Envoy) with Cardinality Limits
 
 Use `prometheus` receiver (or Target Allocator) with explicit `metric_relabel_configs` to drop high-cardinality or sensitive labels (`qname`, `client_ip`, `src_ip`, `pod_ip`, `http_url`, `uri_query`, `trace_id`, `span_id`) and bound series explosion before Splunk HEC ingestion.

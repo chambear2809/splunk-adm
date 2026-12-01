@@ -218,6 +218,7 @@ Protocol lens synthetic fixtures live outside `fixtures/raw/` under `fixtures/pr
 - [remote_sase](../protocols/remote_sase/FIELDS.md) (Umbrella, Zscaler, ASA VPN, GlobalProtect, NVM)
 - [wireless_rf](../protocols/wireless_rf/FIELDS.md) (Meraki packet loss, Catalyst Center client health, 9800 WLC)
 - [evpn_overlay](../protocols/evpn_overlay/FIELDS.md) (Cisco Streaming MDT `yang_grpc` + OpenConfig EVPN `| mstats`)
+- [ai_fabric](../protocols/ai_fabric/FIELDS.md) (Hyperfabric + SC4S QOS/PFC watchdog; opt-in GPU NIC RDMA / NVIDIA UFM / OpenConfig gNMI `| mstats`, unqualified)
 
 Unextracted OTel collector metrics (UNQUALIFIED until live readback): [otel-gnmi](../otel-gnmi/FIELDS.md), [otel-network](../otel-network/FIELDS.md) (`cisco_os`, OBI eBPF, `k8s_events`, Prometheus FRR/CoreDNS, `ptp`/`ntp`/`chrony`). Protocol-lens `sourceKind`s for those collectors fail closed as **Not covered** and never invent searches.
 

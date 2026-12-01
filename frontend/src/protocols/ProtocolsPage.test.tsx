@@ -12,7 +12,7 @@ import { PROTOCOL_LENSES } from "./registry";
 import type { ProtocolLensId, ProtocolLensSummary } from "./shared/contract";
 
 describe("ProtocolsPage hub landing", () => {
-  it("renders Multicast standalone card and all 20 protocol lens cards without auto-searching", () => {
+  it("renders Multicast standalone card and all 21 protocol lens cards without auto-searching", () => {
     const search = vi.fn();
     const client: SearchClient = { search };
     const html = renderToStaticMarkup(

@@ -1030,6 +1030,7 @@ EXPECTED_PROTOCOL_LENS_IDS: frozenset[str] = frozenset(
         "remote_sase",
         "wireless_rf",
         "evpn_overlay",
+        "ai_fabric",
     }
 )
 PROTOCOL_OPERATOR_GUIDES: frozenset[str] = frozenset(

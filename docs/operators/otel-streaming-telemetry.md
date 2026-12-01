@@ -3,7 +3,7 @@
 Application Atlas supports optional OpenConfig streaming telemetry from the **Splunk Distribution of OpenTelemetry Collector (`splunk-otel-collector` v0.163.1+)** via two streaming receivers:
 
 1. **OpenConfig gNMI (`gnmi` receiver — dial-in and `gnmireverse` dial-out)** for multi-vendor interface health, optical transceiver DOM, BGP neighbor state, and QoS output queues.
-2. **Cisco Streaming MDT (`yang_grpc` receiver)** for Cisco IOS-XE / NX-OS / IOS-XR dial-out Model-Driven Telemetry (MDT).
+2. **Cisco Streaming MDT (`yang_grpc` receiver)** for Cisco IOS-XE / NX-OS / IOS-XR dial-out Model-Driven Telemetry (MDT). The **AI Fabric & RDMA** protocol lens (`ai_fabric`) also consumes `yang_grpc` and OpenConfig gNMI QoS/FEC paths behind fail-closed schema flags; see [protocol-ai-fabric](protocol-ai-fabric.md).
 
 > **UI & Search Wiring Status:** `attachGnmiExtendedContext()`, `buildGnmiMstatsSearch()`, `buildGnmiMstatsSearchJob()`, and `buildGnmiEventSearch()` (`frontend/src/trace/gnmi/`) are **library/lab-verified only** with **no production UI caller yet**. In production Path Trace (`usePathTrace.ts` `assembleScopedTrace`), only `attachGnmiContext()` (interface context) runs over rows already returned by `adm_path_trace`, while `adm_path_trace_gnmi_context(3)` ships inert (`makeresults | where 1=0`) and `adm_index_otel_metrics` ships fail-closed (`index=unconfigured_optional`). `TraceView.tsx` does not yet render `gnmiTelemetry` BGP, DOM, or QoS queue panels.
 

@@ -44,7 +44,7 @@ Use the ranked sample to prioritize inspection. Capture the sorted table with th
 
 ## Is it a transport, TLS, routing, or application issue? (Protocols hub)
 
-Open **Protocols** to see **Multicast / IGMP** alongside 20 scoped, on-demand protocol workbenches (zero searches run on page load). Click **Load traffic mix** for an on-demand protocol and IPv4/IPv6 share breakdown, then open the lens matching the symptom:
+Open **Protocols** to see **Multicast / IGMP** alongside 21 scoped, on-demand protocol workbenches (zero searches run on page load). Click **Load traffic mix** for an on-demand protocol and IPv4/IPv6 share breakdown, then open the lens matching the symptom:
 
 - **TCP Health & TLS** for Client vs Server RTT p95, retransmits, resets, and expired or legacy TLS posture (`stream:tcp`, or truthful **Not covered** NetFlow fallback).
 - **Routing Control Plane**, **L2 Control Plane**, **Interface & Link Health**, **State-Change Timeline**, and **EVPN Overlay** for BGP/OSPF/BFD adjacencies, STP/LACP/LLDP state, admin/oper link mismatches and windowed RMON deltas, deduplicated switch faults/syslog, and VXLAN EVPN NVE/VNI/BGP from Streaming MDT (`yang_grpc`) when configured.

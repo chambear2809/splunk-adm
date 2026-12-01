@@ -137,6 +137,34 @@ function optionVariantsFor(moduleKey, fn, base) {
   if (moduleKey === 'evpn_overlay' && fn === 'buildEvpnTrendSpl') {
     return [{ tag: 'entity=leaf-101', extra: { entityValues: ['leaf-101'] } }];
   }
+  if (moduleKey === 'ai_fabric' && fn === 'buildAiFabricMetricsSummarySpl') {
+    return [
+      'gpu_nic_rdma',
+      'nvidia_ufm',
+      'sonic_gnmi',
+      'third_party_ai',
+      'cisco_ai_fabric',
+    ].map((sourceKind) => ({
+      tag: `sourceKind=${sourceKind}`,
+      extra: { sourceKind },
+    }));
+  }
+  if (moduleKey === 'ai_fabric' && fn === 'buildAiFabricRawEventsUrl') {
+    return [
+      {
+        tag: 'cisco',
+        extra: { sourceKind: 'cisco_ai_fabric', device: 'leaf-101' },
+      },
+      {
+        tag: 'rdma',
+        extra: { sourceKind: 'gpu_nic_rdma', device: 'gpu-n01' },
+      },
+      {
+        tag: 'ufm',
+        extra: { sourceKind: 'nvidia_ufm', device: 'ib-switch-01' },
+      },
+    ];
+  }
   if (moduleKey === 'optics_hardware' && fn === 'buildOpticsSc4snmpSummarySpl') {
     return [
       { tag: 'mib=entity,order=asc', extra: { ciscoEntityMib: false, rankOrder: 'asc' } },
