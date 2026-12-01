@@ -6,6 +6,7 @@ Choose the script for your audience:
 - [Splunk sales engineers](SPLUNK_SE.md): a 25-minute evidence, search-contract and operations walkthrough, including endpoint/DNS behavior.
 
 - [Live lab scenarios](LIVE_LAB_SCENARIOS.md): click-through links into real lab data on Splunk Cloud (traces, contract deny, vPC failover, pod reschedule, device, impact, map, collector gap). Needs VPN and a lab login.
+- Live Enterprise 10.6.1.1 validation lab records (NX-OS, FTD, Kubernetes, multicast/LLDP, and 11 protocol lenses): [validation run status](../validation/RUN_STATUS.md), [troubleshooting lab ledger](../validation/TROUBLESHOOTING_LAB_LEDGER.md), and [multicast qualification](../multicast-source-qualification.md).
 
 The two scripts above use repository synthetic data. They require no customer credentials, Splunk installation, collector changes or lab lifecycle. Prepare and rehearse before the meeting; these are demonstrations of behavior, not source or deployment qualification.
 
@@ -38,7 +39,7 @@ Before presenting:
 1. Open your script and start bookmark in separate tabs. Confirm the synthetic label and expected application scope.
 2. Rehearse the Find query, map, Details and export menu. Download one sample export locally if you intend to show its contents.
 3. If using endpoint/DNS, start the second server below and rehearse its separate bookmark. It is not one of the captured map scenarios.
-4. Keep [qualification status](../ATLAS_FINAL_QUALIFICATION.md), [Cisco source limits](../CISCO_NETWORKING_QUALIFICATION.md) and [DNS qualification](../DNS_EVIDENCE_QUALIFICATION.md) available for technical questions.
+4. Keep [support matrix](../operators/SUPPORT_MATRIX.md), [qualification status](../ATLAS_FINAL_QUALIFICATION.md), [validation run status](../validation/RUN_STATUS.md), [Cisco source limits](../CISCO_NETWORKING_QUALIFICATION.md) and [DNS qualification](../DNS_EVIDENCE_QUALIFICATION.md) available for technical questions.
 
 ## Optional endpoint and DNS segment — 5 minutes
 

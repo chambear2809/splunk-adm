@@ -18,7 +18,7 @@
 
 ![Application map for frontend with sources, entry points, services and dependencies; one red blocked line to orders-db-01](docs/screenshots/readme/03-app-map.png)
 
-**4. Troubleshoot a blocked flow.** Pinpoint where it was dropped and why: ACI contract (ACL log, live-validated) or Kubernetes policy (Hubble drop; lab-tested only).
+**4. Troubleshoot a blocked flow.** Pinpoint where it was dropped and why: ACI contract (ACL log, live-validated), Secure Firewall (FTD eStreamer, live-validated), or Kubernetes policy (Hubble drop; controlled lab test).
 
 ![Map with trace strip showing leaf-103 Blocked tcp/5432 by ACI contract, and hop details](docs/screenshots/readme/04-blocked.png)
 
@@ -76,12 +76,29 @@ The expanded workbenches cover streaming overlay telemetry (**EVPN Overlay**), o
 
 ## Verified on a live lab
 
-Splunk Cloud 10.6 + ACI 6.1 + vSphere VDS + UCS fabric interconnects + Kubernetes, November 2026.
+Application Atlas has been validated across two live Cisco/Splunk lab environments in November 2026, alongside synthetic Splunk Enterprise 10.6.0.5 lab qualification (standalone, V2 cutover, and bounded three-member SHC).
+
+### 1. ACI + Splunk Cloud 10.6 lab (November 4, 2026)
+
+Splunk Cloud 10.6 + Cisco ACI 6.1 + vSphere VDS + UCS fabric interconnects + Kubernetes.
 
 ![Live trace microk8s to Atlas-Test: VM, VDS nyc-vmm, inferred 2 FIs, 2 leaves, inferred 2 FIs, VDS, VM](docs/screenshots/readme/07-live-trace.png)
 
-- [Live lab click-through scenarios](docs/demos/LIVE_LAB_SCENARIOS.md): trace, L3Out, contract deny, vPC failover, pod reschedule, impact, collector gap.
-- [Live change scenarios and findings](docs/operators/LIVE_SCENARIOS.md).
+- **Verified live (28 distinct links / 31 browser checks):** VM-to-VM traces across VDS, inferred UCS FIs, and observed vPC leaves; L3Out trace; ACI contract deny and rollback (`acllog`); vPC member failover narrowing to the surviving leaf; Kubernetes pod reschedule across nodes; leaf and ESXi Device pages; redundancy-aware Impact (leaf, FI, host, dual-leaf, and vPC what-if); 15m and 24h summary-backed application maps; collector-outage gap detection; and same-host L2 vs. routed hairpin paths.
+- Records: [Live lab click-through scenarios](docs/demos/LIVE_LAB_SCENARIOS.md) · [Live change scenarios and findings](docs/operators/LIVE_SCENARIOS.md).
+
+### 2. NX-OS + Secure Firewall + Kubernetes lab (Splunk Enterprise 10.6.1.1, November 20–27, 2026)
+
+Splunk Enterprise 10.6.1.1 (with Enterprise Security 8.8.0) + Cisco Nexus 9000 / SmartSwitch (NX-OS 10.6, Cisco DC Networking TA 2.0.10, Stream NetFlow & scoped wire capture) + Cisco Secure Firewall (FMC/FTD eStreamer) + VMware vSphere + Kubernetes (Cilium/Hubble & MicroK8s with OTel traces) + SC4S 3.49.0.
+
+| Area | What was verified live | Explicit boundary / not yet live-verified |
+| --- | --- | --- |
+| **Protocol workbenches (11 lenses)** | Read-only viewer verification of **TCP Health & TLS** (`stream:tcp` RTT/resets/TLS cert expiry + `stream:netflow` fallback), **DNS Operations** (`stream:dns`), **Routing Control Plane** (78/78 BGP + OSPF sessions via DCN DME), **L2 Control Plane** (176/176 STP/LACP/LLDP entities via DCN DME), **Interface & Link Health** (link state + RMON counters across 6 Nexus switches), **QoS/DSCP & ICMP**, **Blocked Traffic & Drops** (FTD eStreamer), **Endpoint Mobility & ARP** (ND endpoints + `stream:arp`), **HTTP & DB Transactions** (live `otel:traces` HTTP + MySQL with zero SQL text projected), **State-Change Timeline** (NX-OS DME `faultInst` + SC4S `cisco:ios` & syslog), and **Management-Plane Hygiene**. | **Enterprise L7**, **Load Balancer Pool Health**, the 7 newer expansion lenses (**WAN Tunnels**, **Fabric Congestion**, **Optics Hardware**, **Network Access**, **Remote / SASE**, **Wireless RF**, **EVPN Overlay**), and opt-in OTel `cisco_os` / `gnmi` / `k8s_events` / `coredns` / `clock_sync` feeds are lab/synthetic-verified only and stay fail-closed **Not covered** until live readback. |
+| **Multicast & LLDP sources** | Indexed Stream 8.1.7 IGMPv2/v3 + IPFIX cohort matching exact wire packet/byte counts; NX-OS VXLAN underlay `(S,G)` forwarding-tree replay (4 supported links, 2 unresolved `nve1` boundaries); NX-API DME `lldpAdjEp` vs. gNMI (`gnmic → OTLP → Splunk OTel`) parity across 33 neighbors. | Point-in-time cohort replay and collection spikes; continuous multicast forwarding collection and unequal IGMPv3 source-list layouts remain to be qualified per deployment. |
+| **Multi-tier path, firewall & Kubernetes** | Controlled FTD allow / block / restore with native eStreamer PAT attribution; SmartSwitch DPU path capture; continuous Hubble relay forwarder & controlled `POLICY_DENIED` verdict; traced MicroK8s / Sock Shop service calls (`otel:traces`); Nexus spine/leaf/CDP flow correlation. | Bounded scenario evidence with explicit hop gaps retained where telemetry is absent; full continuous end-to-end automated correlation remains open. |
+| **Platform, RBAC & settings** | Live stack upgrade (`9.4.3 → 10.2.9 + ES 8.8 → 10.6.1.1`), bounded read-only UI rendering, `adm_viewer` / `adm_investigate` capability denials, and atomic single-namespace settings compare-and-swap (`200`/`409`). | All 24 Atlas scheduled jobs remained disabled; full installed qualification on 10.6.1.1 (writes, Web/CSRF, Cases, Baselines, recovery) remains pending. |
+
+- Records: [Validation run status](docs/validation/RUN_STATUS.md) · [Troubleshooting lab ledger](docs/validation/TROUBLESHOOTING_LAB_LEDGER.md) · [Qualification coverage matrix](docs/validation/COVERAGE.md) · [Multicast source qualification](docs/multicast-source-qualification.md) · [LLDP source qualification](docs/lldp-source-qualification.md) · [Per-lens validation notes](docs/operators/README.md#protocol-analysis-workbenches).
 
 ## Data sources
 
@@ -127,7 +144,8 @@ Presenter scripts: [networking SE](docs/demos/NETWORKING_SE.md) · [Splunk SE](d
 | Area | Status |
 | --- | --- |
 | Splunk Enterprise 10.6.0.5 | Lab-qualified with synthetic data (standalone, V2 migration, bounded SHC) |
-| Splunk Cloud 10.6 | Live lab validation of read-only views, 2026-11; Setup writes, Cases, Baselines and recovery refuse Cloud |
+| Splunk Enterprise 10.6.1.1 | Live validation lab (read-only views, 11 protocol lenses, multicast/LLDP spikes, bounded settings CAS, 2026-11); full installed qualification pending |
+| Splunk Cloud 10.6 | Live lab validation of read-only views (2026-11); Setup writes, Cases, Baselines and recovery refuse Cloud |
 | Production capacity, customer pilots, Splunk Cloud app vetting | Not yet qualified |
 
 Details: [support matrix by feature and platform](docs/operators/SUPPORT_MATRIX.md) · [qualification evidence and limits](docs/ATLAS_FINAL_QUALIFICATION.md) · [optional integrations](docs/OPTIONAL_INTEGRATIONS_QUALIFICATION.md).

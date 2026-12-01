@@ -74,3 +74,8 @@ Unknown keys or out-of-range values fail closed at profile validation time.
    - sFlow PHY: `index=<index> sourcetype="stream:sflow" (dot3_stats_fcs_errs=* OR dot3_stats_symbol_errors=*) | head 5 | table _time host interface_name dot3_stats_fcs_errs dot3_stats_symbol_errors`
 2. Open **Application Atlas → Protocols → Interface & Link Health**, select the configured scope and UTC window, and click **Investigate**.
 3. Confirm `24h`/`7d` window presets appear only for metrics-only (`sc4snmp_metrics`) scopes, missing directions display **Not covered**, and `arista_telemetry` reports `not_covered` while unqualified.
+
+## PseudoCo Live Validation
+
+- **Verdict:** **Live verified** (Link state + RMON counters via Cisco DCN 2.0.10 DME); `sc4snmp_metrics`, `catalyst_interface`, `meraki_switch`, `sflow_phy`, `arista_telemetry`, `cisco_os`, and `gnmi` remain **unverified live**.
+- **Observed (as `se_demo_readonly`, scope `pseudoco-dc1`):** Bounded `_index_earliest`/`_index_latest` DME snapshot queries (`| head 2056` with earliest/latest edge dedupe for RMON counters plus bounded `dme_state` fallback for `l1PhysIf`/`ethpmPhysIf`) surface both admin/oper link state and RMON counters across all 6 Nexus switches (`206` interfaces inspected, real `admin up / oper down` mismatches flagged with natural interface sorting `eth1/1`..`eth1/9`, `eth1/10`..`eth1/20` in Overview and Matrix). Filtering by **Device** and **Interface** isolates a single port (`1 of 1`) below the row cap.
