@@ -56,6 +56,8 @@ export function RoutingScopeSelect({
   const unlisted = isUnlistedScope(state, value);
   const empty = state.status === "ready" && options.length === 0;
   const filterable = !compact && options.length > SCOPE_FILTER_THRESHOLD;
+  const scopeSummary =
+    "Routing scope: one non-overlapping IP address space (typically a VRF or fabric).";
   const hint =
     state.status === "error"
       ? "Routing scope list unavailable; enter a mapped scope."
@@ -73,7 +75,7 @@ export function RoutingScopeSelect({
       placeholder={compact ? label : undefined}
       required={required}
       commitOnBlur={commitOnBlur}
-      title={hint}
+      title={hint ?? scopeSummary}
       describedBy={hint && !compact ? hintId : undefined}
       className={className}
     />
@@ -89,7 +91,7 @@ export function RoutingScopeSelect({
           ? "This linked scope is not in the mapped scope list."
           : empty
             ? "An administrator maps observers to routing scopes in Setup."
-            : undefined
+            : scopeSummary
       }
       value={value}
       required={required}

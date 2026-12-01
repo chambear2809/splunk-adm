@@ -25,6 +25,13 @@ export function HelpPage() {
           Setup (index macros, observer mapping, deployment expectations) and
           data health. Unmapped observers stay isolated until mapped.
         </dd>
+        <dt>Routing scope</dt>
+        <dd>
+          An administrator-defined name for one non-overlapping IP address space
+          — typically a VRF, tenant, or fabric. Atlas only correlates IPs,
+          endpoints, and flows within the same scope so reused private addresses
+          never merge.
+        </dd>
       </dl>
       <h2>Collectors Atlas reads</h2>
       <p>

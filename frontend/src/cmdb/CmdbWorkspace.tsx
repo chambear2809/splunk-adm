@@ -109,7 +109,15 @@ export function CmdbWorkspace({
   scopeSuggestions = [],
   now = () => Date.now() / 1000,
 }: CmdbWorkspaceProps) {
-  const [scope, setScope] = useState("");
+  const [scope, setScope] = useState(() =>
+    scopeSuggestions.length === 1 ? scopeSuggestions[0] : "",
+  );
+  const autoSelectedScope = useRef(scopeSuggestions.length === 1);
+  useEffect(() => {
+    if (autoSelectedScope.current || scopeSuggestions.length !== 1) return;
+    autoSelectedScope.current = true;
+    setScope((current) => current || scopeSuggestions[0]);
+  }, [scopeSuggestions]);
   const [days, setDays] = useState<number>(7);
   const [batchSize, setBatchSize] = useState(ITSI_BATCH_DEFAULT);
   const [loading, setLoading] = useState(false);
@@ -320,6 +328,7 @@ export function CmdbWorkspace({
           <input
             value={scope}
             list="cmdb-scope-suggestions"
+            title="Routing scope: one non-overlapping IP address space (typically a VRF or fabric)."
             spellCheck={false}
             onChange={(event) => setScope(event.target.value.trim())}
             aria-invalid={!!scopeError}

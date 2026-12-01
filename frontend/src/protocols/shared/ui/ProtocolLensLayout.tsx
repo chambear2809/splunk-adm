@@ -479,6 +479,7 @@ export function ProtocolLensLayout<
               value={scope}
               onChange={(e) => onScopeChange(e.target.value)}
               aria-label="Scope"
+              title="Routing scope: one non-overlapping IP address space (typically a VRF or fabric)."
               data-pl-data="true"
             >
               {scopes.map((s) => (

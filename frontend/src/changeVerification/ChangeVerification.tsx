@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, RefreshCw, X } from "lucide-react";
+import { singleScope, useRoutingScopes } from "../data/routingScopes";
 import type { SearchClient } from "../data/searchClient";
 import { downloadBlob } from "../download";
 import { traceURL } from "../pages/ExploreTools";
@@ -282,6 +283,18 @@ export function ChangeVerification({
 }) {
   const api = useMemo(() => store ?? new AssertionClient(), [store]);
   const [scopeText, setScopeText] = useState(pageScope);
+  const mappedScopes = useRoutingScopes(open && live && editableScope);
+  const autoSelectedScope = useRef(false);
+  useEffect(() => {
+    if (!editableScope || !pageScope) return;
+    setScopeText((current) => current || pageScope);
+  }, [editableScope, pageScope]);
+  const preselectScope = singleScope(mappedScopes, scopeText);
+  useEffect(() => {
+    if (!editableScope || !preselectScope || autoSelectedScope.current) return;
+    autoSelectedScope.current = true;
+    setScopeText((current) => current || preselectScope);
+  }, [editableScope, preselectScope]);
   const scope = editableScope ? scopeText : pageScope;
   const [doc, setDoc] = useState<AssertionsDocument>();
   const [storeNote, setStoreNote] = useState<string>();
@@ -486,6 +499,7 @@ export function ChangeVerification({
               <input
                 className="atlas-input"
                 value={scopeText}
+                title="Routing scope: one non-overlapping IP address space (typically a VRF or fabric)."
                 onChange={(e) => setScopeText(e.target.value)}
                 autoComplete="off"
               />

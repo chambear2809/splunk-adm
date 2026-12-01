@@ -4,7 +4,9 @@ import {
   evidenceConfigClient,
   type EvidenceConfigClient,
 } from "../data/evidenceConfig";
+import { useRoutingScopes } from "../data/routingScopes";
 import type { SearchClient } from "../data/searchClient";
+import { RoutingScopeSelect } from "../RoutingScopeSelect";
 import { downloadBlob } from "../download";
 import {
   DEFAULT_RULES,
@@ -176,6 +178,7 @@ export function MigrationPlannerPage({
   initialSeeds?: string;
 }) {
   const [scope, setScope] = useState(initialDataset?.selection.scope ?? "");
+  const verifiedScopes = useRoutingScopes(live, "verified");
   const [preset, setPreset] = useState<string>("7d");
   const [seedText, setSeedText] = useState(initialSeeds);
   const [rules, setRules] = useState<PlannerRules>(DEFAULT_RULES);
@@ -428,15 +431,15 @@ export function MigrationPlannerPage({
           void load();
         }}
       >
-        <label>
-          Verified routing scope
-          <input
-            aria-label="Verified routing scope"
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
-            required
-          />
-        </label>
+        <RoutingScopeSelect
+          showLabel
+          label="Verified routing scope"
+          value={scope}
+          onChange={setScope}
+          state={verifiedScopes}
+          onRetry={verifiedScopes.retry}
+          required
+        />
         <label>
           Window
           <select

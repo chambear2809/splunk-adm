@@ -26,6 +26,20 @@ describe("CMDB workspace", () => {
     expect(html).not.toContain("Removed");
   });
 
+  it("prepopulates the routing scope when only one suggestion is available", () => {
+    const html = renderToStaticMarkup(
+      <CmdbWorkspace
+        client={client}
+        catalog={[]}
+        readAssetConfig={async () => undefined}
+        scopeSuggestions={["shop-prod"]}
+      />,
+    );
+    expect(html).toContain('value="shop-prod"');
+    expect(html).toContain("typically a VRF or fabric");
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Run reconciliation/);
+  });
+
   it("does not load the optional bundle until the disclosure is opened", () => {
     const html = renderToStaticMarkup(
       <CmdbSection client={client} catalog={[]} />,

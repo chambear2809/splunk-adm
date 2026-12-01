@@ -706,6 +706,7 @@ export function MulticastPage({
               <select
                 value={scope}
                 onChange={(event) => editWindow(setScope, event.target.value)}
+                title="Routing scope: one non-overlapping IP address space (typically a VRF or fabric)."
                 required
               >
                 <option value="">Select a scope</option>

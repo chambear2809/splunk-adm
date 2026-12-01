@@ -99,7 +99,9 @@ adm_summary_index_v2_name adm_summary_v2
 
 ### Routing scope lookup
 
-Populate the `adm_observer_scope` KV lookup (fields `observer_kind,observer,scope,cluster`) as an administrator. Its collection and lookup allow all roles to read and only `admin`/`sc_admin` to write, including REST and `outputlookup`. Normalize `observer_kind` and `observer` to lowercase; retain the scope/cluster values. For an existing installation, manually run the disabled administrator migration search as described in the [one-time CSV migration](../UPGRADES.md#one-time-csv-to-kv-scope-migration) before enabling searches. The old CSV is no longer live configuration. IP identities only join within one scope, so every observer of the same routing domain needs the same `scope` value. Example for one ACI VRF:
+A **routing scope** is an administrator-defined label for one non-overlapping IP address space — typically a VRF, tenant, or fabric (for example `shop-prod` or `dc1-vrf-app`). Atlas only joins IP identities, endpoints, and flows within the same scope, so reused RFC 1918 addresses in different VRFs or fabrics never collide.
+
+Populate the `adm_observer_scope` KV lookup (fields `observer_kind,observer,scope,cluster`) as an administrator. Its collection and lookup allow all roles to read and only `admin`/`sc_admin` to write, including REST and `outputlookup`. Normalize `observer_kind` and `observer` to lowercase; retain the scope/cluster values. For an existing installation, manually run the disabled administrator migration search as described in the [one-time CSV migration](../UPGRADES.md#one-time-csv-to-kv-scope-migration) before enabling searches. The old CSV is no longer live configuration. Every observer of the same routing domain (NetFlow exporters, APIC/NX-OS, vCenter/VDS, Kubernetes, FTD) needs the same `scope` value. Example for one ACI VRF:
 
 ```csv
 observer_kind,observer,scope,cluster

@@ -44,6 +44,7 @@ describe("RoutingScopeSelect", () => {
   it("lists loaded scopes in a native select", () => {
     const html = render(ready("dmz", "fabric-a"), "dmz");
     expect(html).toContain("Choose a routing scope");
+    expect(html).toContain("typically a VRF or fabric");
     expect(html).toContain('<option value="dmz" selected="">dmz</option>');
     expect(html).toContain('<option value="fabric-a">fabric-a</option>');
     expect(html).not.toContain("not in mapped list");
