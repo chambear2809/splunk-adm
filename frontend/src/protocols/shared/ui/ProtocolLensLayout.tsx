@@ -325,7 +325,8 @@ export function ProtocolLensLayout<
     );
     return fromRow.map((item) => {
       const pre = precollected.get(item.id);
-      if (pre && pre.value !== undefined) return pre;
+      if (pre && (pre.value !== undefined || pre.status !== undefined))
+        return pre;
       return item;
     });
   };

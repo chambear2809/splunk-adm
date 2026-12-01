@@ -1118,8 +1118,14 @@ export function collectExtraMetricValues(
 function formatSmallDecimal(value: number): string {
   const abs = Math.abs(value);
   if (abs === 0 || Number.isInteger(value)) return String(value);
+  if (abs < 0.0001) return value < 0 ? ">-0.0001" : "<0.0001";
   if (abs < 0.1) return Number(value.toPrecision(2)).toString();
   return value.toFixed(1);
+}
+
+function formatSignedDurationMs(ms: number): string {
+  if (ms < 0) return `-${formatDurationMs(Math.abs(ms))}`;
+  return formatDurationMs(ms);
 }
 
 export function formatExtraMetricValue(
@@ -1136,19 +1142,23 @@ export function formatExtraMetricValue(
     case "percent": {
       const abs = Math.abs(value);
       const text =
-        abs > 0 && abs < 0.1
-          ? Number(value.toPrecision(2)).toString()
-          : abs > 0 && abs < 10
-            ? value.toFixed(1)
-            : String(Math.round(value));
+        abs > 0 && abs < 0.01
+          ? value < 0
+            ? ">-0.01"
+            : "<0.01"
+          : abs > 0 && abs < 0.1
+            ? Number(value.toPrecision(2)).toString()
+            : (abs > 0 && abs < 10) || (abs > 99 && abs < 100)
+              ? value.toFixed(1)
+              : String(Math.round(value));
       return `${text}%`;
     }
     case "bytes":
       return formatBytes(value);
     case "duration_ms":
-      return formatDurationMs(value);
+      return formatSignedDurationMs(value);
     case "duration_us":
-      return formatDurationMs(value / 1000);
+      return formatSignedDurationMs(value / 1000);
     case "count":
     default:
       return `${formatCount(value)}${unit ? ` ${unit}` : ""}`;

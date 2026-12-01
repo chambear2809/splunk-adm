@@ -671,7 +671,7 @@ test.describe("Protocol Lens UX contract", () => {
     await page.goto(
       "/tests/browser/protocols.html?scenario=hub_live&theme=light",
     );
-    await expect(page.getByText("1/21 configured")).toBeVisible();
+    await expect(page.getByText("1/22 configured")).toBeVisible();
     const mountSearches = await page.evaluate(
       () =>
         (window as unknown as { __protocolHarnessSearches?: string[] })
@@ -907,6 +907,7 @@ test.describe("Protocol Lens UX contract", () => {
           await page.getByTestId("protocol-kpi-tile").count(),
         ).toBeLessThanOrEqual(4);
 
+        await picker.focus();
         await page.keyboard.press("Escape");
         await expect(
           page.getByTestId("protocol-metric-picker-panel"),

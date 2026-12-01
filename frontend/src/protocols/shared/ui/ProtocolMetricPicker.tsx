@@ -128,8 +128,9 @@ export function ProtocolMetricPicker({
         >
           <div className="pl-metric-picker-head">
             <p className="pl-metric-picker-hint" aria-live="polite">
-              Shown in row details ({selected.length}/{MAX_EXTRA_METRICS}).
-              Missing telemetry stays Not covered or Unknown.
+              {atCap
+                ? `Limit reached (${selected.length}/${MAX_EXTRA_METRICS}).`
+                : `Shown in row details (${selected.length}/${MAX_EXTRA_METRICS}).`}
             </p>
             {selected.length ? (
               <button

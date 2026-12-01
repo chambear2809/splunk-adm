@@ -147,14 +147,23 @@ describe("protocol metric catalog", () => {
       formatExtraMetricValue({ value: 0.04, unit: "pps", format: "decimal" }),
     ).toBe("0.04 pps");
     expect(
+      formatExtraMetricValue({ value: 1e-7, unit: "pps", format: "decimal" }),
+    ).toBe("<0.0001 pps");
+    expect(
       formatExtraMetricValue({ value: 0.4, unit: "", format: "percent" }),
     ).toBe("0.4%");
     expect(
       formatExtraMetricValue({ value: 0.04, unit: "", format: "percent" }),
     ).toBe("0.04%");
     expect(
+      formatExtraMetricValue({ value: 99.6, unit: "", format: "percent" }),
+    ).toBe("99.6%");
+    expect(
       formatExtraMetricValue({ value: 18.5, unit: "", format: "duration_ms" }),
     ).toBe("19 ms");
+    expect(
+      formatExtraMetricValue({ value: -4.2, unit: "", format: "duration_ms" }),
+    ).toBe("-4.2 ms");
     expect(
       formatExtraMetricValue({ value: 2048, unit: "", format: "bytes" }),
     ).toBe("2.0 KiB");

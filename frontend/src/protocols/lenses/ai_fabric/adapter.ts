@@ -672,34 +672,56 @@ export interface NormalizedAiFabricEvent {
 }
 
 function mergeExtraMetricValues(
-  events: readonly { extraMetrics?: readonly ProtocolExtraMetricValue[] }[],
+  events: readonly {
+    timestamp?: number;
+    extraMetrics?: readonly ProtocolExtraMetricValue[];
+  }[],
 ): ProtocolExtraMetricValue[] | undefined {
-  const byId = new Map<string, ProtocolExtraMetricValue>();
+  const byId = new Map<
+    string,
+    { metric: ProtocolExtraMetricValue; latestTs: number }
+  >();
   for (const event of events) {
+    const ts = event.timestamp ?? 0;
     for (const extra of event.extraMetrics ?? []) {
       const prev = byId.get(extra.id);
       if (!prev) {
-        byId.set(extra.id, { ...extra });
+        byId.set(extra.id, { metric: { ...extra }, latestTs: ts });
         continue;
       }
       if (extra.value === undefined) continue;
-      if (prev.value === undefined) {
-        byId.set(extra.id, { ...prev, value: extra.value });
+      if (prev.metric.value === undefined) {
+        byId.set(extra.id, {
+          metric: { ...prev.metric, value: extra.value },
+          latestTs: ts,
+        });
         continue;
       }
       const entry = catalogEntryById("ai_fabric", extra.id);
+      if (entry?.agg === "latest") {
+        if (ts >= prev.latestTs) {
+          byId.set(extra.id, {
+            metric: { ...prev.metric, value: extra.value },
+            latestTs: ts,
+          });
+        }
+        continue;
+      }
       const nextVal =
         entry?.agg === "max"
-          ? Math.max(prev.value, extra.value)
+          ? Math.max(prev.metric.value, extra.value)
           : entry?.agg === "min"
-            ? Math.min(prev.value, extra.value)
-            : entry?.agg === "latest"
-              ? extra.value
-              : prev.value + extra.value;
-      byId.set(extra.id, { ...prev, value: nextVal });
+            ? Math.min(prev.metric.value, extra.value)
+            : prev.metric.value + extra.value;
+      byId.set(extra.id, {
+        metric: { ...prev.metric, value: nextVal },
+        latestTs: Math.max(prev.latestTs, ts),
+      });
     }
   }
-  return byId.size ? [...byId.values()] : undefined;
+  return byId.size
+    ? [...byId.values()].map((entry) => entry.metric)
+    : undefined;
 }
 
 function sumDefined(
