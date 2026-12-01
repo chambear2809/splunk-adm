@@ -1,11 +1,12 @@
 # Agent Observability live validation
 
-Checkpoint: **2026-12-01 06:35 UTC**. Application Atlas `0.10.0` build
-`1796106795` (SHA-256
-`2f474c736f55fd31ddc6d16bdf1ff3a647b6b17f067ac0b1520fed9f5016121c`) was
-installed on PseudoCo as an in-place `splunk_adm` update. Existing lab
-inputs, indexes, tokens, and apps were not changed. A remote rollback
-tarball was staged before install and was not applied.
+Checkpoint: **2026-12-01 15:38 UTC**. Application Atlas `0.10.0` build
+`1796139399` (SHA-256
+`89859fbdb9364543087496a864178f70b65c8c54d2e5b6cd788886a3b19c5b5b`, commit
+`0a40502`) was installed on PseudoCo as an in-place `splunk_adm` update
+(upgraded from `1796106795`). Existing lab inputs, indexes, tokens, and
+apps were not changed. A remote rollback tarball was staged before
+install and was not applied.
 
 Private operator evidence is retained under
 `~/.config/splunk-adm/environments/validation/protocol-lenses/deploy-agent-obs.json`.
@@ -14,7 +15,7 @@ Credentials, tokens, and raw captures are excluded from Git.
 ## What was verified
 
 - **App install:** HTTP 200, version `0.10.0`, disabled `false`. Previous
-  build `1795843223` remains available as a rollback archive.
+  build `1796106795` remains available as a rollback archive.
 - **REST objects:** `views/agents` and collection `adm_agent_profiles`
   return HTTP 200. Macro `adm_agent_obs_schema_qualified` is `0`. Macro
   `adm_index_agent_obs` is `index=unconfigured_optional`.
@@ -22,7 +23,7 @@ Credentials, tokens, and raw captures are excluded from Git.
   until an administrator qualifies the redacted HEC schema. This is the
   intended live state on PseudoCo.
 - **Existing OTel traffic:** `index=otel_traces sourcetype="otel:traces"`
-  still returns `93859` events in 24h. No ingest path was disrupted.
+  still returns `137454` events in 24h. No ingest path was disrupted.
 - **GenAI / MCP spans:** `0` events with `gen_ai.agent.name` or
   `mcp.method.name` in 24h. TeaStore HTTP/MySQL traces continue; agent
   semantic conventions are not present on this collector.
