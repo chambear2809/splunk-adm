@@ -33,6 +33,7 @@ import {
 import { AgentTopologyGraph } from "./topology/AgentTopologyGraph";
 import { buildLiveAgentAnalysis, type LiveAgentAnalysis } from "./transform";
 import { SessionWaterfall } from "./waterfall/SessionWaterfall";
+import { loadAgentPathContext, type AgentPathContext } from "./pathContext";
 import "./agents.css";
 
 export interface AgentsPageProps {
@@ -224,6 +225,7 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
   const [busy, setBusy] = useState(false);
   const [liveResult, setLiveResult] = useState<LiveAgentAnalysis>();
   const [hubbleRows, setHubbleRows] = useState<Row[]>([]);
+  const [pathContext, setPathContext] = useState<AgentPathContext>();
   const [hubbleStatus, setHubbleStatus] = useState<
     "not_run" | "matched" | "none" | "unavailable"
   >("not_run");
@@ -260,6 +262,7 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
     setLiveError(undefined);
     setHubbleRows([]);
     setHubbleStatus("not_run");
+    setPathContext(undefined);
     syncAgentsUrl({
       otelIndex,
       aoIndex,
@@ -374,10 +377,22 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         analysis.graph.nodes.find((node) => node.kind === "agent")?.id ??
           analysis.graph.nodes[0]?.id,
       );
+      if (observedHubbleRows.length) {
+        setPathContext({ status: "loading" });
+        const context = await loadAgentPathContext(
+          client,
+          analysis.spans,
+          observedHubbleRows,
+          controller.signal,
+          timezone,
+        );
+        if (!controller.signal.aborted) setPathContext(context);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       setLiveResult(undefined);
       setHubbleRows([]);
+      setPathContext(undefined);
       if (error instanceof SearchAccessDeniedError) {
         setLiveStatus("unknown");
         setLiveError(
@@ -688,6 +703,48 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
                     );
                   })}
                 </ul>
+              )}
+            </section>
+          )}
+          {live && pathContext && (
+            <section
+              className="agents-path-context"
+              aria-label="Scoped network path context"
+            >
+              <h2>Network observations for the endpoint pair</h2>
+              {pathContext.status === "loading" && (
+                <p role="status">Checking the network path…</p>
+              )}
+              {pathContext.status === "ambiguous" && (
+                <p>
+                  Select one tool call with a verified routing scope to see its
+                  network observations.
+                </p>
+              )}
+              {pathContext.status === "unavailable" && (
+                <p role="status">The scoped path search was incomplete.</p>
+              )}
+              {pathContext.status === "complete" && (
+                <>
+                  <p>
+                    {pathContext.pair} · {pathContext.scope} · tool interval
+                    rounded outward to whole seconds
+                  </p>
+                  {pathContext.observations.length ? (
+                    <ul>
+                      {pathContext.observations.map((label) => (
+                        <li key={label}>{label}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>
+                      No network observer reported this pair in the path search.
+                    </p>
+                  )}
+                  {pathContext.captures > 0 && (
+                    <p>Supporting path captures: {pathContext.captures}</p>
+                  )}
+                </>
               )}
             </section>
           )}

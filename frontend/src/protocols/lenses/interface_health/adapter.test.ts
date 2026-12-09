@@ -210,6 +210,45 @@ describe("buildInterfaceDmeSearch, buildInterfaceSyslogSearch & security guards"
     }
   });
 
+  it("supports explicitly qualified APIC class interface state", () => {
+    const spl = buildInterfaceDmeSearch({
+      index: "cisco_aci",
+      filter: { device: "leaf101", iface: "eth1/22" },
+      maxRows: 64,
+      sourceKind: "aci_class",
+      aciProducer: "10.110.7.110",
+    });
+    expect(spl).toContain('sourcetype="cisco:dc:aci:class"');
+    expect(spl).toContain('sourcetype="cisco:dc:aci:health"');
+    expect(spl).toContain('component="l1PhysIf"');
+    expect(spl).toContain('component="ethpmPhysIf"');
+    expect(spl).toContain('interface="eth1/22"');
+    expect(spl).toContain("10.110.7.110");
+    expect(spl).toContain("pod-[0-9]+/node-[0-9]+");
+    expect(spl).toContain("apic_iface");
+    expect(spl).not.toContain('sourcetype="cisco:dc:nexus9k:dme"');
+    expect(() =>
+      assertNoForbiddenFieldsInSpl("interface_health", spl),
+    ).not.toThrow();
+  });
+
+  it("normalizes APIC DN topology into interface identity", () => {
+    const row = normalizeInterfaceDmeRow({
+      _time: NOW,
+      sourcetype: "cisco:dc:aci:class",
+      host: "splunk-ta",
+      dn: "topology/pod-1/node-201/sys/phys-[eth1/23]/phys",
+      oper_state: "up",
+      speed: "100 Gbps",
+    });
+    expect(row).toMatchObject({
+      device: "splunk-ta",
+      interface: "eth1/23",
+      operState: "up",
+      speed: "100 Gbps",
+    });
+  });
+
   it("rejects SPL injection in filters and raw-events link builder", () => {
     expect(() =>
       buildInterfaceDmeSearch({
@@ -855,6 +894,7 @@ describe("SC4SNMP metrics, Campus/Meraki/sFlow PHY, and unqualified Arista 1918"
       "sflow_phy",
       "cisco_os",
       "gnmi",
+      "aci_class",
     ] as const) {
       expect(validateInterfaceHealthExtra({ sourceKind: kind })).toEqual({
         sourceKind: kind,

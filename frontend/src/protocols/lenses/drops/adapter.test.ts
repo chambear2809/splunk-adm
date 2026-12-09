@@ -719,7 +719,9 @@ describe("degraded coverage, capped-empty, and config recheck", () => {
       maxRows: 256,
     });
     assertNoForbiddenFieldsInSpl("drops", aciClassSpl);
-    const dedupIdx = aciClassSpl.indexOf("| dedup keepempty=true dn");
+    const dedupIdx = aciClassSpl.indexOf(
+      "| dedup keepempty=true aci_class_key",
+    );
     const headIdx = aciClassSpl.indexOf("| head 257");
     expect(dedupIdx).toBeGreaterThan(0);
     expect(headIdx).toBeGreaterThan(dedupIdx);
@@ -736,6 +738,52 @@ describe("degraded coverage, capped-empty, and config recheck", () => {
       maxRows: 256,
     });
     expect(aciCombinedSpl).not.toContain("| dedup ");
+  });
+
+  it("bounds ACI class repolls by the native packet timestamp before dedup and cap", () => {
+    const spl = buildDropsAciSearch({
+      index: "cisco_dc",
+      sourcetype: "cisco:dc:aci:class",
+      maxRows: 256,
+      earliest: 1796795000,
+      latest: 1796795100,
+    });
+    const nativeTime = spl.indexOf(
+      "aci_native_epoch=`adm_iso_time(timeStamp)`",
+    );
+    const where = spl.indexOf("aci_native_epoch>=1796795000");
+    const dedup = spl.indexOf("| dedup keepempty=true aci_class_key");
+    const head = spl.indexOf("| head 257");
+    expect(nativeTime).toBeGreaterThan(0);
+    expect(where).toBeGreaterThan(nativeTime);
+    expect(dedup).toBeGreaterThan(where);
+    expect(head).toBeGreaterThan(dedup);
+    expect(spl).toContain("| eval _time=aci_native_epoch");
+
+    const syslog = buildDropsAciSearch({
+      index: "cisco_dc",
+      sourcetype: "cisco:dc:aci:syslog",
+      maxRows: 256,
+      earliest: 1796795000,
+      latest: 1796795100,
+    });
+    expect(syslog).not.toContain("aci_native_epoch");
+  });
+
+  it("filters the production default ACI profile's mixed class branch by native time", () => {
+    const spl = buildDropsAciSearch({
+      index: "cisco_aci",
+      maxRows: 256,
+      earliest: 1796795280,
+      latest: 1796796180,
+      filter: { src: "10.110.96.3" },
+    });
+    expect(spl).toContain("aci_is_class=if(");
+    expect(spl).toContain("`adm_iso_time(timeStamp)`");
+    expect(spl).toContain("aci_native_epoch>=1796795280");
+    expect(spl).toContain("aci_native_epoch<1796796180");
+    expect(spl).not.toContain("| dedup keepempty=true apic_host dn");
+    expect(spl).toContain('srcIp="10.110.96.3"');
   });
 
   it("matches and normalizes Nexus Dashboard IPv4-mapped IPv6 endpoints", () => {

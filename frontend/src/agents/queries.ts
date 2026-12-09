@@ -263,11 +263,11 @@ export function buildAgentHubbleEvidenceSearch(
     "| eval observed=`adm_iso_time(adm_hp_time)`, cluster='k8s.cluster.name', observer=lower(cluster), mapping=0 " +
     '| inputlookup append=true adm_observer_scope WHERE observer_kind="cluster" ' +
     '| eval mapping=coalesce(mapping,1), scope_ok=if(mapping=1 AND mapping_status="mapped" AND isnotnull(scope),1,0) ' +
-    "| eventstats sum(mapping) AS mappings sum(scope_ok) AS verified max(valid_from) AS valid_start min(valid_end) AS valid_stop by observer " +
-    "| where mapping=0 AND mappings=1 AND verified=1 " +
+    "| eventstats sum(mapping) AS mappings sum(scope_ok) AS verified values(eval(if(scope_ok=1,scope,null()))) AS routing_scope max(valid_from) AS valid_start min(valid_end) AS valid_stop by observer " +
+    "| where mapping=0 AND mappings=1 AND verified=1 AND mvcount(routing_scope)=1 " +
     `| eval proof=mvappend(${matches.join(",")}) | where mvcount(proof)=1 ` +
     '| eval parts=split(proof,"/"), trace_id=mvindex(parts,0), span_id=mvindex(parts,1), direction=mvindex(parts,2), node=adm_hp_node, verdict=adm_hp_verdict ' +
-    "| stats count AS records by trace_id span_id direction verdict node";
+    "| stats count AS records by trace_id span_id direction verdict node routing_scope";
   assertAgentSplSafe(spl);
   return spl;
 }

@@ -602,6 +602,8 @@ export function buildDropsAciSearch(options: {
   sourcetype?: string;
   filter?: ProtocolFilter;
   maxRows: number;
+  earliest?: number;
+  latest?: number;
 }): string {
   const index = literal(options.index, 80);
   const headLimit = Math.max(1, Math.trunc(options.maxRows)) + 1;
@@ -630,13 +632,36 @@ export function buildDropsAciSearch(options: {
     "drops",
     ACI_DROPS_PROJECTED_FIELDS,
   );
-  const dedupClause =
+  const hasWindow =
+    Number.isFinite(options.earliest) && Number.isFinite(options.latest);
+  const lower = hasWindow ? Math.trunc(options.earliest as number) : 0;
+  const upper = hasWindow ? Math.trunc(options.latest as number) : 0;
+  const isClass = `sourcetype=="cisco:dc:aci:class" AND component=="acllogDropL3Pkt"`;
+  const classDedup =
+    `| eval aci_class_key=if(${isClass} AND isnotnull(coalesce(apic_host, host)) AND isnotnull(dn), ` +
+    `coalesce(apic_host, host) . "|" . dn . "|" . tostring(coalesce(aci_native_epoch, _time)), ` +
+    `null()) ` +
+    `| dedup keepempty=true aci_class_key `;
+  const nativeTimeClause =
     options.sourcetype === "cisco:dc:aci:class"
-      ? `| dedup keepempty=true dn `
-      : "";
+      ? (hasWindow
+          ? `| eval aci_native_epoch=` +
+            "`adm_iso_time(timeStamp)` " +
+            `| where isnotnull(aci_native_epoch) AND aci_native_epoch>=${lower} ` +
+            `AND aci_native_epoch<${upper} ` +
+            `| eval _time=aci_native_epoch `
+          : "") + classDedup
+      : !options.sourcetype && hasWindow
+        ? `| eval aci_is_class=if(${isClass},1,0), ` +
+          "aci_native_epoch=if(aci_is_class=1, `adm_iso_time(timeStamp)`, _time) " +
+          `| where aci_is_class=0 OR (isnotnull(aci_native_epoch) ` +
+          `AND aci_native_epoch>=${lower} AND aci_native_epoch<${upper}) ` +
+          `| eval _time=aci_native_epoch ` +
+          classDedup
+        : "";
   return (
     `search ${predicates.join(" ")} ` +
-    dedupClause +
+    nativeTimeClause +
     `| head ${headLimit} ` +
     `| eval src_ip=coalesce(src_ip, srcIp), ` +
     `dest_ip=coalesce(dest_ip, dstIp), ` +
@@ -3283,6 +3308,8 @@ function buildSearchForKind(options: {
   sourcetype?: string;
   filter?: ProtocolFilter;
   maxRows: number;
+  earliest: number;
+  latest: number;
 }): string {
   switch (options.kind) {
     case "ftd":
@@ -3372,6 +3399,8 @@ export async function investigateDrops(
           sourcetype: thresholds.sourcetype,
           filter: request.filter,
           maxRows: 256,
+          earliest: request.earliest,
+          latest: request.latest,
         });
         const res = await runBoundedProtocolSearch(client, {
           lens: "drops",

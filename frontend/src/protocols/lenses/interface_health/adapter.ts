@@ -135,6 +135,9 @@ export const INTERFACE_DME_PROJECTED_FIELDS = [
   "flap_count",
 ] as const;
 
+const ACI_INTERFACE_CLASSES =
+  '((sourcetype="cisco:dc:aci:class" component="l1PhysIf") OR (sourcetype="cisco:dc:aci:health" component="ethpmPhysIf"))';
+
 /**
  * Builds a bounded, allowlisted SPL query for Cisco DC Networking DME
  * (`cisco:dc:nexus9k:dme`, `cisco:dc:nd:*`).
@@ -147,9 +150,36 @@ export function buildInterfaceDmeSearch(options: {
   maxRows: number;
   earliest?: number;
   latest?: number;
+  sourceKind?: "dme" | "aci_class";
+  aciProducer?: string;
   componentFilter?: "all" | "state";
 }): string {
   const index = literal(options.index, 80);
+  if (options.sourceKind === "aci_class") {
+    if (!options.aciProducer) throw new Error("An APIC observer is required.");
+    const filters = [];
+    if (options.filter?.device)
+      filters.push(`host="${literal(options.filter.device, 128)}"`);
+    if (options.filter?.iface) {
+      const name = canonicalInterfaceKey(options.filter.iface).replace(
+        /^ethernet/,
+        "eth",
+      );
+      filters.push(`interface="${literal(name, 64)}"`);
+    }
+    const fields = buildAllowedFieldsClause(
+      "interface_health",
+      INTERFACE_DME_PROJECTED_FIELDS,
+    );
+    return (
+      `search index=${index} apic_host="${literal(options.aciProducer, 128)}" ${ACI_INTERFACE_CLASSES} ` +
+      '| rex field=dn "^topology/(?<apic_node>pod-[0-9]+/node-[0-9]+)/sys/phys-\\[(?<apic_iface>[^\\]]+)\\]" ' +
+      '| eval host=apic_host . "/" . apic_node, interface=lower(apic_iface) ' +
+      (filters.length ? "| search " + filters.join(" ") + " " : "") +
+      "| stats latest(_time) AS _time latest(adminSt) AS admin_state latest(operSt) AS oper_state latest(operSpeed) AS speed latest(mtu) AS mtu by host interface " +
+      `| head ${Math.max(1, Math.trunc(options.maxRows)) + 1} ${fields}`
+    );
+  }
   const componentClause =
     options.componentFilter === "state"
       ? `(component="l1PhysIf" OR component="ethpmPhysIf")`
@@ -308,7 +338,14 @@ export function buildInterfaceRawEventsUrl(options: {
   const device = literal(options.device, 128);
   const iface = literal(options.iface, 128);
   let q: string;
-  if (options.sourceMode === "sc4snmp_metrics") {
+  const apicDevice = /^([^/]+)\/(pod-[0-9]+\/node-[0-9]+)$/.exec(device);
+  if (
+    apicDevice &&
+    (options.sourceMode === "dme" || options.sourceMode === "mixed")
+  ) {
+    const port = canonicalInterfaceKey(iface).replace(/^ethernet/, "eth");
+    q = `search index=${index} apic_host="${apicDevice[1]}" ${ACI_INTERFACE_CLASSES} dn="topology/${apicDevice[2]}/sys/phys-[${port}]*"`;
+  } else if (options.sourceMode === "sc4snmp_metrics") {
     const isNumericIfIndex = /^\d+$/.test(iface);
     const ifaceFilter = isNumericIfIndex
       ? ` AND ifIndex="${iface}"`
@@ -2818,6 +2855,9 @@ export async function investigateInterfaceHealth(
     const k = resolveInterfaceHealthThresholds(p).sourceKind;
     return k === "dme" || k === "auto";
   });
+  const aciProfiles = scoped.filter(
+    (p) => resolveInterfaceHealthThresholds(p).sourceKind === "aci_class",
+  );
   const syslogProfiles = scoped.filter((p) => {
     const k = resolveInterfaceHealthThresholds(p).sourceKind;
     return k === "syslog" || k === "auto";
@@ -2868,19 +2908,26 @@ export async function investigateInterfaceHealth(
       : undefined;
     const windowSeconds = Math.max(1, request.latest - request.earliest);
 
-    for (const profile of dmeProfiles) {
+    for (const profile of [...dmeProfiles, ...aciProfiles]) {
       signal.throwIfAborted();
-      const dispatchBounds = buildDmeDispatchBounds(
-        profile,
-        request.earliest,
-        request.latest,
-      );
+      const profileSource =
+        resolveInterfaceHealthThresholds(profile).sourceKind;
+      const dispatchBounds =
+        profileSource === "aci_class"
+          ? {
+              dispatchEarliest: String(Math.trunc(request.earliest)),
+              dispatchLatest: String(Math.trunc(request.latest)),
+            }
+          : buildDmeDispatchBounds(profile, request.earliest, request.latest);
       const spl = buildInterfaceDmeSearch({
         index: profile.index,
         filter: request.filter,
         maxRows: 256,
         earliest: request.earliest,
         latest: request.latest,
+        sourceKind: profileSource === "aci_class" ? "aci_class" : "dme",
+        aciProducer:
+          profileSource === "aci_class" ? profile.observer : undefined,
       });
       const res = await runBoundedProtocolSearch(client, {
         lens: "interface_health",
@@ -2891,7 +2938,7 @@ export async function investigateInterfaceHealth(
         preDedupLimit: dmePreDedupLimit(256),
         ...dispatchBounds,
         signal,
-        keySuffix: "dme",
+        keySuffix: profileSource === "aci_class" ? "aci_class" : "dme",
       });
       outcomes.push(res.outcome);
       if (res.capped) capped = true;
@@ -2903,7 +2950,7 @@ export async function investigateInterfaceHealth(
         if (norm.adminState || norm.operState) sawStateInProfile = true;
         dmeEvents.push({ event: norm, indexName: profile.index });
       }
-      if (res.capped && !sawStateInProfile) {
+      if (res.capped && !sawStateInProfile && profileSource !== "aci_class") {
         signal.throwIfAborted();
         const stateSpl = buildInterfaceDmeSearch({
           index: profile.index,
@@ -2912,6 +2959,7 @@ export async function investigateInterfaceHealth(
           earliest: request.earliest,
           latest: request.latest,
           componentFilter: "state",
+          sourceKind: "dme",
         });
         const stateRes = await runBoundedProtocolSearch(client, {
           lens: "interface_health",

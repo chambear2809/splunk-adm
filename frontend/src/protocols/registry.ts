@@ -209,6 +209,8 @@ export const PROTOCOL_LENSES: readonly ProtocolLensRegistration[] = [
     sources: [
       "cisco:dc:nexus9k:dme",
       "cisco:dc:nd:*",
+      "cisco:dc:aci:class",
+      "cisco:dc:aci:health",
       "cisco:ios",
       "cisco:dc:nexus9k:syslog",
     ],

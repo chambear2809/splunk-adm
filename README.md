@@ -163,6 +163,26 @@ BridgeIT selected the read-only ACI lookup in regular pod `netclaw-849c86b4fd-lj
 
 VDS IPFIX independently observed node `10.110.96.3:40996` exchanging traffic with APIC. It recorded the reply on **vmnic7 → VM port 9**. ACI exporter `10.110.5.3` (**leaf102**) recorded the outbound tuple. Hubble observes the pod before source NAT. Connecting these records across NAT by port and time alone leaves the translation unproven for this particular run.
 
+#### What Atlas correlated in Cisco Validated on December 9
+
+At **06:08:07 UTC**, BridgeIT selected `aci_query_class` in the regular NetClaw pod. APIC returned **HTTP 200 in 104 ms** and identified leaf102. Atlas automatically matched the tool span on client port **59266** to five forwarded Hubble request records and three reply records on `appd-k8-1`. The inventory reply names the device returned by the query. Forwarding evidence comes from the network observers. [Replay the agent investigation](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?agent_mode=1&ag_trace=a9494047390a84774969d4f84dea8bc2&ag_earliest=1796796477&ag_latest=1796796499&ag_index=otel_traces).
+
+This replay was verified on installed Splunk Cloud build **1796798273**. Once Hubble identifies one tool span and one routing scope, the agent investigation also runs the Network path search for those endpoints. There is no second search form to fill in. For this run it returned forward and reverse observations at `appd-k8-1`. Separately, VDS observed the node-side reply entering vmnic7 and leaving VM port 9, and leaf101 saw the outbound node-side tuple. The NAT translation and selected spine remain unresolved. [Automatic correlation and exporter evidence](docs/validation/CV_FABRIC_PROTOCOLS.md#agent-network-and-fabric-correlation).
+
+![Atlas tool span, HTTP reply and both Hubble directions for the December 9 lookup](docs/screenshots/readme/23-netclaw-protocol-run.png)
+
+| Question | Live evidence |
+| --- | --- |
+| Which fabric neighbors and bundles were available? | Atlas resolved both leaves' IS-IS adjacencies to spines 201 and 202. Leaf102 Ethernet1/22 identified FI-B Ethernet1/4 by LLDP. That leaf interface belongs to po1, in the same vPC policy group as leaf101 po2. LACP member negotiation, the forwarding member and the selected spine remain unverified. [Fabric evidence and replay searches](docs/validation/CV_FABRIC_PROTOCOLS.md) |
+| Did the pod reach BridgeIT after resolving its name? | CoreDNS returned the BridgeIT address with a 12-second TTL. The following unauthenticated HTTPS request returned 401. Hubble independently observed both directions of that socket. The DNS transaction itself was visible from the pod. [DNS results and replay](docs/validation/CV_NETCLAW_DNS.md) |
+| Did ACI deny NetClaw during the window? | APIC republished historical drops from the node address. Their packet timestamps fell outside the investigation window. [ACL drops and fault timestamps](docs/validation/CV_ACI_DROPS.md) |
+| Was the FI-facing fabric interface up? | The Interface Health query joined APIC configuration and operational records for Ethernet1/22. Both leaves reported up. The same port number on spines 201 and 202 reported down. [Interface evidence](docs/validation/CV_FABRIC_PROTOCOLS.md#interface-health) |
+| Were endpoints moving? | The Endpoint Mobility lens displayed 12 steady endpoints in the 05:48–06:03 UTC replay, with zero observed MAC moves or duplicate IPs. ARP rates and port flaps had no coverage. [Replay Endpoint Mobility](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/protocols?p_v=1&p_lens=endpoint_mobility&p_scope=CV&p_earliest=1796795280&p_latest=1796796180) |
+
+![Live Atlas interface health showing Ethernet1/22 on both leaves and both spines](docs/screenshots/readme/23-cv-aci-interface-health.png)
+
+![Live Atlas Endpoint Mobility results for the validated fabric](docs/screenshots/readme/23-cv-endpoint-mobility.png)
+
 ## Data sources
 
 Splunk is required; add sources for the questions you need answered. Full matrix, versions and indexes: [operator guides](docs/operators/README.md).

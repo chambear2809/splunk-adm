@@ -450,7 +450,16 @@ export function buildAciFaultEventSearch(options: {
     `descr=coalesce(descr, 'Row_info.descr'), ` +
     `lastTransition=coalesce(lastTransition, 'Row_info.lastTransition'), ` +
     `created=coalesce(created, 'Row_info.created') `;
-  return `search ${predicates.join(" ")} | head ${preDedupLimit} | eventstats count AS _pre_dedup_count | eval _dk=if(sourcetype=="cisco:dc:nexus9k:dme", coalesce(device, host, "none") . "|" . coalesce(dn, 'Row_info.dn', "none") . "|" . coalesce(code, 'Row_info.code', "none") . "|" . coalesce(lifecycle, 'Row_info.lc', "none"), _cd . "|" . coalesce(splunk_server, "") . "|" . coalesce(index, "")) | dedup _dk | head ${headLimit} ${evalClause}${tableClause}`;
+  const classDedupKey = hasAciWindow
+    ? `| eval _aci_class_key=if(aci_is_class=1 AND isnotnull(coalesce(apic_host, host)) AND isnotnull(coalesce(dn, 'Row_info.dn')), coalesce(apic_host, host) . "|" . coalesce(dn, 'Row_info.dn') . "|" . tostring(aci_native_epoch), null()) | dedup _aci_class_key keepempty=true `
+    : "";
+  const nativeAciClause = hasAciWindow
+    ? `| eval aci_is_class=if(sourcetype=="cisco:dc:aci:class" AND (component=="faultInst" OR component=="eventRecord"),1,0), ` +
+      'aci_native_epoch=if(aci_is_class=1 AND component=="faultInst", `adm_iso_time(lastTransition)`, if(aci_is_class=1 AND component=="eventRecord", `adm_iso_time(created)`, _time)) ' +
+      `| where aci_is_class=0 OR (isnotnull(aci_native_epoch) AND aci_native_epoch>=${e} AND aci_native_epoch<${l}) ` +
+      `| eval _time=aci_native_epoch `
+    : "";
+  return `search ${predicates.join(" ")} ${nativeAciClause}${classDedupKey}| head ${preDedupLimit} | eventstats count AS _pre_dedup_count | eval _dk=if(sourcetype=="cisco:dc:nexus9k:dme", coalesce(device, host, "none") . "|" . coalesce(dn, 'Row_info.dn', "none") . "|" . coalesce(code, 'Row_info.code', "none") . "|" . coalesce(lifecycle, 'Row_info.lc', "none"), _cd . "|" . coalesce(splunk_server, "") . "|" . coalesce(index, "")) | dedup _dk | head ${headLimit} ${evalClause}${tableClause}`;
 }
 
 export type ChangeMarkerSource =

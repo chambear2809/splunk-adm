@@ -93,6 +93,8 @@ describe("Hubble tool-call attribution", () => {
       "valid_stop>=",
       "mvcount(proof)=1",
       "mappings=1",
+      "mvcount(routing_scope)=1",
+      "routing_scope",
     ])
       expect(spl).toContain(part);
   });
@@ -116,5 +118,8 @@ describe("Hubble tool-call attribution", () => {
     expect(
       buildAgentHubbleEvidenceSearch(Array(33).fill(span)),
     ).toBeUndefined();
+    expect(
+      buildAgentHubbleEvidenceSearch([span, { ...span, id: "c".repeat(16) }]),
+    ).toContain("mvcount(proof)=1");
   });
 });

@@ -255,6 +255,27 @@ describe("SPL builders & sensitive-field guards", () => {
     }
   });
 
+  it("filters APIC class repolls by native transition time before cap and dedup", () => {
+    const spl = buildAciFaultEventSearch({
+      index: "cisco_aci",
+      maxRows: 256,
+      earliest: 1796795280,
+      latest: 1796796180,
+    });
+    const native = spl.indexOf("aci_native_epoch=if(");
+    const where = spl.indexOf("aci_native_epoch>=1796795280");
+    const head = spl.indexOf("| head 257");
+    expect(native).toBeGreaterThan(0);
+    expect(spl).toContain("`adm_iso_time(lastTransition)`");
+    expect(spl).toContain("`adm_iso_time(created)`");
+    expect(where).toBeGreaterThan(native);
+    expect(head).toBeGreaterThan(where);
+    expect(spl).toContain(
+      "aci_is_class=1 AND isnotnull(coalesce(apic_host, host))",
+    );
+    expect(spl).toContain("| dedup _dk | head 257");
+  });
+
   it("rejects SPL injection in filters and raw-events URL builder", () => {
     expect(() =>
       buildAciFaultEventSearch({

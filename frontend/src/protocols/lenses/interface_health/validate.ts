@@ -8,7 +8,8 @@ export type InterfaceHealthSourceKind =
   | "arista_telemetry"
   | "sflow_phy"
   | "cisco_os"
-  | "gnmi";
+  | "gnmi"
+  | "aci_class";
 
 /** OTel `ciscoosreceiver` remains development-stability / live-unverified. */
 export const CISCO_OS_INTERFACE_SCHEMA_QUALIFIED = false as const;
@@ -27,6 +28,7 @@ export const INTERFACE_HEALTH_SOURCE_KINDS: readonly InterfaceHealthSourceKind[]
     "sflow_phy",
     "cisco_os",
     "gnmi",
+    "aci_class",
   ];
 
 const INTERFACE_HEALTH_SOURCE_KIND_SET = new Set<string>(
@@ -88,7 +90,7 @@ export function validateInterfaceHealthExtra(
       !INTERFACE_HEALTH_SOURCE_KIND_SET.has(extra.sourceKind)
     ) {
       throw new Error(
-        'interface_health extra.sourceKind must be "dme", "syslog", "auto", "sc4snmp_metrics", "catalyst_interface", "meraki_switch", "arista_telemetry", "sflow_phy", "cisco_os", or "gnmi".',
+        'interface_health extra.sourceKind must be "dme", "syslog", "auto", "sc4snmp_metrics", "catalyst_interface", "meraki_switch", "arista_telemetry", "sflow_phy", "cisco_os", "gnmi", or "aci_class".',
       );
     }
     out.sourceKind = extra.sourceKind;
