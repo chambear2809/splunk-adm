@@ -48,6 +48,14 @@ class PathTraceMacroTests(unittest.TestCase):
         cls.m = stanzas()
         cls.d = {k: definition(v) for k, v in cls.m.items() if "definition = " in v}
 
+    def test_scoped_hubble_uses_extracted_source_time_for_both_bounds(self):
+        # Splunk Cloud treats nested eval expressions passed to this macro
+        # differently from a scalar field and can silently return null.
+        path = self.d["adm_path_trace(3)"]
+        parser = 'adm_kind=="hubble", `adm_iso_time(adm_hp_time)`'
+        self.assertEqual(path.count(parser), 2)
+        self.assertIn('spath(_raw, "flow.time")', self.d["adm_path_hubble_fields"])
+
     def test_acl_first_poll_matches_the_graph_acllog_filter(self):
         graph = self.d["adm_flows_acllog"]
         path = self.d["adm_path_acl_first_poll"]

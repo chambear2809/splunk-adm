@@ -1,3 +1,5 @@
+import type { AgentSessionSpan } from "./contract";
+import { isIpLiteral } from "../trace/standaloneTrace";
 import { validateIndexName } from "../data/deploymentHealth";
 import { literal } from "../data/evidence";
 
@@ -45,6 +47,9 @@ export const AGENT_OTEL_FIELDS = [
   "k8s.namespace.name",
   "k8s.pod.name",
   "duration_ms",
+  "start_time",
+  "end_time",
+  "network.transport",
   "status_code",
   "error.type",
   "gen_ai.operation.name",
@@ -93,6 +98,7 @@ export function agentSpanNormalization(): string {
         field.startsWith("mcp.") ||
         field.startsWith("client.") ||
         field.startsWith("server.") ||
+        field === "network.transport" ||
         field === "http.response.status_code" ||
         field === "error.type";
       const source = nested
@@ -185,6 +191,83 @@ export function buildAgentObsSearch(options: { index: string }): string {
     `| where qualified=1 ` +
     `| head 64 ` +
     `| table agent_name evaluator score guardrail verdict input_tokens output_tokens estimated_cost_usd`;
+  assertAgentSplSafe(spl);
+  return spl;
+}
+
+/** Attribute a Hubble event only when exactly one eligible tool span matches it. */
+export function buildAgentHubbleEvidenceSearch(
+  spans: readonly AgentSessionSpan[],
+): string | undefined {
+  const pairs = new Set<string>();
+  const matches: string[] = [];
+  for (const span of spans) {
+    const {
+      clientAddress: src,
+      serverAddress: dst,
+      cluster,
+      namespace,
+      podName,
+      traceId,
+    } = span;
+    if (
+      span.operation !== "execute_tool" ||
+      !/^(?:SPAN_KIND_)?CLIENT$/i.test(span.spanKind ?? "") ||
+      !src ||
+      !dst ||
+      src === dst ||
+      !isIpLiteral(src) ||
+      !isIpLiteral(dst) ||
+      !cluster ||
+      !namespace ||
+      !podName ||
+      !traceId ||
+      !/^[0-9a-f]{32}$/.test(traceId) ||
+      !/^[0-9a-f]{16}$/.test(span.id) ||
+      ![cluster, namespace, podName].every((s) =>
+        /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(s),
+      ) ||
+      span.transport?.toLowerCase() !== "tcp"
+    )
+      continue;
+    const ports = [span.clientPort, span.serverPort];
+    if (
+      !ports.every((p) => p && /^[1-9]\d{0,4}$/.test(p) && Number(p) <= 65535)
+    )
+      continue;
+    if (
+      !span.startNs ||
+      !span.endNs ||
+      !/^\d{16,20}$/.test(span.startNs) ||
+      !/^\d{16,20}$/.test(span.endNs)
+    )
+      continue;
+    if (BigInt(span.startNs) >= BigInt(span.endNs)) continue;
+    const start = span.startNs.slice(0, -9) + "." + span.startNs.slice(-9);
+    const end = span.endNs.slice(0, -9) + "." + span.endNs.slice(-9);
+    pairs.add(`(TERM(${src}) AND TERM(${dst}))`);
+    const scope = `cluster="${cluster}" AND observed>=${start} AND observed<=${end} AND valid_start<=${start} AND valid_stop>=${end}`;
+    for (const reply of [false, true]) {
+      const tuple = `adm_hp_src="${reply ? dst : src}" AND adm_hp_dst="${reply ? src : dst}" AND adm_hp_sport=${ports[reply ? 1 : 0]} AND adm_hp_dport=${ports[reply ? 0 : 1]}`;
+      const caller = `adm_${reply ? "dst" : "src"}_pod="${namespace}/${podName}"`;
+      matches.push(
+        `if(${scope} AND ${tuple} AND ${caller}, "${traceId}/${span.id}/${reply ? "reverse" : "forward"}", null())`,
+      );
+    }
+  }
+  // An oversized selection cannot rule out overlapping spans by truncating.
+  if (!matches.length || matches.length > 64) return undefined;
+  const spl =
+    `search \`adm_index_hubble\` \`adm_hubble_sourcetypes\` (${[...pairs].join(" OR ")}) ` +
+    '| eval adm_kind="hubble" | `adm_path_hubble_fields` | where adm_hp_proto="tcp" ' +
+    "| eval observed=`adm_iso_time(adm_hp_time)`, cluster='k8s.cluster.name', observer=lower(cluster), mapping=0 " +
+    '| inputlookup append=true adm_observer_scope WHERE observer_kind="cluster" ' +
+    '| eval mapping=coalesce(mapping,1), scope_ok=if(mapping=1 AND mapping_status="mapped" AND isnotnull(scope),1,0) ' +
+    "| eventstats sum(mapping) AS mappings sum(scope_ok) AS verified max(valid_from) AS valid_start min(valid_end) AS valid_stop by observer " +
+    "| where mapping=0 AND mappings=1 AND verified=1 " +
+    `| eval proof=mvappend(${matches.join(",")}) | where mvcount(proof)=1 ` +
+    '| eval parts=split(proof,"/"), trace_id=mvindex(parts,0), span_id=mvindex(parts,1), direction=mvindex(parts,2), node=adm_hp_node, verdict=adm_hp_verdict ' +
+    "| stats count AS records by trace_id span_id direction verdict node";
   assertAgentSplSafe(spl);
   return spl;
 }

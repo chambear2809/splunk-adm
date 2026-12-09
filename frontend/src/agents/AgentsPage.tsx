@@ -25,6 +25,7 @@ import { DriftPanel } from "./drift/DriftPanel";
 import { BlastRadiusPanel } from "./impact/BlastRadiusPanel";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
+  buildAgentHubbleEvidenceSearch,
   buildAgentObsSearch,
   buildAgentTraceSearch,
   buildAgentIndexProbe,
@@ -222,6 +223,10 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
   const [latest, setLatest] = useState(initial.latest);
   const [busy, setBusy] = useState(false);
   const [liveResult, setLiveResult] = useState<LiveAgentAnalysis>();
+  const [hubbleRows, setHubbleRows] = useState<Row[]>([]);
+  const [hubbleStatus, setHubbleStatus] = useState<
+    "not_run" | "matched" | "none" | "unavailable"
+  >("not_run");
   const [liveError, setLiveError] = useState<string>();
   const [liveStatus, setLiveStatus] =
     useState<AgentCoverageStatus>("not_covered");
@@ -253,6 +258,8 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
     abortRef.current = controller;
     setBusy(true);
     setLiveError(undefined);
+    setHubbleRows([]);
+    setHubbleStatus("not_run");
     syncAgentsUrl({
       otelIndex,
       aoIndex,
@@ -332,7 +339,36 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         traceRows: traceRun.rows,
         aoRows,
       });
+      let observedHubbleRows: Row[] = [];
+      let coverage: typeof hubbleStatus = "not_run";
+      const hubbleSpl = buildAgentHubbleEvidenceSearch(analysis.spans);
+      if (hubbleSpl) {
+        try {
+          const hubbleRun = await client.search({
+            search: hubbleSpl,
+            earliest: earliest.trim() || "-15m",
+            latest: latest.trim() || "now",
+            timezone,
+            maxRows: 256,
+            allowEmpty: true,
+            overflow: "truncate",
+            optionalSource: "hubble_agent_evidence",
+            signal: controller.signal,
+          });
+          requireNoSearchErrors(hubbleRun, "Hubble");
+          if (hubbleRun.truncated || hubbleRun.warnings.length)
+            throw new Error("Incomplete Hubble search");
+          observedHubbleRows = hubbleRun.rows;
+          coverage = observedHubbleRows.length ? "matched" : "none";
+        } catch {
+          observedHubbleRows = [];
+          coverage = "unavailable";
+        }
+      }
+      if (controller.signal.aborted) return;
       setLiveResult(analysis);
+      setHubbleStatus(coverage);
+      setHubbleRows(observedHubbleRows);
       setLiveStatus(analysis.status);
       setSelectedId(
         analysis.graph.nodes.find((node) => node.kind === "agent")?.id ??
@@ -341,6 +377,7 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
     } catch (error) {
       if (controller.signal.aborted) return;
       setLiveResult(undefined);
+      setHubbleRows([]);
       if (error instanceof SearchAccessDeniedError) {
         setLiveStatus("unknown");
         setLiveError(
@@ -608,6 +645,52 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
             window={timeWindow}
             onSelect={setSelectedId}
           />
+          {live && hubbleStatus !== "not_run" && (
+            <section
+              className="agents-hubble-evidence"
+              aria-label="Hubble flow evidence"
+            >
+              <h2>Hubble flow evidence</h2>
+              {hubbleStatus === "unavailable" && (
+                <p role="status">Hubble search unavailable or incomplete.</p>
+              )}
+              {hubbleStatus === "none" && (
+                <p role="status">
+                  No matching Hubble flows in the tool-call interval.
+                </p>
+              )}
+              {hubbleRows.length > 0 && (
+                <ul>
+                  {hubbleRows.map((row) => {
+                    const span = activeSpans.find(
+                      (s) => s.id === row.span_id && s.traceId === row.trace_id,
+                    );
+                    if (!span) return null;
+                    const reply = row.direction === "reverse";
+                    const caller = `${span.clientAddress}:${span.clientPort}`;
+                    const peer = `${span.serverAddress}:${span.serverPort}`;
+                    return (
+                      <li
+                        key={[
+                          row.trace_id,
+                          row.span_id,
+                          row.direction,
+                          row.node,
+                          row.verdict,
+                        ].join("/")}
+                      >
+                        <strong>{span.name}</strong> ·{" "}
+                        {reply ? "Reply" : "Request"} · {reply ? peer : caller}{" "}
+                        → {reply ? caller : peer} · {String(row.verdict)} on{" "}
+                        {String(row.node)} · {String(row.records)}{" "}
+                        {Number(row.records) === 1 ? "record" : "records"}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
           {!onMap && (
             <>
               <DriftPanel findings={activeFindings} />

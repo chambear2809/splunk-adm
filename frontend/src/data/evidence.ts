@@ -21,6 +21,7 @@ export type SupplementalSource =
   | "asset_history"
   | "o11y_health"
   | "agent_obs"
+  | "hubble_agent_evidence"
   | "o11y_detector_events"
   | "appdynamics_inventory"
   | "thousandeyes"

@@ -249,6 +249,7 @@ class QualifiedIdentityTests(unittest.TestCase):
         graph = graph_rows(result)
         edge = next(value for value in graph if value["row_type"] == "edge")
         self.assertEqual(edge["relationship"], "calls")
+        self.assertIn(f"span:{'a' * 32}/{'b' * 16}", edge["evidence"])
         self.assertEqual(edge["source"], "service:cluster-a/shop/frontend/prod")
         for key in ("bytes", "conns", "route"):
             self.assertNotIn(key, edge)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAgentFleetSearch,
+  buildAgentHubbleEvidenceSearch,
   buildAgentObsSearch,
   buildAgentTraceSearch,
 } from "./queries";
@@ -53,5 +54,67 @@ describe("agent allowlisted searches", () => {
       "eval qualified=`adm_agent_obs_schema_qualified`",
     );
     expect(searches[2]).toContain("where qualified=1");
+  });
+});
+
+describe("Hubble tool-call attribution", () => {
+  const span = {
+    id: "a".repeat(16),
+    traceId: "b".repeat(32),
+    spanKind: "SPAN_KIND_CLIENT",
+    name: "lookup",
+    operation: "execute_tool",
+    startMs: 0,
+    durationMs: 100,
+    status: "ok" as const,
+    clientAddress: "10.0.0.1",
+    clientPort: "34567",
+    serverAddress: "10.0.0.2",
+    serverPort: "443",
+    cluster: "cluster-a",
+    namespace: "agents",
+    podName: "agent-1",
+    transport: "tcp",
+    startNs: "1796792343023000000",
+    endNs: "1796792343130000000",
+  };
+  it("requires both endpoint ports, direction-specific pod identity and source time coverage", () => {
+    const spl = buildAgentHubbleEvidenceSearch([span]);
+    for (const part of [
+      "adm_hp_sport=34567 AND adm_hp_dport=443",
+      "adm_hp_sport=443 AND adm_hp_dport=34567",
+      'adm_src_pod="agents/agent-1"',
+      'adm_dst_pod="agents/agent-1"',
+      'cluster="cluster-a"',
+      "adm_iso_time(adm_hp_time)",
+      "observed>=1796792343.023",
+      "observed<=1796792343.13",
+      "valid_start<=",
+      "valid_stop>=",
+      "mvcount(proof)=1",
+      "mappings=1",
+    ])
+      expect(spl).toContain(part);
+  });
+  it("declines incomplete or unsafe sockets and scopes", () => {
+    for (const change of [
+      { transport: "udp" },
+      { transport: undefined, httpStatusCode: "200" },
+      { spanKind: "SERVER" },
+      { podName: "" },
+      { cluster: "" },
+      { traceId: "x" },
+      { clientPort: "65536" },
+      { serverAddress: "example.com" },
+      { namespace: "unsafe|search" },
+      { endNs: span.startNs },
+    ]) {
+      expect(
+        buildAgentHubbleEvidenceSearch([{ ...span, ...change }]),
+      ).toBeUndefined();
+    }
+    expect(
+      buildAgentHubbleEvidenceSearch(Array(33).fill(span)),
+    ).toBeUndefined();
   });
 });

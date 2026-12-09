@@ -609,6 +609,7 @@ def graph_rows(result, selection=None):
         pair = (service_id(parent), service_id(b))
         calls[pair].add((b["trace_id"], b["span_id"]))
     for pair, proof in calls.items():
+        trace_id, span_id = min(proof)
         edges[pair] = {
             "row_type": "edge",
             "id": "calls:" + hashlib.sha256(canonical(pair).encode()).hexdigest(),
@@ -616,7 +617,10 @@ def graph_rows(result, selection=None):
             "target": pair[1],
             "relationship": "calls",
             "confidence": "observed",
-            "evidence": ["parent/child OTel spans; complete finite pod-IP ownership"],
+            "evidence": [
+                "parent/child OTel spans; complete finite pod-IP ownership",
+                f"span:{trace_id}/{span_id}",
+            ],
             "count": len(proof),
             "sources": ["otel"],
             "span_ids": sorted({sid for _, sid in proof}),

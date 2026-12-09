@@ -569,6 +569,10 @@ export function buildLiveAgentAnalysis(options: {
       const ts = parseTimestampMs(row._time);
       spans.push({
         id: spanId,
+        spanKind: str(row, "span_kind"),
+        startNs: str(row, "start_time"),
+        endNs: str(row, "end_time"),
+        transport: str(row, "network.transport"),
         parentId: parentSpanId,
         traceId,
         conversationId,

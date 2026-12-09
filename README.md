@@ -118,6 +118,51 @@ At 23:08:00 Eastern (December 9, 04:08:00 UTC), BridgeIT's `gpt-5-nano` selected
 
 The earlier `Qualified identity evidence is incomplete` error occurred while the publisher lacked a fresh ownership snapshot. Repairing publisher access to the Splunk clock, ingest endpoint and Kubernetes API restored publication. The NetClaw namespace is included in the Cloud identity profile, and the tool spans carry the matching `CV` environment. A later clock check retried successfully and the publisher resumed emitting snapshots. Ownership coverage is finite and can have gaps between intervals. Splunk Web also displayed a generic dashboard JavaScript warning during replay. The service graph and standalone trace were verified separately. This run qualifies one connection. Continuous physical-path coverage and production load and recovery tests remain open. [Agent validation history](docs/validation/AGENT_OBSERVABILITY.md) · [Network path evidence contract](docs/operators/live-path-evidence.md).
 
+#### See the tool call and its network reply together
+
+At **05:46:06 UTC on December 9**, BridgeIT selected `aci_query_class` in the regular NetClaw pod. APIC returned **HTTP 200 in 111 ms** and inventory entry `nyc-aci-fabric-01-leaf101`. Opening **Map → Agent dependencies** and choosing **Investigate** on this trace automatically displayed **five forwarded request records and three forwarded reply records** from Hubble on `appd-k8-1`. Both directions matched the same TCP socket, `10.245.2.194:47276 ↔ 10.110.7.110:443`, within the tool span. This was verified in Splunk Cloud on Atlas build `1796794115`. [Replay the lookup and Hubble reply in Atlas](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?agent_mode=1&ag_trace=4924b76ba0d8735f91a217413512c0f1&ag_earliest=1796795154&ag_latest=1796795179&ag_index=otel_traces).
+
+![Live Atlas agent waterfall with the read-only APIC response and the matching Hubble request and reply](docs/screenshots/readme/22-netclaw-automatic.png)
+
+For this 05:46 run, the ESXi exporter independently observed the reply to node port **47276** entering on **vmnic7** and reaching **VM port 9**. ACI exporter **10.110.5.2 (leaf101)** observed the outbound tuple on input ifIndex **369098753**. The exact outbound vmnic, fabric-interconnect traversal and spine remain unresolved.
+
+#### Which ESXi uplink carried the APIC reply?
+
+At **04:43:08 UTC on December 9**, BridgeIT selected `aci_query_class` in pod `netclaw-5d787f887c-nnjtw`. APIC returned **HTTP 200 in 104 ms**. The lookup returned `nyc-aci-fabric-01-leaf101`. The leaf that observed the request on the network was **leaf102**. [Replay this lookup in Atlas](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?agent_mode=1&ag_trace=fe11280a10b8e5423702d9c4f89faac6&ag_earliest=1796791370&ag_latest=1796791420&ag_index=otel_traces).
+
+![Atlas Agent dependencies for the fresh BridgeIT-selected APIC lookup](docs/screenshots/readme/22-netclaw-agent.png)
+
+| Observation | What it establishes |
+| --- | --- |
+| Workload placement | Kubernetes node `appd-k8-1` (`10.110.96.3`) is vCenter VM `microk8s` (`vm-3025`) on ESXi `10.110.253.11` (`host-9`). Its vNIC attaches to port **9** on distributed switch `nyc-vmm`. |
+| APIC reply | VDS IPFIX recorded `10.110.7.110:443 → 10.110.96.3:40418` entering on port **7** and leaving on port **9**. vCenter maps uplink port 7 to **vmnic7** on that host. This identifies the ESXi uplink that received the reply. |
+| APIC request | The VDS recorded the reverse tuple entering on VM port 9 with output index 0. The outbound vmnic remains unresolved. ACI NetFlow independently observed the request at **leaf102**, ingress VLAN **341**, input ifIndex **369098752**. |
+| Fabric attachment | ACI VMM adjacency for `host-9` identified UCS fabric interconnect **Cisco-Validated-NYC-DC-B / Veth819** and its A-side peer **Cisco-Validated-NYC-DC-A / Veth818**. Leaf LLDP identified **leaf102 Ethernet1/22 ↔ FI-B Ethernet1/4**. These records establish adjacency. They do not identify which FI port carried this connection. |
+
+![Atlas VDS device evidence for the APIC connection on the NetClaw VM’s ESXi host](docs/screenshots/readme/22-netclaw-uplink-vds.png)
+
+The following Splunk Search in the Atlas app shows the ACI VMM neighbor records for this ESXi host during 04:20–04:50 UTC. The Atlas Device view above shows both directions of the APIC connection.
+
+![ACI host-9 adjacency records showing UCS fabric interconnect A on Veth818 and B on Veth819](docs/screenshots/readme/22-netclaw-aci-neighbors.png)
+
+#### NetClaw and BridgeIT on the Network map
+
+For the 04:59 UTC lookup, the ordinary **Network** map shows **netclaw → bridgeit-oauth-proxy**. Set both **Namespace** and **Service** to `netclaw`, then choose **Build map**. The proxy runs as a sidecar in the regular NetClaw pod. The edge represents a local HTTP call on port 8787. Splunk matched a NetClaw client span to its proxy server span and qualified both services against pod ownership. The proxy also recorded its outbound call to `chat-ai.cisco.com`. The external provider's internal pods are outside this cluster's telemetry. [Open the scoped Network map](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?service=netclaw&environment=CV&cluster=K8-Fabrix-AI&namespace=netclaw&earliest=1796792325&latest=1796792380).
+
+![Live Atlas Network map with the NetClaw entry service connected to its BridgeIT proxy](docs/screenshots/readme/22-netclaw-runtime.png)
+
+The model selected `aci_query_class` and returned `nyc-aci-fabric-01-leaf101` (tool trace `359174dc2ced6a28b7c4eda02f231e13`). The gateway-to-proxy call has a separate HTTP trace, `cba878bdeca230cfecdb2d97b06f5760`. At **04:59:03 UTC**, Hubble on `appd-k8-1` independently observed five forwarded events from `10.245.2.63:35738` to APIC `10.110.7.110:443` and three on the reverse tuple, including the SYN/ACK. The Hubble events identify the pod and TCP connection. The tool span supplies the HTTP result.
+
+#### Continuous Hubble validation
+
+After enabling bidirectional port 443 export for the NetClaw namespace, the existing Splunk collector delivered the next lookups automatically. TeaStore continued exporting during the five-node rolling change. Helm release `cilium` revision 3 retains both namespace filters on Cilium 1.18.15, and all five nodes reported Ready. The Cisco Validated cluster observer registration has a 30-day validity period ending **January 8, 2027 at 04:58:45 UTC**.
+
+BridgeIT selected the read-only ACI lookup in regular pod `netclaw-849c86b4fd-lj48l`. APIC returned HTTP 200 and inventory entry **leaf102**. Tool trace `3fb5359f1b585e36fdade35492808f1d`, span `94c36562280c5b9c`, recorded the TCP socket `10.245.2.194:40996 → 10.110.7.110:443`. Matching that span against native Hubble events by pod, cluster, both ports, protocol and source timestamps returned **five forwarded request-direction records and three forwarded reply-direction records** at `appd-k8-1`. Atlas Network Trace displayed both directions. [Open the agent lookup](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?agent_mode=1&ag_trace=3fb5359f1b585e36fdade35492808f1d&ag_earliest=1796793458&ag_latest=1796793510&ag_index=otel_traces) · [Open this Hubble trace in Atlas](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796793458&latest=1796793510).
+
+![Atlas Network Trace showing both directions of the automatically exported NetClaw-to-APIC connection](docs/screenshots/readme/22-netclaw-hubble-native.png)
+
+VDS IPFIX independently observed node `10.110.96.3:40996` exchanging traffic with APIC. It recorded the reply on **vmnic7 → VM port 9**. ACI exporter `10.110.5.3` (**leaf102**) recorded the outbound tuple. Hubble observes the pod before source NAT. Connecting these records across NAT by port and time alone leaves the translation unproven for this particular run.
+
 ## Data sources
 
 Splunk is required; add sources for the questions you need answered. Full matrix, versions and indexes: [operator guides](docs/operators/README.md).
