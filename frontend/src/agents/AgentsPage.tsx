@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { pageURL } from "../app/urlState";
 import {
   SearchAccessDeniedError,
@@ -24,7 +24,11 @@ import {
 import { DriftPanel } from "./drift/DriftPanel";
 import { BlastRadiusPanel } from "./impact/BlastRadiusPanel";
 import { InspectorDrawer } from "./InspectorDrawer";
-import { buildAgentObsSearch, buildAgentTraceSearch } from "./queries";
+import {
+  buildAgentObsSearch,
+  buildAgentTraceSearch,
+  buildAgentIndexProbe,
+} from "./queries";
 import { AgentTopologyGraph } from "./topology/AgentTopologyGraph";
 import { buildLiveAgentAnalysis, type LiveAgentAnalysis } from "./transform";
 import { SessionWaterfall } from "./waterfall/SessionWaterfall";
@@ -228,6 +232,14 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(new Set());
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+  const mapParams = new URLSearchParams(
+    typeof location === "undefined" ? "" : location.search,
+  );
+  mapParams.delete("agent_mode");
+  const networkMapHref = pageURL("map", mapParams);
+  const onMap =
+    typeof location !== "undefined" && location.pathname.endsWith("/map");
   const timeWindow: AgentTimeWindow = { earliest, latest };
 
   const runLiveInvestigation = async () => {
@@ -271,8 +283,31 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         }),
         "Agent trace search",
       );
+      if (
+        traceRun.truncated ||
+        traceRun.rows.some((row) => Number(row.adm_input_rows) > 2048)
+      ) {
+        throw new Error(
+          "Partial trace coverage. Narrow the time window or select a single trace to draw its dependencies.",
+        );
+      }
+      if (!traceRun.rows.length && client.verifiesIndexVisibility) {
+        const visibility = requireNoSearchErrors(
+          await client.search({
+            search: buildAgentIndexProbe(otelIndex.trim()),
+            earliest: "-1m",
+            latest: "now",
+            maxRows: 1,
+            allowEmpty: true,
+            signal: controller.signal,
+          }),
+          "Trace index visibility",
+        );
+        if (!visibility.rows.some((row) => row.index === otelIndex.trim()))
+          throw new SearchAccessDeniedError();
+      }
       let aoRows: Row[] = [];
-      if (aoIndex.trim()) {
+      if (aoIndex.trim() && !traceId && !conversationId && !agentFilter) {
         try {
           const aoSpl = buildAgentObsSearch({ index: aoIndex.trim() });
           const aoRun = await client.search({
@@ -299,7 +334,10 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
       });
       setLiveResult(analysis);
       setLiveStatus(analysis.status);
-      setSelectedId(analysis.graph.nodes[0]?.id);
+      setSelectedId(
+        analysis.graph.nodes.find((node) => node.kind === "agent")?.id ??
+          analysis.graph.nodes[0]?.id,
+      );
     } catch (error) {
       if (controller.signal.aborted) return;
       setLiveResult(undefined);
@@ -353,7 +391,14 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
       data-testid="agents-page"
     >
       <header className="atlas-page-head">
-        <h1>Agents</h1>
+        <h1>
+          {onMap
+            ? "Agent dependencies"
+            : initial.traceId
+              ? "Agent dependency trace"
+              : "Agents"}
+        </h1>
+        {onMap && <a href={networkMapHref}>Network map</a>}
         <span className="agents-status" data-status={status}>
           {STATUS_LABEL[status]}
         </span>
@@ -462,17 +507,19 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
           </>
         ) : null}
       </form>
-      <section aria-label="Fleet KPIs" className="agents-kpi-row">
-        {kpis.map((kpi) => (
-          <article key={kpi.id} data-testid={`agents-kpi-${kpi.id}`}>
-            <h2>{kpi.label}</h2>
-            <p>
-              {kpi.value} {kpi.unit}
-            </p>
-            {kpi.sparkline ? <Sparkline points={kpi.sparkline} /> : null}
-          </article>
-        ))}
-      </section>
+      {!onMap && (
+        <section aria-label="Fleet KPIs" className="agents-kpi-row">
+          {kpis.map((kpi) => (
+            <article key={kpi.id} data-testid={`agents-kpi-${kpi.id}`}>
+              <h2>{kpi.label}</h2>
+              <p>
+                {kpi.value} {kpi.unit}
+              </p>
+              {kpi.sparkline ? <Sparkline points={kpi.sparkline} /> : null}
+            </article>
+          ))}
+        </section>
+      )}
       {hasData && activeGraph ? (
         <>
           <div className="agents-workspace">
@@ -559,16 +606,17 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
             spans={activeSpans}
             selectedId={selectedId}
             window={timeWindow}
-            onSelect={(id) => {
-              const span = activeSpans.find((item) => item.id === id);
-              setSelectedId(span?.nodeId ?? id);
-            }}
+            onSelect={setSelectedId}
           />
-          <DriftPanel findings={activeFindings} />
-          <BlastRadiusPanel
-            targetId={selectedId ?? activeGraph.nodes[0]?.id ?? "openai"}
-            graph={live ? activeGraph : undefined}
-          />
+          {!onMap && (
+            <>
+              <DriftPanel findings={activeFindings} />
+              <BlastRadiusPanel
+                targetId={selectedId ?? activeGraph.nodes[0]?.id ?? "openai"}
+                graph={live ? activeGraph : undefined}
+              />
+            </>
+          )}
           <p className="agents-exports">
             <button
               type="button"
@@ -610,6 +658,12 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         </>
       ) : null}
       <p>
+        {!onMap && (
+          <>
+            <a href={networkMapHref}>Network map</a>
+            {" · "}
+          </>
+        )}
         <a href={pageURL("setup")}>Open Setup</a>
         {" · "}
         <a href={pageURL("protocols")}>AI Agent &amp; MCP Protocols</a>

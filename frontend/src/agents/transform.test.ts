@@ -104,14 +104,73 @@ describe("live Agent Dependency Mapping analysis", () => {
     // openai has healthy anthropic fallback -> degraded
     const openaiImpact = classifyLiveBlastRadius(
       res.graph,
-      "llm:openai gpt-4o-mini",
+      "llm:incident-triage-agent/production/eks-prod-east/agents:openai gpt-4o-mini",
     );
     expect(openaiImpact[0]?.classification).toBe("degraded");
     // mcp-servicenow is single-homed -> outage
     const snowImpact = classifyLiveBlastRadius(
       res.graph,
-      "mcp:mcp-servicenow.internal",
+      "mcp:incident-triage-agent/production/eks-prod-east/agents:create_incident:mcp-servicenow.internal",
     );
     expect(snowImpact[0]?.classification).toBe("outage");
+  });
+
+  it("keeps two listeners for the same tool on a host separate", () => {
+    const traceRows = ["443", "8443"].map((port) => ({
+      trace_id: "one",
+      span_id: port,
+      "gen_ai.agent.name": "agent",
+      "gen_ai.tool.name": "lookup",
+      "server.address": "controller",
+      "server.port": port,
+    }));
+    const { graph } = buildLiveAgentAnalysis({ traceRows });
+    expect(graph.nodes.filter((node) => node.kind === "tool")).toHaveLength(2);
+    expect(
+      graph.nodes
+        .filter((node) => node.kind === "network")
+        .map((node) => node.label),
+    ).toEqual(["controller:443", "controller:8443"]);
+  });
+  it("keeps graph identities scoped across same names and trace span reuse", () => {
+    const base = {
+      "gen_ai.agent.name": "netclaw",
+      "gen_ai.tool.name": "aci_fabric_node",
+      "mcp.method.name": "tools/call",
+      "server.address": "apic.internal",
+      span_id: "same-span",
+      duration_ms: "2",
+    };
+    const res = buildLiveAgentAnalysis({
+      traceRows: [
+        {
+          ...base,
+          trace_id: "trace-a",
+          "k8s.cluster.name": "a",
+          "k8s.namespace.name": "n",
+          "k8s.pod.name": "netclaw",
+          status_code: 2,
+        },
+        {
+          ...base,
+          trace_id: "trace-b",
+          "k8s.cluster.name": "b",
+          "k8s.namespace.name": "n",
+          "k8s.pod.name": "netclaw",
+          "gen_ai.tool.name": "aci_health",
+          status_code: 200,
+        },
+      ],
+    });
+    const agents = res.graph.nodes.filter((node) => node.kind === "agent");
+    const tools = res.graph.nodes.filter((node) => node.kind === "mcp");
+    const runtimes = res.graph.nodes.filter((node) => node.kind === "runtime");
+    const peers = res.graph.nodes.filter((node) => node.kind === "network");
+    expect(agents).toHaveLength(2);
+    expect(tools).toHaveLength(2);
+    expect(runtimes).toHaveLength(2);
+    expect(peers).toHaveLength(2);
+    expect(res.status).toBe("attention");
+    expect(res.spans).toHaveLength(2);
   });
 });

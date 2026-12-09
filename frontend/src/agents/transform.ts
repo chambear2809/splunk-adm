@@ -48,10 +48,15 @@ function percentile95(values: readonly number[]): number {
 }
 
 function isSpanError(row: Row): boolean {
-  const status = str(row, "status_code");
+  const rawStatus = row.status_code;
+  const status =
+    str(row, "status_code") ||
+    (typeof rawStatus === "number" && Number.isFinite(rawStatus)
+      ? String(rawStatus)
+      : "");
   const finish = str(row, "gen_ai.response.finish_reasons");
   return (
-    /^(5\d\d|429|STATUS_CODE_ERROR|ERROR)$/i.test(status) ||
+    /^(2|5\d\d|429|STATUS_CODE_ERROR|ERROR)$/i.test(status) ||
     Boolean(str(row, "error.type")) ||
     /(content_filter|length)/i.test(finish)
   );
@@ -308,7 +313,15 @@ export function buildLiveAgentAnalysis(options: {
     const cluster = str(row, "k8s.cluster.name") || undefined;
     const namespace = str(row, "k8s.namespace.name") || undefined;
     const podName = str(row, "k8s.pod.name") || undefined;
+    const clientAddress = str(row, "client.address") || undefined;
+    const clientPort = str(row, "client.port") || undefined;
+    const serverPort = str(row, "server.port") || undefined;
+    const httpStatusCode = str(row, "http.response.status_code") || undefined;
     const serverAddress = str(row, "server.address") || undefined;
+    const peerLabel =
+      serverAddress && serverPort
+        ? `${serverAddress.includes(":") ? "[" + serverAddress + "]" : serverAddress}:${serverPort}`
+        : serverAddress;
     const agentName =
       str(row, "gen_ai.agent.name") ||
       str(row, "graph.node.id") ||
@@ -340,7 +353,10 @@ export function buildLiveAgentAnalysis(options: {
     if (error) totalErrors += 1;
     if (durationMs > 0) allDurations.push(durationMs);
 
-    const agentId = `agent:${agentName}`;
+    const scopeKey = [serviceName, environment, cluster, namespace]
+      .map((value) => value || "?")
+      .join("/");
+    const agentId = `agent:${scopeKey}:${agentName}`;
     ensureNode({
       id: agentId,
       kind: parentGraphNode ? "sub_agent" : "agent",
@@ -358,10 +374,10 @@ export function buildLiveAgentAnalysis(options: {
       errors: error ? 1 : 0,
       tokens,
     });
-    spanById.set(spanId, { agentId, row });
+    if (traceId) spanById.set(`${traceId}:${spanId}`, { agentId, row });
 
     if (parentGraphNode) {
-      const parentId = `agent:${parentGraphNode}`;
+      const parentId = `agent:${scopeKey}:${parentGraphNode}`;
       ensureNode({
         id: parentId,
         kind: "agent",
@@ -377,7 +393,7 @@ export function buildLiveAgentAnalysis(options: {
 
     let primaryTargetId = agentId;
     if (securityEventId || provider.toLowerCase() === "aidefense") {
-      const guardId = "guardrail:cisco-ai-defense";
+      const guardId = `guardrail:${scopeKey}:cisco-ai-defense`;
       ensureNode({
         id: guardId,
         kind: "guardrail",
@@ -399,11 +415,14 @@ export function buildLiveAgentAnalysis(options: {
       }
     } else if (mcpMethod || toolName) {
       const targetName = serverAddress || toolName || mcpMethod!;
-      const toolId = mcpMethod ? `mcp:${targetName}` : `tool:${targetName}`;
+      const toolLabel = toolName || mcpMethod || targetName;
+      const toolId = mcpMethod
+        ? `mcp:${scopeKey}:${toolLabel}:${peerLabel ?? targetName}`
+        : `tool:${scopeKey}:${toolLabel}:${peerLabel ?? targetName}`;
       ensureNode({
         id: toolId,
         kind: mcpMethod ? "mcp" : "tool",
-        label: targetName,
+        label: toolLabel,
         status,
         serverAddress,
         calls: 1,
@@ -411,9 +430,20 @@ export function buildLiveAgentAnalysis(options: {
       addEdge(agentId, toolId, "calls", "observed", status, tokens);
       primaryTargetId = toolId;
       currentPairs.add(`${agentName} -> ${targetName}`);
+      if (serverAddress) {
+        const peerId = `network:${scopeKey}:${peerLabel}`;
+        ensureNode({
+          id: peerId,
+          kind: "network",
+          label: peerLabel ?? serverAddress,
+          status,
+          serverAddress,
+        });
+        addEdge(toolId, peerId, "egresses", "observed", status, 0);
+      }
     } else if (provider || model) {
       const llmLabel = [provider, model].filter(Boolean).join(" ") || "LLM";
-      const llmId = `llm:${llmLabel}`;
+      const llmId = `llm:${scopeKey}:${llmLabel}`;
       ensureNode({
         id: llmId,
         kind: "llm",
@@ -431,7 +461,7 @@ export function buildLiveAgentAnalysis(options: {
     }
 
     if (podName) {
-      const podId = `runtime:${podName}`;
+      const podId = `runtime:${scopeKey}:${podName}`;
       ensureNode({
         id: podId,
         kind: "runtime",
@@ -447,11 +477,11 @@ export function buildLiveAgentAnalysis(options: {
     }
 
     if (serverAddress && primaryTargetId === agentId) {
-      const netId = `net:${serverAddress}`;
+      const netId = `network:${scopeKey}:${peerLabel}`;
       ensureNode({
         id: netId,
         kind: "network",
-        label: serverAddress,
+        label: peerLabel ?? serverAddress,
         status,
         serverAddress,
       });
@@ -482,7 +512,10 @@ export function buildLiveAgentAnalysis(options: {
     }
 
     // Loop detection per session
-    const sessionKey = conversationId || traceId || agentName;
+    const sessionKey = JSON.stringify([
+      agentId,
+      conversationId || traceId || spanId,
+    ]);
     const toolSig = toolName || mcpMethod;
     if (toolSig) {
       const seq = callsBySession.get(sessionKey) ?? [];
@@ -510,7 +543,7 @@ export function buildLiveAgentAnalysis(options: {
     }
 
     // Fleet aggregation
-    const fleetKey = `${agentName}\0${serviceName ?? ""}\0${cluster ?? ""}\0${namespace ?? ""}`;
+    const fleetKey = agentId;
     const bucket = fleetMap.get(fleetKey) ?? {
       agentName,
       serviceName: serviceName ?? agentName,
@@ -557,6 +590,10 @@ export function buildLiveAgentAnalysis(options: {
         namespace,
         podName,
         serverAddress,
+        clientAddress,
+        clientPort,
+        serverPort,
+        httpStatusCode,
         requestModel,
         responseModel,
         nodeId: primaryTargetId,
@@ -568,7 +605,8 @@ export function buildLiveAgentAnalysis(options: {
   for (const [, info] of spanById) {
     const parentSpan = str(info.row, "parent_span_id");
     if (!parentSpan) continue;
-    const parent = spanById.get(parentSpan);
+    const trace = str(info.row, "trace_id") || "?";
+    const parent = spanById.get(`${trace}:${parentSpan}`);
     if (parent && parent.agentId !== info.agentId) {
       addEdge(parent.agentId, info.agentId, "handoff", "observed", "ok", 0);
     }
@@ -626,13 +664,13 @@ export function buildLiveAgentAnalysis(options: {
     (edge) => keptIds.has(edge.from) && keptIds.has(edge.to),
   );
 
-  const fleet: AgentFleetRow[] = [...fleetMap.values()]
-    .map((bucket) => {
+  const fleet: AgentFleetRow[] = [...fleetMap.entries()]
+    .map(([id, bucket]) => {
       const p95Ms = Math.round(percentile95(bucket.durations));
       const attention = bucket.errors > 0 || p95Ms >= 2000;
       const rowStatus: AgentCoverageStatus = attention ? "attention" : "ok";
       return {
-        id: `agent:${bucket.agentName}`,
+        id,
         agentName: bucket.agentName,
         serviceName: bucket.serviceName,
         environment: bucket.environment,
@@ -657,12 +695,16 @@ export function buildLiveAgentAnalysis(options: {
     ? (totalErrors / traceRows.length) * 100
     : 0;
   const p95 = Math.round(percentile95(allDurations));
-  const overallStatus: AgentCoverageStatus =
-    findings.length > 0 || totalErrors > 0 || capped ? "attention" : "ok";
-  const verdict =
-    overallStatus === "attention"
+  const overallStatus: AgentCoverageStatus = capped
+    ? "unknown"
+    : findings.length > 0 || totalErrors > 0
+      ? "attention"
+      : "ok";
+  const verdict = capped
+    ? "Partial coverage. This graph reached its node limit. Narrow the investigation to inspect all dependencies."
+    : overallStatus === "attention"
       ? `${findings.length} loop/semantic/drift finding(s) and ${totalErrors} error span(s) across ${activeAgents} agent(s).`
-      : `${activeAgents} agent(s) healthy across ${traceRows.length} OTel span(s); no loops or guardrail blocks.`;
+      : `${activeAgents} agent(s) observed across ${traceRows.length} OTel span(s).`;
 
   spans.sort((a, b) => a.startMs - b.startMs);
 

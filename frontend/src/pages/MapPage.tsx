@@ -69,6 +69,7 @@ import type { Window as IncidentWindow } from "../incident/model";
 import { IncidentLazyWorkspace } from "../incident/IncidentLazyWorkspace";
 import { loadLive } from "../provider";
 import { SegmentationLazyWorkbench } from "../segmentation/SegmentationLazyWorkbench";
+import { AgentsLazyPage } from "../agents/AgentsLazyPage";
 
 const ARG_FIELDS: [keyof GraphArgs, string, string][] = [
   ["service", "Entry service", "OTel service.name"],
@@ -119,6 +120,21 @@ export function MapPage(props: Parameters<typeof StandardMapPage>[0]) {
         typeof location === "undefined" ? "" : location.search,
       ),
     );
+  const params =
+    typeof window === "undefined"
+      ? new URLSearchParams()
+      : new URLSearchParams(window.location.search);
+  if (params.get("agent_mode") === "1") {
+    return (
+      <AgentsLazyPage
+        key={`map-agent-mode:${params.get("ag_trace") ?? "fleet"}`}
+        client={props.client}
+        live={state.mode === "live"}
+        timezone={props.timezone}
+        theme={props.theme}
+      />
+    );
+  }
   return state.appd ? (
     <ControllerMap state={state} client={props.client} />
   ) : (
@@ -176,6 +192,14 @@ function StandardMapPage({
     showDemo: showDemoSnapshot,
     switchLive: switchSnapshotLive,
   } = useMapSnapshot({ client, initialState, timezone, demoData });
+  const agentTraceParams = new URLSearchParams(
+    typeof window === "undefined" ? "" : window.location.search,
+  );
+  agentTraceParams.set("agent_mode", "1");
+  if (!agentTraceParams.has("ag_earliest"))
+    agentTraceParams.set("ag_earliest", earliest);
+  if (!agentTraceParams.has("ag_latest") && latest !== undefined)
+    agentTraceParams.set("ag_latest", latest);
   const ownershipUnavailable = busy
     ? "Map source evidence is loading."
     : error
@@ -686,6 +710,14 @@ function StandardMapPage({
             {busy ? "Building…" : "Build map"}
           </button>
         )}
+        <a
+          className="primary-button"
+          href={`${pageURL("map", agentTraceParams)}`}
+          data-testid="map-agent-dependency-link"
+          title="Show the Agent Dependency Mapping view in this map"
+        >
+          Agent dependencies
+        </a>
         {!__ADM_SPLUNK_BUILD__ && mode === "demo" && (
           <span
             className="chip demo"

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { AgentGraph, AgentNodeKind } from "../contract";
 
 const LAYERS: { id: string; kinds: AgentNodeKind[]; label: string }[] = [
@@ -24,21 +25,31 @@ export function AgentTopologyGraph({
   onSelect: (id: string) => void;
   onToggleLayer: (id: string) => void;
 }) {
+  const arrowId = useId();
   const visible = graph.nodes.filter((node) =>
     LAYERS.some(
       (layer) => !hiddenLayers.has(layer.id) && layer.kinds.includes(node.kind),
     ),
   );
   const positions = new Map<string, { x: number; y: number }>();
-  LAYERS.forEach((layer, layerIndex) => {
-    const members = visible.filter((node) => layer.kinds.includes(node.kind));
-    members.forEach((node, index) => {
+  const columns: AgentNodeKind[][] = [
+    ["trigger"],
+    ["agent", "sub_agent"],
+    ["mcp", "tool", "llm", "guardrail", "retriever", "runtime"],
+    ["network"],
+  ];
+  const populated = columns
+    .map((kinds) => visible.filter((node) => kinds.includes(node.kind)))
+    .filter((column) => column.length);
+  populated.forEach((members, column) => {
+    members.forEach((node, row) =>
       positions.set(node.id, {
-        x: 40 + layerIndex * 210,
-        y: 36 + index * 58,
-      });
-    });
+        x: 24 + column * 228,
+        y: 24 + row * 74,
+      }),
+    );
   });
+  const width = Math.max(240, populated.length * 228 + 16);
   const height = Math.max(
     220,
     ...[...positions.values()].map((point) => point.y + 48),
@@ -64,10 +75,24 @@ export function AgentTopologyGraph({
         Solid = observed · dashed = inferred · orange = loop or attention
       </p>
       <svg
-        viewBox={`0 0 860 ${height}`}
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ minWidth: Math.min(width, 800) }}
         role="group"
         aria-label="Agent-to-silicon topology"
       >
+        <defs>
+          <marker
+            id={arrowId}
+            viewBox="0 0 8 8"
+            refX="8"
+            refY="4"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto"
+          >
+            <path d="M0 0 L8 4 L0 8 Z" fill="var(--adm-edge, #5c6773)" />
+          </marker>
+        </defs>
         {graph.edges.map((edge) => {
           const from = positions.get(edge.from);
           const to = positions.get(edge.to);
@@ -76,9 +101,10 @@ export function AgentTopologyGraph({
             <line
               key={edge.id}
               x1={from.x + 176}
-              y1={from.y + 16}
-              x2={to.x}
-              y2={to.y + 16}
+              y1={from.y + 24}
+              markerEnd={`url(#${arrowId})`}
+              x2={to.x - 2}
+              y2={to.y + 24}
               stroke={
                 edge.loop || edge.status === "attention"
                   ? "var(--adm-warn-icon, #c45900)"
@@ -99,7 +125,7 @@ export function AgentTopologyGraph({
             <g key={node.id} transform={`translate(${point.x} ${point.y})`}>
               <rect
                 width="176"
-                height="36"
+                height="48"
                 rx="6"
                 fill={
                   selected
@@ -113,22 +139,28 @@ export function AgentTopologyGraph({
                 }
                 strokeWidth={selected ? 2 : 1}
               />
+              <text x="8" y="16" fontSize="10" fill="var(--adm-ink-2, #555)">
+                {node.kind === "mcp" ? "MCP" : node.kind.replace("_", " ")}
+              </text>
               <text
                 x="8"
-                y="23"
+                y="33"
                 fontSize="12"
                 fill="var(--adm-ink, currentColor)"
               >
-                {node.label}
+                {node.label.length > 23
+                  ? node.label.slice(0, 22) + "…"
+                  : node.label}
               </text>
               <rect
                 width="176"
-                height="36"
+                height="48"
                 rx="6"
                 fill="transparent"
                 role="button"
                 tabIndex={0}
                 aria-label={node.label}
+                aria-pressed={selected}
                 onClick={() => onSelect(node.id)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -136,7 +168,9 @@ export function AgentTopologyGraph({
                     onSelect(node.id);
                   }
                 }}
-              />
+              >
+                <title>{node.label}</title>
+              </rect>
             </g>
           );
         })}

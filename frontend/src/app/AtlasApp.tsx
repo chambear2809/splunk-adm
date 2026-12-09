@@ -45,13 +45,18 @@ export function AtlasApp({
 }) {
   const [mode, setMode] = useState(state.mode);
   const live = !!client && mode === "live";
+  const agentMapMode =
+    page === "map" &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("agent_mode") === "1";
   const healthLive =
     live &&
     page !== "help" &&
     page !== "cases" &&
     page !== "multicast" &&
     page !== "protocols" &&
-    page !== "agents";
+    page !== "agents" &&
+    !agentMapMode;
   const deployment =
     deploymentClient ?? (inSplunk ? nativeDeploymentClient : undefined);
   return (

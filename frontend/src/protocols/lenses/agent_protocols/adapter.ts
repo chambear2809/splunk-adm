@@ -1,3 +1,7 @@
+import {
+  agentSpanNormalization,
+  AGENT_SPAN_PREDICATE,
+} from "../../../agents/queries";
 import { literal } from "../../../data/evidence";
 import type { SearchClient } from "../../../data/searchClient";
 import type {
@@ -208,11 +212,22 @@ function buildFilterPredicates(
   if (!filter?.src && !filter?.dst) return "";
   const srcFields =
     sourcetype === "otel:traces"
-      ? ['"service.name"', '"k8s.pod.name"', '"gen_ai.agent.name"', "host"]
+      ? [
+          '"service.name"',
+          '"k8s.pod.name"',
+          '"gen_ai.agent.name"',
+          '"attributes.gen_ai.agent.name"',
+          "host",
+        ]
       : ["src_ip", '"k8s.pod.name"', "host"];
   const dstFields =
     sourcetype === "otel:traces"
-      ? ['"server.address"', '"gen_ai.provider.name"']
+      ? [
+          '"server.address"',
+          '"attributes.server.address"',
+          '"gen_ai.provider.name"',
+          '"attributes.gen_ai.provider.name"',
+        ]
       : ["sni", '"server.address"', "dest_ip"];
   const clauses: string[] = [];
   const orClause = (fields: readonly string[], raw: string): string => {
@@ -249,8 +264,9 @@ export function buildAgentProtocolsSearch(options: {
       AGENT_PROTOCOLS_OTEL_FIELDS,
     );
     return (
-      `search index=${index} sourcetype="otel:traces" ("gen_ai.agent.name"=* OR "mcp.method.name"=*)${filterClause} ` +
+      `search index=${index} sourcetype="otel:traces" ${AGENT_SPAN_PREDICATE}${filterClause} ` +
       `| head 2048 ` +
+      `${agentSpanNormalization()} ` +
       `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
       `| dedup keepempty=true tool_key span_kind ` +
       `| head ${headLimit} ${table}`

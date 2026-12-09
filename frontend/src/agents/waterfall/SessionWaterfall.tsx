@@ -1,3 +1,5 @@
+import { strictIp } from "../../ip";
+import { buildProtocolSearchUrl } from "../../protocols/shared/filterSpl";
 import { pageURL } from "../../app/urlState";
 import type { AgentSessionSpan, AgentTimeWindow } from "../contract";
 
@@ -6,11 +8,11 @@ function formatUtcTime(ms: number): string {
   return `${iso.slice(11, 23)}Z`;
 }
 
-function buildSpanMapUrl(
+export function buildSpanMapUrl(
   span: AgentSessionSpan,
   fallbackWindow?: AgentTimeWindow,
 ): string | undefined {
-  const src = span.podName || span.serviceName;
+  const src = span.clientAddress || span.podName || span.serviceName;
   const dst = span.serverAddress;
   if (!src && !dst) return undefined;
   const params = new URLSearchParams();
@@ -32,6 +34,40 @@ function buildSpanMapUrl(
     params.set("latest", fallbackWindow.latest);
   }
   return pageURL("map", params);
+}
+
+/** Inspect independent exporter records in a two-minute window around the span. */
+export function flowRecordsUrl(span: AgentSessionSpan): string | undefined {
+  const { clientAddress, serverAddress, clientPort, serverPort, timestampMs } =
+    span;
+  const validPort = (value?: string) =>
+    !!value && /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535;
+  if (
+    !clientAddress ||
+    !strictIp(clientAddress) ||
+    !serverAddress ||
+    !strictIp(serverAddress) ||
+    !validPort(clientPort) ||
+    !validPort(serverPort) ||
+    !timestampMs ||
+    !Number.isFinite(timestampMs)
+  )
+    return;
+  const time = Math.floor(timestampMs / 1000);
+  const forward = `(src_ip="${clientAddress}" dest_ip="${serverAddress}" src_port=${clientPort} dest_port=${serverPort})`;
+  const reverse = `(src_ip="${serverAddress}" dest_ip="${clientAddress}" src_port=${serverPort} dest_port=${clientPort})`;
+  const search =
+    "search `adm_index_netflow` sourcetype=stream:netflow " +
+    `(${forward} OR ${reverse})` +
+    ' | eval transport=coalesce(transport, case(protoid=6,"tcp", protoid=17,"udp", protoid=132,"sctp", true(),"unknown")), observation_domain_id=coalesce(observation_domain_id,"unknown"), evidence_status="candidate", limitation="Exporter records corroborate a socket tuple; they do not establish per-request identity, routing scope, NAT ownership or hop order."' +
+    " | stats count AS records min(_time) AS first_seen max(_time) AS last_seen values(protoid) AS protoid values(evidence_status) AS evidence_status values(limitation) AS limitation by exporter_ip observation_domain_id transport src_ip src_port dest_ip dest_port | convert ctime(first_seen) ctime(last_seen)";
+  return buildProtocolSearchUrl(
+    new URLSearchParams({
+      q: search,
+      earliest: String(time - 60),
+      latest: String(time + 61),
+    }),
+  );
 }
 
 export function SessionWaterfall({
@@ -58,14 +94,18 @@ export function SessionWaterfall({
           const width = Math.max(4, (span.durationMs / total) * 100);
           const selected = span.id === selectedId || span.nodeId === selectedId;
           const mapUrl = buildSpanMapUrl(span, timeWindow);
+          const flowUrl = flowRecordsUrl(span);
           return (
-            <li key={span.id} className="agents-span-row">
+            <li
+              key={JSON.stringify([span.traceId, span.id])}
+              className="agents-span-row"
+            >
               <button
                 type="button"
                 className={
                   selected ? "agents-span agents-span-selected" : "agents-span"
                 }
-                onClick={() => onSelect(span.id)}
+                onClick={() => onSelect(span.nodeId ?? span.id)}
               >
                 <span>
                   {span.timestampMs
@@ -77,7 +117,11 @@ export function SessionWaterfall({
                 <span>
                   {span.durationMs} ms
                   {span.tokens ? ` · ${span.tokens} tok` : ""}
-                  {span.serverAddress ? ` · ${span.serverAddress}` : ""}
+                  {span.clientAddress &&
+                    ` · ${span.clientAddress}${span.clientPort ? ":" + span.clientPort : ""} → `}
+                  {span.serverAddress &&
+                    `${span.clientAddress ? "" : " · "}${span.serverAddress}${span.serverPort ? ":" + span.serverPort : ""}`}
+                  {span.httpStatusCode && ` · HTTP ${span.httpStatusCode}`}
                   {span.finishReason ? ` · ${span.finishReason}` : ""}
                   {span.securityEventId ? " · AI Defense" : ""}
                 </span>
@@ -90,11 +134,18 @@ export function SessionWaterfall({
                   style={{ marginLeft: `${left}%`, width: `${width}%` }}
                 />
               </button>
-              {mapUrl ? (
-                <a className="agents-hop-link" href={mapUrl}>
-                  Trace hop on Map
-                </a>
-              ) : null}
+              <div>
+                {flowUrl && (
+                  <a className="agents-hop-link" href={flowUrl}>
+                    Inspect candidate flow records
+                  </a>
+                )}
+                {mapUrl ? (
+                  <a className="agents-hop-link" href={mapUrl}>
+                    Trace hop on Map
+                  </a>
+                ) : null}
+              </div>
             </li>
           );
         })}

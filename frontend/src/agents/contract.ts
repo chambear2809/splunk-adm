@@ -98,6 +98,10 @@ export interface AgentGraph {
 }
 
 export interface AgentSessionSpan {
+  clientAddress?: string;
+  clientPort?: string;
+  serverPort?: string;
+  httpStatusCode?: string;
   id: string;
   parentId?: string;
   traceId?: string;

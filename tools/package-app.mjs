@@ -57,6 +57,27 @@ for (const bundle of optionalBundles)
     `${bundle}-manifest.json`,
   ])
     await access(`${app}/appserver/static/${file}`);
+
+// The main Atlas bundle embeds the version it expects from every optional
+// loader. Verify the Agents loader and its served bundle agree before creating
+// an archive. A stale or mixed static tree otherwise produces a page that
+// downloads both assets successfully and still rejects the module at runtime.
+const agentsManifest = JSON.parse(
+  await readFile(`${app}/appserver/static/agents-manifest.json`, "utf8"),
+);
+const atlasBundle = await readFile(
+  `${app}/appserver/static/pages/atlas.js`,
+  "utf8",
+);
+const agentsVersion = String(agentsManifest.assetVersion ?? "");
+if (
+  !/^[0-9a-f]{24}$/.test(agentsVersion) ||
+  !atlasBundle.includes(agentsVersion)
+) {
+  throw new Error(
+    "Agents manifest version is missing from the main Atlas bundle.",
+  );
+}
 for (const lens of IMPLEMENTED_PROTOCOL_LENSES)
   for (const file of [
     `pages/protocol-${lens.id}.js`,

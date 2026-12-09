@@ -61,16 +61,57 @@ export const AGENT_OTEL_FIELDS = [
   "gen_ai.usage.input_tokens",
   "gen_ai.usage.output_tokens",
   "mcp.method.name",
+  "client.address",
+  "client.port",
   "server.address",
+  "server.port",
+  "http.response.status_code",
   "graph.node.id",
   "graph.node.parent_id",
   "gen_ai.security.event_id",
 ] as const;
 
+// Splunk HEC's OTel exporter retains semantic span fields under attributes.
+// Keep accepting feeds that already extract the same fields at the top level.
+export const AGENT_SPAN_PREDICATE =
+  '("gen_ai.agent.name"=* OR "attributes.gen_ai.agent.name"=* OR "mcp.method.name"=* OR "attributes.mcp.method.name"=*)';
+
+export function agentSpanNormalization(): string {
+  const assignments = AGENT_OTEL_FIELDS.filter((field) => field !== "_time")
+    .map((field) => {
+      if (field === "duration_ms") {
+        return "duration_ms=coalesce(tonumber(mvindex(duration_ms, 0)), (tonumber(mvindex(end_time, 0)) - tonumber(mvindex(start_time, 0))) / 1000000)";
+      }
+      if (field === "span_kind") {
+        return "span_kind=mvindex(coalesce(span_kind, kind), 0)";
+      }
+      if (field === "status_code") {
+        return "status_code=mvindex(coalesce(status_code, 'status.code'), 0)";
+      }
+      const nested =
+        field.startsWith("gen_ai.") ||
+        field.startsWith("mcp.") ||
+        field.startsWith("client.") ||
+        field.startsWith("server.") ||
+        field === "http.response.status_code" ||
+        field === "error.type";
+      const source = nested
+        ? `coalesce('${field}', 'attributes.${field}')`
+        : `'${field}'`;
+      return `"${field}"=mvindex(${source}, 0)`;
+    })
+    .join(", ");
+  return `| spath | eval ${assignments}`;
+}
+
 function requireIndex(name: string): string {
   const error = validateIndexName(name);
   if (error) throw new Error(error);
   return literal(name);
+}
+
+export function buildAgentIndexProbe(index: string): string {
+  return `| eventcount summarize=false index=${requireIndex(index)} | head 1 | table index`;
 }
 
 export function buildAgentTraceSearch(options: {
@@ -87,26 +128,28 @@ export function buildAgentTraceSearch(options: {
     predicates.push(`trace_id="${literal(options.traceId.trim(), 128)}"`);
   }
   if (options.conversationId?.trim()) {
+    const val = literal(options.conversationId.trim(), 128);
     predicates.push(
-      `"gen_ai.conversation.id"="${literal(options.conversationId.trim(), 128)}"`,
+      `("gen_ai.conversation.id"="${val}" OR "attributes.gen_ai.conversation.id"="${val}")`,
     );
   }
   if (options.agentName?.trim()) {
     const val = literal(options.agentName.trim(), 128);
     predicates.push(
-      `("gen_ai.agent.name"="${val}" OR "service.name"="${val}")`,
+      `("gen_ai.agent.name"="${val}" OR "attributes.gen_ai.agent.name"="${val}" OR "service.name"="${val}")`,
     );
   }
   if (!predicates.length) {
-    predicates.push('("gen_ai.agent.name"=* OR "mcp.method.name"=*)');
+    predicates.push(AGENT_SPAN_PREDICATE);
   }
   const spl =
     `search index=${index} sourcetype="otel:traces" ${predicates.join(" ")} ` +
-    `| head 2048 ` +
+    `| head 2049 | eventstats count AS adm_input_rows ` +
+    `${agentSpanNormalization()} ` +
     `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
-    `| dedup keepempty=true tool_key span_kind ` +
-    `| head ${head} ` +
-    `| table ${AGENT_OTEL_FIELDS.join(" ")}`;
+    `| dedup keepempty=true trace_id tool_key span_kind ` +
+    `| head ${head + 1} ` +
+    `| table adm_input_rows ${AGENT_OTEL_FIELDS.join(" ")}`;
   assertAgentSplSafe(spl);
   return spl;
 }
@@ -116,11 +159,12 @@ export function buildAgentFleetSearch(options: {
   agentName?: string;
 }): string {
   const index = requireIndex(options.index);
-  const filter = options.agentName?.trim()
-    ? ` "gen_ai.agent.name"="${literal(options.agentName.trim(), 128)}"`
-    : ' "gen_ai.agent.name"=*';
+  const agent = options.agentName?.trim();
+  const value = agent ? `"${literal(agent, 128)}"` : "*";
+  const filter = ` ("gen_ai.agent.name"=${value} OR "attributes.gen_ai.agent.name"=${value})`;
   const spl =
     `search index=${index} sourcetype="otel:traces"${filter} ` +
+    `${agentSpanNormalization()} ` +
     `| eval tool_key=coalesce('gen_ai.tool.call.id', span_id) ` +
     `| stats dc(tool_key) AS calls, ` +
     `p95(duration_ms) AS p95, ` +
