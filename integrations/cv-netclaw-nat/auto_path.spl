@@ -1,0 +1,68 @@
+search (index=k8s source="atlas:cv:netclaw:conntrack" sourcetype="atlas:netclaw:conntrack" host="appd-k8-1" "$dst$")
+    OR (index=k8s `adm_hubble_sourcetypes` TERM($src$) TERM($dst$))
+    OR (index=netflow source="stream:netflow" sourcetype="stream:netflow" TERM(10.110.96.3) TERM($dst$))
+| eval kind=case(sourcetype=="atlas:netclaw:conntrack","nat",sourcetype=="stream:netflow","export",true(),"hubble"), adm_kind=kind
+| `adm_path_hubble_fields`
+| eval payload=if(kind=="nat",_raw,null()), id=spath(payload,"capture_id"),
+    podport=case(kind=="nat",tonumber(spath(payload,"source_port")),adm_hp_src=="$src$",tonumber(adm_hp_sport),adm_hp_dst=="$src$",tonumber(adm_hp_dport)),
+    nodeport=case(kind=="nat",tonumber(spath(payload,"translated_source_port")),src_ip=="10.110.96.3",tonumber(src_port),dest_ip=="10.110.96.3",tonumber(dest_port)),
+    when=case(kind=="nat",tonumber(spath(payload,"start")),kind=="hubble",`adm_iso_time(adm_hp_time)`,kind=="export",`adm_iso_time(timestamp)`),
+    pod=case(kind=="nat",spath(payload,"pod_name"),adm_hp_src=="$src$",replace(adm_src_pod,"^netclaw/",""),adm_hp_dst=="$src$",replace(adm_dst_pod,"^netclaw/","")),
+    role=case(kind=="nat","nat",kind=="hubble" AND adm_hp_src=="$src$","request",kind=="hubble","reply",src_ip=="10.110.96.3","outbound",true(),"inbound"),
+    flow_stop=if(kind=="export",`adm_iso_time(endtime)`,when),
+    ref=index."/".'_bkt'."/".'_cd', arrived=_indextime
+| where "$scope$"=="CV" AND "$dst$"=="10.110.7.110" AND isnotnull(when) AND isnotnull(ref) AND
+    ((kind=="nat" AND match(id,"^cv-netclaw-conntrack-[a-f0-9]{24}$") AND spath(payload,"scope")=="CV" AND spath(payload,"protocol")=="tcp"
+        AND spath(payload,"producer")=="atlas:cv:netclaw:conntrack" AND spath(payload,"src")=="$src$" AND spath(payload,"dst")=="$dst$"
+        AND spath(payload,"translated_source_ip")=="10.110.96.3" AND spath(payload,"translated_destination_ip")=="$dst$"
+        AND tonumber(spath(payload,"destination_port"))==443 AND tonumber(spath(payload,"translated_destination_port"))==443
+        AND match(spath(payload,"pod_uid"),"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$") AND match(pod,"^netclaw-[a-z0-9]+-[a-z0-9]+$") AND podport>=1 AND podport<=65535 AND nodeport>=1 AND nodeport<=65535)
+    OR (kind=="hubble" AND 'k8s.cluster.name'=="K8-Fabrix-AI" AND adm_hp_node=="appd-k8-1" AND adm_hp_proto=="tcp" AND adm_hp_verdict=="FORWARDED" AND
+       ((adm_hp_src=="$src$" AND adm_hp_dst=="$dst$" AND adm_hp_dport==443 AND like(adm_src_pod,"netclaw/netclaw-%"))
+        OR (adm_hp_dst=="$src$" AND adm_hp_src=="$dst$" AND adm_hp_sport==443 AND like(adm_dst_pod,"netclaw/netclaw-%"))))
+    OR (kind=="export" AND protoid==6 AND floor(tonumber(tcp_flags)/2)%2==1 AND flow_stop>=when AND
+       ((src_ip=="10.110.96.3" AND dest_ip=="$dst$" AND dest_port==443) OR (dest_ip=="10.110.96.3" AND src_ip=="$dst$" AND src_port==443))))
+| fields kind id podport nodeport when flow_stop pod role ref arrived exporter_ip observation_domain_id input_snmpidx output_snmpidx ingress_vlan
+| inputlookup append=true adm_observer_scope WHERE observer_kind="cluster" AND observer="k8-fabrix-ai"
+| eventstats count(observer_kind) AS observer_count values(scope) AS cluster_scope values(mapping_status) AS cluster_status max(valid_from) AS valid_start min(valid_end) AS valid_stop
+| where isnotnull(kind) AND observer_count==1 AND cluster_scope=="CV" AND cluster_status=="mapped" AND when>=valid_start AND when<valid_stop
+| fields - source scope mapping_status valid_from valid_end
+| inputlookup append=true adm_network_source_scope
+| addinfo
+| eval authority=coalesce(exporter_ip,source_authority), qualified=if(source=="stream_ipfix" AND domain_kind=="exporter" AND observation_domain_present==1 AND duplicate_count==1 AND valid_from<=info_min_time AND valid_end>=info_max_time,1,0)
+| eventstats count(source_authority) AS registration_count sum(qualified) AS qualified_count values(profile) AS profile_name values(cluster) AS registered_cluster values(scope) AS fabric_scope values(mapping_status) AS registration_status by authority observation_domain_id
+| where isnotnull(kind) AND (kind!="export" OR (registration_count==1 AND qualified_count==1 AND fabric_scope=="CV" AND registered_cluster=="K8-Fabrix-AI" AND registration_status=="mapped" AND
+    ((profile_name=="vmware_vds_ipfix" AND authority=="10.110.253.11") OR (profile_name=="aci_leaf_netflow" AND authority IN ("10.110.5.2","10.110.5.3")))))
+| eventstats dc(id) AS pod_candidates values(id) AS pod_id by podport
+| eventstats dc(id) AS node_candidates values(id) AS node_id by nodeport
+| eval connection=case(kind=="nat" AND pod_candidates==1 AND node_candidates==1,id,kind=="hubble" AND pod_candidates==1,pod_id,kind=="export" AND node_candidates==1,node_id)
+| where isnotnull(connection)
+| eventstats values(eval(if(kind=="nat",pod,null()))) AS owner values(eval(if(kind=="nat",podport,null()))) AS original values(eval(if(kind=="nat",nodeport,null()))) AS translated values(eval(if(kind=="nat",when,null()))) AS connected by connection
+| where mvcount(owner)==1 AND mvcount(original)==1 AND mvcount(translated)==1 AND mvcount(connected)==1 AND
+   ((kind=="hubble" AND pod==owner AND abs(when-connected)<=1) OR (kind=="export" AND abs(when-connected)<=3) OR kind=="nat")
+| eventstats min(eval(if(kind=="hubble",when,null()))) AS hubble_start max(eval(if(kind=="hubble",when,null()))) AS hubble_stop by connection
+| where kind!="export" OR (when<=hubble_stop AND flow_stop+if(profile_name=="vmware_vds_ipfix",2,3)>=hubble_start AND flow_stop-when<=6)
+| eval clock_match=if(kind=="export" AND (flow_stop<hubble_start OR when>hubble_stop),0,1)
+| eval category=case(kind=="nat","nat",kind=="hubble","hubble",profile_name=="vmware_vds_ipfix","esxi",profile_name=="aci_leaf_netflow","aci"),
+    interface_pair=if(kind=="export",coalesce(input_snmpidx,"?")." → ".coalesce(output_snmpidx,"?"),null())
+| where category!="esxi" OR role=="inbound"
+| where category!="aci" OR role=="outbound"
+| stats min(when) AS seen min(clock_match) AS aligned max(when) AS last max(arrived) AS received values(role) AS directions values(ref) AS references values(authority) AS devices values(interface_pair) AS interfaces values(ingress_vlan) AS vlans values(input_snmpidx) AS inputs count AS records by connection original translated owner category
+| where category!="hubble" OR mvcount(directions)==2
+| where (category!="esxi" AND category!="aci") OR (mvcount(devices)==1 AND mvcount(interfaces)==1 AND coalesce(mvcount(vlans),0)<=1)
+| eval label=case(category=="nat","Node source NAT · $src$ → 10.110.96.3",category=="hubble",owner." · request and reply",category=="esxi","ESXi reply · VDS ports ".interfaces,category=="aci","ACI ".if(devices=="10.110.5.2","leaf101","leaf102")." · VLAN ".coalesce(vlans,"unknown")),
+    source_name=case(category=="nat","Linux conntrack NEW",category=="hubble","Cilium Hubble",category=="esxi","vSphere VDS IPFIX",category=="aci","ACI leaf NetFlow"),
+    detail=case(category=="nat","$src$:".original." became 10.110.96.3:".translated." for $dst$:443.",category=="hubble",owner." exchanged TCP traffic with APIC on pod port ".original.".",category=="esxi","APIC reply to 10.110.96.3:".translated." entered VDS port ".mvindex(split(interfaces," → "),0)." and exited port ".mvindex(split(interfaces," → "),1)." on ".devices.".",category=="aci",label." observed 10.110.96.3:".translated." → $dst$:443 on ingress ifIndex ".coalesce(inputs,"unknown")."."),
+    hop=json_object("kind",case(category=="esxi","virtual_switch",category=="aci","switch",true(),"host"),"label",label,"detail",detail,"evidence",if(aligned==1,"observed","inferred")),
+    segment=json_object("id",category,"label",label,"source",source_name,"reference",mvindex(references,0),"observed_at",tonumber(seen)),
+    segment=substr(segment,1,len(segment)-1).",\"hops\":[".hop."]}",
+    sort_key=case(category=="hubble",1,category=="nat",2,category=="esxi",3,category=="aci",4)
+| sort 0 connection sort_key
+| stats list(segment) AS segments list(detail) AS descriptions dc(category) AS kinds min(seen) AS start max(last) AS end max(received) AS received by connection original
+| addinfo
+| where kinds==4 AND start>=info_min_time AND end<info_max_time AND end>start AND received>=end AND end-start<=6 AND info_max_time-info_min_time<=300
+| eval header=json_object("schema_version",1,"capture_id",connection,"scope","CV","src","$src$","dst","$dst$","protocol","tcp","source_port",tonumber(original),"destination_port",443,"start",tonumber(start),"end",tonumber(end),"collected_at",tonumber(received),"producer","Atlas CV automatic conntrack correlation")
+| eval notes=mvappend(descriptions,"Exporter association is inferred where the source clocks require a time allowance. The outbound uplink and selected spine remain unresolved.")
+| eval notes_json=mv_to_json_array(notes,false())
+| eval _raw=substr(header,1,len(header)-1).",\"segments\":[".mvjoin(segments,",")."],\"notes\":" . notes_json . "}"
+| fields _raw

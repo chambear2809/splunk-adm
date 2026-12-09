@@ -1,0 +1,9 @@
+/var/log/atlas-netclaw-nat/events.jsonl {
+  size 50M
+  rotate 3
+  compress
+  missingok
+  notifempty
+  copytruncate
+  create 0640 root 65532
+}

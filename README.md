@@ -171,6 +171,20 @@ This replay was verified on installed Splunk Cloud build **1796798273**. Once Hu
 
 ![Atlas tool span, HTTP reply and both Hubble directions for the December 9 lookup](docs/screenshots/readme/23-netclaw-protocol-run.png)
 
+#### Automatic NetClaw NAT correlation on the Network map
+
+On **December 9, 2026 at 16:37:17 UTC**, BridgeIT selected `aci_query_class` in the regular NetClaw pod. APIC returned **HTTP 200** and the inventory name **leaf101**. Atlas matched trace `8ac20862ff2e2867d7acb5795341b934` to five forwarded Hubble request records and three reply records. The node service and native exporters supplied all the evidence automatically. [Open the agent lookup](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?agent_mode=1&ag_trace=8ac20862ff2e2867d7acb5795341b934&ag_earliest=1796834223&ag_latest=1796834250&ag_index=otel_traces) · [Replay the Network map](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796834223&latest=1796834250).
+
+| Source | Evidence for this lookup |
+| --- | --- |
+| Hubble and Linux conntrack | Hubble observed the pod socket on `appd-k8-1`. One kernel NEW record confirmed that `10.245.2.194:33112` became `10.110.96.3:33112` for APIC `10.110.7.110:443`. |
+| ESXi VDS | The exporter observed the reply to the translated socket entering port **7** and leaving VM port **9**. The validated vCenter mapping identifies port 7 as **vmnic7** on this host. |
+| ACI leaf NetFlow | **Leaf102** observed the outbound translated socket on VLAN **341**, ingress ifIndex **369098752**. |
+
+![Live Atlas Network trace for NetClaw showing the pod request and reply, source NAT, ESXi reply ports and ACI leaf102](docs/screenshots/readme/24-netclaw-automatic-nat.png)
+
+Atlas labels the ESXi and ACI associations **inferred** for this run. The native records contain the exact translated socket and TCP handshake flags, but their timestamps precede the pod observations and require the configured clock allowance. The outgoing ESXi uplink, intermediate fabric ports and selected spine remain unresolved. The reader preserves these limits on replay. [CV deployment and correlation rules](integrations/cv-netclaw-nat/README.md).
+
 | Question | Live evidence |
 | --- | --- |
 | Which fabric neighbors and bundles were available? | Atlas resolved both leaves' IS-IS adjacencies to spines 201 and 202. Leaf102 Ethernet1/22 identified FI-B Ethernet1/4 by LLDP. That leaf interface belongs to po1, in the same vPC policy group as leaf101 po2. LACP member negotiation, the forwarding member and the selected spine remain unverified. [Fabric evidence and replay searches](docs/validation/CV_FABRIC_PROTOCOLS.md) |

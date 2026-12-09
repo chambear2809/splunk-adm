@@ -1,0 +1,31 @@
+[Unit]
+Description=Atlas NetClaw conntrack NAT evidence producer
+After=network-online.target snap.microk8s.daemon-kubelite.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/local/libexec/atlas-netclaw-nat/run-node-collector.py
+ExecStartPre=/usr/bin/install -d -o root -g 65532 -m 0750 /var/log/atlas-netclaw-nat
+ExecStartPre=/usr/bin/install -d -o 65532 -g 65532 -m 0700 /var/lib/atlas-netclaw-nat-shipper
+ExecStartPre=/usr/bin/touch /var/log/atlas-netclaw-nat/events.jsonl
+ExecStartPre=/usr/bin/chown root:65532 /var/log/atlas-netclaw-nat/events.jsonl
+ExecStartPre=/usr/bin/chmod 0640 /var/log/atlas-netclaw-nat/events.jsonl
+Restart=on-failure
+RestartSec=5
+Environment=NETCLAW_NAMESPACE=netclaw
+Environment=APIC_ADDRESS=10.110.7.110
+Environment=NODE_ADDRESS=10.110.96.3
+Environment=CONNTRACK_BIN=/snap/microk8s/current/usr/sbin/conntrack
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/log/atlas-netclaw-nat
+UMask=0027
+StandardOutput=append:/var/log/atlas-netclaw-nat/events.jsonl
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

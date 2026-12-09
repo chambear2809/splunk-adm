@@ -1,0 +1,122 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: atlas-netclaw-nat-shipper
+  namespace: default
+data:
+  relay.yaml: |
+    extensions:
+      file_storage:
+        directory: /state
+    receivers:
+      file_log:
+        include: [/evidence/events.jsonl, /evidence/events.jsonl.1]
+        max_log_size: 16KiB
+        start_at: beginning
+        storage: file_storage
+        retry_on_failure:
+          enabled: true
+        operators:
+          - type: json_parser
+            parse_to: body
+            on_error: drop
+            timestamp:
+              parse_from: body.start
+              layout_type: epoch
+              layout: s.us
+        resource:
+          host.name: appd-k8-1
+          k8s.cluster.name: K8-Fabrix-AI
+    exporters:
+      splunk_hec:
+        endpoint: https://http-inputs-prd-shw-328c3dced6b93f.splunkcloud.com/services/collector
+        token: ${env:ATLAS_HEC_TOKEN}
+        index: k8s
+        source: atlas:cv:netclaw:conntrack
+        sourcetype: atlas:netclaw:conntrack
+        tls:
+          insecure_skip_verify: false
+        sending_queue:
+          enabled: true
+          queue_size: 256
+          num_consumers: 1
+          storage: file_storage
+        retry_on_failure:
+          max_elapsed_time: 0s
+    service:
+      extensions: [file_storage]
+      telemetry:
+        metrics:
+          level: none
+      pipelines:
+        logs:
+          receivers: [file_log]
+          exporters: [splunk_hec]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atlas-netclaw-nat-shipper
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: atlas-netclaw-nat-shipper
+  template:
+    metadata:
+      labels:
+        app: atlas-netclaw-nat-shipper
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: appd-k8-1
+      hostNetwork: true
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shipper
+          image: quay.io/signalfx/splunk-otel-collector@sha256:8dddc6149b422175350f7cfb2693561ed5b2e056d49089c768f34ab43f8dc03d
+          imagePullPolicy: IfNotPresent
+          args: ["--config=/conf/relay.yaml"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: ATLAS_HEC_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-splunk-cloud-hec
+                  key: token
+          resources:
+            requests:
+              cpu: 10m
+              memory: 40Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - {name: config, mountPath: /conf, readOnly: true}
+            - {name: evidence, mountPath: /evidence, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - name: config
+          configMap:
+            name: atlas-netclaw-nat-shipper
+        - name: evidence
+          hostPath:
+            path: /var/log/atlas-netclaw-nat
+            type: Directory
+        - name: state
+          hostPath:
+            path: /var/lib/atlas-netclaw-nat-shipper
+            type: Directory
