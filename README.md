@@ -2,27 +2,145 @@
 
 Application Atlas maps application dependencies in Splunk. Follow a connection from a workload into the network, find the device that blocked it, or estimate which applications would lose service if a switch failed. Each trace identifies what telemetry observed, what topology suggests and where visibility ends.
 
-[All feature scenarios and screenshots](https://github.com/chambear2809/splunk-adm/blob/c74ca37b68db3f8aac9ba26154a002e9d7817ef6/README.md#what-you-can-do) · [Run the local demo](#get-started) · [Connect your Splunk data](docs/operators/splunk-setup-guide.md) · [Check supported platforms and features](docs/operators/SUPPORT_MATRIX.md)
+[Feature walkthrough](#what-you-can-do) · [Original scenario collection](https://github.com/chambear2809/splunk-adm/blob/c74ca37b68db3f8aac9ba26154a002e9d7817ef6/README.md#what-you-can-do) · [Run the local demo](#get-started) · [Connect your Splunk data](docs/operators/splunk-setup-guide.md) · [Check supported platforms and features](docs/operators/SUPPORT_MATRIX.md)
 
-## Where did the database connection fail?
+## What you can do
+
+The application, device and protocol examples below use demo data unless labeled as live or replayed.
+
+### 1. Map an application
+
+Follow the frontend through checkout and payment to the database. The red connection identifies a blocked dependency worth investigating.
+
+![Application map for frontend with sources, entry points, services and dependencies; one red blocked line to orders-db-01](docs/screenshots/readme/03-app-map.png)
+
+### 2. Trace a connection
+
+Follow a client across its virtual switch and into the fabric. Each hop shows whether Atlas observed traffic there or inferred the path from topology.
+
+![Explore trace win-client-01 to orders-db-01: VM, VDS vmm-shop, leaf-103, inferred spine-201, inferred leaf-102, inferred VDS, VM, with the VDS hop details open](docs/screenshots/readme/01-trace.png)
+
+### 3. Inspect a device
+
+On ESXi host esx-03, the conversation table shows the two peers and the input and output interfaces for their flow.
+
+![Device page for esx-03: 1 flow, 2 peers, 0 blocked, conversation table with In ifIndex 18 and Out ifIndex 14](docs/screenshots/readme/02-device.png)
+
+### 4. Where did the database connection fail?
 
 In this synthetic demo, the application map highlights the blocked connection from `win-client-01` to `orders-db-01`. Selecting the red hop reveals the cause: an ACI contract on **leaf-103** dropped TCP traffic to port **5432**. The detail panel names the ACI ACL log as the evidence.
 
 ![Red database connection on the application map with leaf-103 selected and its ACI contract drop visible](docs/screenshots/readme/04-blocked.png)
 
-## What happens if a leaf switch goes down?
+### 5. What happens if a leaf switch goes down?
 
 Before taking **leaf-101** offline, an operator can model the impact. In this demo, Atlas predicts two application outages and four degraded applications. The table shows why: payment has a single path, while orders can use **leaf-102**. One application has insufficient evidence for a prediction.
 
 ![Leaf-101 failure simulation showing application outages, degraded services and alternate paths](docs/screenshots/readme/05-impact.png)
 
-## What did the agent call, and did it get a reply?
+### 6. Find devices carrying application traffic
+
+Compare leaves and Kubernetes nodes by peers, traffic volume and blocked conversations, then open a device to inspect its flows.
+
+![Map Devices tab grouped into Leaf and Kubernetes node sections with conversation, peer, byte and blocked counts](docs/screenshots/readme/06-devices.png)
+
+### 7. Diagnose multicast delivery
+
+Group 239.1.2.4 has receiver interest but no observed sender. Start there when a receiver joins a group and receives no traffic.
+
+![Multicast Overview listing groups 239.1.2.4 and 239.1.2.3, with 239.1.2.4 flagged Interest, no sender seen](docs/screenshots/readme/12-multicast-overview.png)
+
+**Follow multicast forwarding.** This sanitized NX-OS replay shows four supported links across two spines. The leaf tunnel next hops remain unresolved.
+
+![Atlas multicast tree with four supported links from leaf-a through spine-a and spine-b to leaf-b and leaf-c, whose nve1 next hops are both unresolved](docs/screenshots/readme/11-multicast-forwarding-tree.png)
+
+### 8. Investigate protocol health
+
+Compare the affected peers, interfaces or tunnels over the same time window. Expand a workbench below to see the finding in context. [Protocol guides](docs/operators/README.md#protocol-analysis-workbenches)
+
+<details>
+<summary>TCP and TLS</summary>
+
+Compare client and server round-trip times alongside resets and certificate expiry.
+
+![TCP Health & TLS lens showing flow filter bar, Server/Client RTT p95, retransmits, resets, TLS certificate posture, and RTT p50/p95 bars](docs/screenshots/readme/15-protocols-tcp-tls.png)
+
+</details>
+
+<details>
+<summary>Routing control plane</summary>
+
+Find the down BGP adjacency in the peer matrix and identify which sessions remain established.
+
+![Routing Control Plane Matrix view showing device-to-peer adjacency graph and BGP Established/Down grid](docs/screenshots/readme/16-protocols-routing-matrix.png)
+
+</details>
+
+<details>
+<summary>EVPN overlay</summary>
+
+Identify down tunnel peers and inspect the VNI and VRF bindings for the affected overlay.
+
+![EVPN Overlay lens showing NVE tunnel peers down, VNI-VRF bindings, peak EVPN route scale, and overlay timeline](docs/screenshots/readme/17-protocols-evpn-overlay.png)
+
+</details>
+
+<details>
+<summary>Optics and hardware</summary>
+
+Locate the degraded receive-power reading and the device reporting a power supply fault.
+
+![Optics & Hardware lens showing degraded optical Rx power in dBm, PSU fault, honest Not covered KPIs, and DOM timeline](docs/screenshots/readme/18-protocols-optics-hardware.png)
+
+</details>
+
+<details>
+<summary>Fabric congestion</summary>
+
+Inspect which interfaces reported congestion and where additional counter samples are needed.
+
+![Fabric Congestion & PFC/ECN lens showing Nexus Dashboard ECN/PFC/congestionScore signals and single-sample counter honesty](docs/screenshots/readme/19-protocols-fabric-congestion.png)
+
+</details>
+
+<details>
+<summary>WAN tunnel performance</summary>
+
+Find the tunnel breaching its loss or latency target before investigating the affected site.
+
+![WAN Tunnels & SLA lens showing Meraki and Catalyst SD-WAN loss and latency breaches with honest Not covered jitter and flap indicators](docs/screenshots/readme/20-protocols-wan-tunnels.png)
+
+</details>
+
+<details>
+<summary>Interface health · live Cisco Validated</summary>
+
+Compare Ethernet1/22 across devices. The leaves report up while the same port number on the spines reports down.
+
+![Live Atlas interface health showing Ethernet1/22 on both leaves and both spines](docs/screenshots/readme/23-cv-aci-interface-health.png)
+
+</details>
+
+<details>
+<summary>Endpoint mobility · live Cisco Validated</summary>
+
+Check whether address movement could explain an interruption. This window shows 12 steady endpoints.
+
+![Live Atlas Endpoint Mobility results for the validated fabric](docs/screenshots/readme/23-cv-endpoint-mobility.png)
+
+</details>
+
+### 9. What did the agent call, and did it get a reply?
 
 <a id="cisco-validated-agent-dependency-mapping-december-8-2026"></a>
 
 In the live Cisco Validated environment, the NetClaw dependency map connects the agent to its runtime pod, the BridgeIT model and the read-only ACI tool. Selecting `aci_query_class` shows the APIC endpoint it contacted.
 
 ![NetClaw linked to its pod, BridgeIT model and selected ACI tool, with the APIC HTTPS endpoint shown](docs/screenshots/readme/21-netclaw-agent-map.png)
+
+**Which service handled model access?** The live application map shows NetClaw calling its BridgeIT OAuth proxy.
+
+![Live Atlas Network map with the NetClaw entry service connected to its BridgeIT proxy](docs/screenshots/readme/22-netclaw-runtime.png)
 
 A subsequent lookup shows the outcome. The tool span records **HTTP 200 in 111 ms**. Hubble independently recorded **five forwarded request records and three reply records** for the same pod socket on `appd-k8-1`. [Agent validation history](docs/validation/AGENT_OBSERVABILITY.md) · [Full Cisco Validated walkthrough](https://github.com/chambear2809/splunk-adm/blob/c74ca37b68db3f8aac9ba26154a002e9d7817ef6/README.md#cisco-validated-agent-dependency-mapping-december-8-2026)
 
@@ -31,7 +149,9 @@ A subsequent lookup shows the outcome. The tool span records **HTTP 200 in 111 m
 <a id="which-esxi-uplink-carried-the-apic-reply"></a>
 <a id="automatic-netclaw-nat-correlation-on-the-network-map"></a>
 
-**How far into the fabric can Atlas follow it?** In a separate run, ESXi recorded the reply on VDS port 7 (**vmnic7**) and ACI leaf102 recorded the outbound socket on VLAN 341. This pilot used a **custom Linux conntrack collector** to establish the pod-to-node NAT translation. Atlas marked the exporter associations **inferred** because their timestamps required a clock allowance. The outbound ESXi uplink and selected spine remain unresolved. [Live Network map screenshot](docs/screenshots/readme/24-netclaw-automatic-nat.png) · [Replay this connection in Splunk Cloud](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796834223&latest=1796834250)
+**How far into the fabric can Atlas follow it?** In a separate run, ESXi recorded the reply on VDS port 7 (**vmnic7**) and ACI leaf102 recorded the outbound socket on VLAN 341. This pilot used a **custom Linux conntrack collector** to establish the pod-to-node NAT translation. Atlas marked the exporter associations **inferred** because their timestamps required a clock allowance. The outbound ESXi uplink and selected spine remain unresolved. [Replay this connection in Splunk Cloud](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796834223&latest=1796834250)
+
+![Live Atlas Network trace for NetClaw showing the pod request and reply, source NAT, ESXi reply ports and ACI leaf102](docs/screenshots/readme/24-netclaw-automatic-nat.png)
 
 ## Verified on a live lab
 
