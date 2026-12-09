@@ -101,6 +101,23 @@ Splunk Enterprise 10.6.1.1 (with Enterprise Security 8.8.0) + Cisco Nexus 9300 S
 
 - Records: [Validation run status](docs/validation/RUN_STATUS.md) · [Troubleshooting lab ledger](docs/validation/TROUBLESHOOTING_LAB_LEDGER.md) · [Qualification coverage matrix](docs/validation/COVERAGE.md) · [Multicast source qualification](docs/multicast-source-qualification.md) · [LLDP source qualification](docs/lldp-source-qualification.md) · [Per-lens validation notes](docs/operators/README.md#protocol-analysis-workbenches).
 
+### Cisco Validated Agent Dependency Mapping (December 8, 2026)
+
+![Deployed Atlas Agent dependencies view for the NetClaw lookup](docs/screenshots/readme/21-netclaw-agent-map.png)
+
+![Deployed Atlas Network Trace showing the session-verified reply, return flow and ACI observation](docs/screenshots/readme/21-netclaw-aci-validation.png)
+
+At 23:08:00 Eastern (December 9, 04:08:00 UTC), BridgeIT's `gpt-5-nano` selected the registered `aci_query_class` tool in the regular NetClaw pod on MicroK8s. The tool used a managed read-only APIC account and received **HTTP 200 in 109 ms**. The pod used managed egress with zero temporary NetClaw firewall rules. Replay trace `774797da2183b5ea876f757f29f0c0de` in **Map → Agent dependencies**.
+
+| Evidence | What the validation confirmed |
+| --- | --- |
+| Pod ownership | Splunk Cloud indexed snapshot `2163698f-35c2-403c-ae98-1d4daeb25561`. All 68 owner records matched the manifest checksum. The NetClaw pod UID and IP were bound for 04:07:55–04:08:27 UTC, covering the APIC client span. |
+| Node egress | A TCP header capture matched the handshake on the pod interface and the node uplink before and after source NAT. The translated connection retained source port 34632 and reached APIC on TCP 443. |
+| vSphere and ACI | VDS IPFIX recorded both directions of the translated connection. ACI NetFlow recorded its outbound direction on **leaf101, ingress VLAN 341**, input ifIndex 369098753. APIC inventory independently identified that exporter. The lookup returned the inventory entry for leaf102. The same session recorded NetClaw’s final reply to the user as `nyc-aci-fabric-01-leaf102`. On the return flow, the VDS saw APIC TCP 443 → node TCP 34632. The ACI leaf observation covers the request direction only. |
+| Atlas Network map | The qualified application graph returned the NetClaw node. The standalone **Network → Trace** view rendered bounded capture `cv-netclaw-774797da2183b5ea876f757f29f0c0de-reply` with the session-verified final answer in its capture notes in routing scope `CV`. The node, VDS and leaf each have an independent observation. Atlas reported **3 observed hops from 3 sources** and **Partial · 2 gaps**. Spine traversal is unresolved. |
+
+The earlier `Qualified identity evidence is incomplete` error occurred while the publisher lacked a fresh ownership snapshot. Repairing publisher access to the Splunk clock, ingest endpoint and Kubernetes API restored publication. The NetClaw namespace is included in the Cloud identity profile, and the tool spans carry the matching `CV` environment. A later clock check retried successfully and the publisher resumed emitting snapshots. Ownership coverage is finite and can have gaps between intervals. Splunk Web also displayed a generic dashboard JavaScript warning during replay. The service graph and standalone trace were verified separately. This run qualifies one connection. Continuous physical-path coverage and production load and recovery tests remain open. [Agent validation history](docs/validation/AGENT_OBSERVABILITY.md) · [Network path evidence contract](docs/operators/live-path-evidence.md).
+
 ## Data sources
 
 Splunk is required; add sources for the questions you need answered. Full matrix, versions and indexes: [operator guides](docs/operators/README.md).
