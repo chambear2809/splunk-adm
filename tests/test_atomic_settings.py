@@ -857,28 +857,50 @@ class TopologyGateTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(SettingsError):
                 self.store(**values).persistence()
 
-    def test_new_build_is_standalone_only(self):
+    def test_later_enterprise_patches_meet_the_version_floor(self):
         self.store(version="10.6.1.1", build="b2ae2962645c").persistence()
         for build in (None, "wrong"):
-            with self.subTest(build=build), self.assertRaises(SettingsError):
+            with self.subTest(build=build):
                 self.store(version="10.6.1.1", build=build).persistence()
-        with self.assertRaises(SettingsError):
-            self.store(
-                mode="qualified_shc",
-                version="10.6.1.1",
-                build="b2ae2962645c",
-                standalone="0",
-            ).persistence()
+        for version in ("10.6.0.6", "10.6.2.3", "10.7.0"):
+            with self.subTest(version=version):
+                self.store(version=version).persistence()
 
-    def test_unqualified_version_names_the_qualified_and_reported_versions(self):
-        for version in ("10.6.1", "10.6.0.6", "10.7.0"):
+    def test_cloud_managed_skips_pdl_and_uses_instance_identity(self):
+        digest = self.store(
+            mode="cloud_managed",
+            platform="cloud",
+            version="10.6.0.5",
+            cohosted_status=None,
+            cohosted_type=None,
+            service_address=None,
+            isCloud="1",
+        ).persistence()
+        self.assertEqual(
+            digest,
+            self.store(
+                mode="cloud_managed",
+                platform="cloud",
+                version="10.6.1.1",
+                cohosted_status="starting",
+            ).persistence(),
+        )
+
+    def test_cloud_managed_requires_cloud_platform_attestation(self):
+        with self.assertRaises(SettingsError) as caught:
+            self.store(mode="cloud_managed", platform="enterprise").persistence()
+        self.assertEqual(caught.exception.code, "unsupported")
+        self.assertIn("cloud_managed", str(caught.exception))
+
+    def test_unqualified_version_names_the_floor_and_reported_versions(self):
+        for version in ("10.5.9", "9.4.3"):
             with (
                 self.subTest(version=version),
                 self.assertRaises(SettingsError) as caught,
             ):
                 self.store(version=version).persistence()
             self.assertEqual(caught.exception.code, "unsupported")
-            self.assertIn("10.6.0.5", str(caught.exception))
+            self.assertIn("10.6.0 or later", str(caught.exception))
             self.assertIn(f"enterprise {version}", str(caught.exception))
 
 

@@ -89,11 +89,11 @@ membership establishes each peer's KV replication readiness. The local readiness
 and SHC identity checks are deployment guards, not proof of distributed write
 arbitration. Operator attestation still requires all-member KV readiness and
 coordinated cross-member duplicate-key/concurrency qualification before enabling
-writes; local snapshots can remain stale. The runtime gate admits Enterprise
-10.6.0.5, the qualification target, and 10.6.1.1 build `b2ae2962645c` in
-`single_namespace` mode only, whose installed qualification is pending. Other
-versions remain read-only until their installed endpoint/concurrency behavior is
-qualified; see the [support matrix](operators/SUPPORT_MATRIX.md). These guards do not replace
+writes; local snapshots can remain stale. The runtime gate admits Splunk **10.6.0 or later** (`meets_version_floor`) and
+still requires KV readiness, unique-key insert support, and topology attestation.
+`cloud_managed` with `platform = cloud` skips Enterprise PDL and SHC fields so
+Splunk Cloud can save deployment expectations after an operator attests the
+target. See the [support matrix](operators/SUPPORT_MATRIX.md). These guards do not replace
 deployment qualification. The persistent endpoint explicitly selects
 `python.required = 3.13`, supported by the target's native `restmap.conf.spec`;
 installed qualification uses Python 3.13.11. A legacy `python.version = python3`
@@ -114,8 +114,8 @@ visible for this intentional boundary. No `server.conf` replication override is
 shipped to silence it, and a missing/unqualified member gate continues to refuse
 writes. This does not change Splunk's KV data replication behavior.
 
-Splunk Cloud remains **unqualified and read-only** pending installation of this
-custom endpoint and actual authorized stack qualification. AppInspect alone does
+Splunk Cloud writes stay disabled until an operator attests
+`write_mode = cloud_managed` and `platform = cloud`. AppInspect alone does
 not establish this capability. Unknown versions, unavailable status evidence,
 unrecognized topology/configuration, and disabled modes fail closed with a
 visible write-unavailable explanation. Existing valid settings remain readable.

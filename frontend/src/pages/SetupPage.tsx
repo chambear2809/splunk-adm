@@ -2,9 +2,7 @@ import { DeploymentWriteError } from "../data/deploymentClient";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import ButtonExport from "@splunk/react-ui/Button";
 import Table from "../SimpleTable";
-import TextExport from "@splunk/react-ui/Text";
 import { toolkitDefault } from "../app/interop";
-import { jobRunAssessment } from "../health";
 import { useHealthStatus } from "../data/healthStatus";
 import {
   SOURCE_DEFINITIONS,
@@ -16,51 +14,29 @@ import {
 import type { DeploymentClient } from "../data/deploymentHealth";
 import {
   indexName,
-  indexNames,
   setupReadiness,
-  validateIndexName,
   type IndexList,
   type SetupClient,
-  type SetupMacro,
   type SetupSnapshot,
 } from "../data/setupClient";
 import { ModifiedVendorTaCallout } from "../components/ModifiedVendorTaCallout";
-import { observerMappingClient } from "../data/observerMappingClient";
+import { CloudRbacBanner } from "../app/CloudRbacBanner";
+import { QuickStart } from "../setup/QuickStart";
+import { TenantScoping } from "../setup/TenantScoping";
+import { ObserverDiscovery } from "../setup/ObserverDiscovery";
+import { SetupMacroEditor } from "../setup/SetupMacroEditor";
+import { ObserverMappingForm } from "../setup/ObserverMappingForm";
+import { BuilderSchedules } from "../setup/BuilderSchedules";
+import { SuggestionList } from "../setup/setupLists";
+import type { SearchClient } from "../data/searchClient";
 
 const Button = toolkitDefault(ButtonExport);
-const Text = toolkitDefault(TextExport);
 const recoveryURL =
   "https://github.com/chambear2809/splunk-adm/blob/main/docs/RECOVERY.md";
 const acsURL =
   "https://help.splunk.com/en/splunk-cloud-platform/administer/admin-config-service-manual/10.2.2510/administer-splunk-cloud-platform-using-the-admin-config-service-acs-api/manage-indexes-in-splunk-cloud-platform";
 const DRAFT_CONFLICT =
   "Deployment settings changed since this draft began. Discard the draft and reload before saving.";
-/** Splunk Text exposes no `list` prop; attach a datalist to its input. */
-function useInputList(listId: string | undefined) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const input = ref.current;
-    if (!input) return;
-    if (listId) input.setAttribute("list", listId);
-    else input.removeAttribute("list");
-  });
-  return ref;
-}
-function SuggestionList({
-  id,
-  values,
-}: {
-  id: string;
-  values: readonly string[];
-}) {
-  return (
-    <datalist id={id}>
-      {values.map((value) => (
-        <option key={value} value={value} />
-      ))}
-    </datalist>
-  );
-}
 export const MAX_MAPPING_SUGGESTIONS = 100;
 const distinct = (values: Iterable<string | undefined>, limit: number) => {
   const out = new Set<string>();
@@ -110,71 +86,16 @@ const editableExpectations = (
     sources: { ...defaults.sources, ...saved?.sources },
   };
 };
-function MacroEditor({
-  macro,
-  disabled,
-  save,
-  listId,
-}: {
-  macro: SetupMacro;
-  disabled: boolean;
-  save: (name: string, value: string) => void;
-  /** Datalist of caller-visible indexes, when loaded. */
-  listId?: string;
-}) {
-  const inputRef = useInputList(listId);
-  const currentNames = indexNames(macro);
-  const currentValue =
-    indexName(macro) ??
-    (currentNames.length > 1
-      ? `(${currentNames.map((name) => `index=${name}`).join(" OR ")})`
-      : "");
-  const [value, setValue] = useState(currentValue);
-  useEffect(() => setValue(currentValue), [currentValue]);
-  return (
-    <Table.Row>
-      <Table.Cell>{macro.name}</Table.Cell>
-      <Table.Cell>{macro.error ?? macro.definition ?? "Unknown"}</Table.Cell>
-      <Table.Cell>
-        {currentNames.length > 1 && (
-          <small>
-            Multiple indexes are configured; enter one index to replace this
-            expression.
-          </small>
-        )}
-        <Text
-          className="atlas-index-input"
-          aria-label={`Index for ${macro.name}`}
-          inputRef={inputRef}
-          value={value}
-          disabled={disabled || !macro.canWrite}
-          onChange={(_, { value: next }) => setValue(next)}
-        />
-      </Table.Cell>
-      <Table.Cell>
-        <Button
-          disabled={
-            disabled ||
-            !macro.canWrite ||
-            !!validateIndexName(value) ||
-            value === indexName(macro)
-          }
-          onClick={() => save(macro.name, value)}
-        >
-          Save {macro.name}
-        </Button>
-      </Table.Cell>
-    </Table.Row>
-  );
-}
 export function SetupPage({
   client,
   live,
   deploymentClient,
+  search,
 }: {
   client?: SetupClient;
   live: boolean;
   deploymentClient?: DeploymentClient;
+  search?: SearchClient;
 }) {
   const [snapshot, setSnapshot] = useState<SetupSnapshot>();
   const [indexes, setIndexes] = useState<IndexList>();
@@ -388,11 +309,16 @@ export function SetupPage({
             Refresh checklist
           </Button>
           {busy && <p role="status">Checking configuration…</p>}
-          {error && (
-            <p role="alert" ref={errorRef} tabIndex={-1}>
-              {error}
-            </p>
-          )}
+          {error &&
+            (error.includes("HTTP 403") ? (
+              <div ref={errorRef} tabIndex={-1}>
+                <CloudRbacBanner capability="adm_investigate" message={error} />
+              </div>
+            ) : (
+              <p role="alert" ref={errorRef} tabIndex={-1}>
+                {error}
+              </p>
+            ))}
           {notice && (
             <p role="status" ref={noticeRef} tabIndex={-1}>
               {notice}
@@ -420,6 +346,7 @@ export function SetupPage({
                 live={live && snapshot.authorized}
                 refresh={revision}
               />
+              <QuickStart indexes={indexes} />
               <h2>Deployment expectations</h2>
               <p className="muted">
                 Cadence: expected interval · Freshness: max receipt age
@@ -432,9 +359,15 @@ export function SetupPage({
                     : "Deployment expectations are unavailable."}
               </p>
               {deployment?.error && <p role="alert">{deployment.error}</p>}
-              {deployment?.writeUnavailableReason && (
-                <p role="status">{deployment.writeUnavailableReason}</p>
-              )}
+              {deployment?.writeUnavailableReason &&
+                (deployment.writeUnavailableReason.includes("HTTP 403") ? (
+                  <CloudRbacBanner
+                    capability="adm_investigate"
+                    message={deployment.writeUnavailableReason}
+                  />
+                ) : (
+                  <p role="status">{deployment.writeUnavailableReason}</p>
+                ))}
               {deployment?.capacityWarning && (
                 <p role="status">{deployment.capacityWarning}</p>
               )}
@@ -667,7 +600,7 @@ export function SetupPage({
                 </Table.Head>
                 <Table.Body>
                   {snapshot.macros.map((macro) => (
-                    <MacroEditor
+                    <SetupMacroEditor
                       key={macro.name}
                       macro={macro}
                       listId={indexes?.names.length ? indexListId : undefined}
@@ -732,6 +665,16 @@ export function SetupPage({
                 . Stored observer and observer_kind values must be lowercase;
                 this checklist reads the stored keys without changing them.
               </p>
+              <ObserverDiscovery
+                search={search}
+                existing={scopes?.rows ?? []}
+                disabled={busy || !snapshot.authorized}
+                onMapped={() => {
+                  if (!mutation.current) setRevision((value) => value + 1);
+                }}
+                onError={setError}
+                onNotice={setNotice}
+              />
               <ObserverMappingForm
                 suggestions={mappingSuggestions(scopes?.rows ?? [])}
                 disabled={busy || !snapshot.authorized}
@@ -741,6 +684,7 @@ export function SetupPage({
                 onError={setError}
                 onNotice={setNotice}
               />
+              <TenantScoping rows={scopes?.rows ?? []} />
               {uppercase.length > 0 && (
                 <ul>
                   {uppercase.slice(0, 10).map((row) => (
@@ -1005,114 +949,31 @@ export function SetupPage({
                   ))}
                 </Table.Body>
               </Table>
-              <h2>Builder schedules</h2>
-              {health?.busy && (
-                <p role="status">Checking scheduled run evidence…</p>
-              )}
-              {health?.error && <p role="alert">{health.error}</p>}
-              {health?.report?.warnings.map((warning) => (
-                <p role="alert" key={warning}>
-                  {warning}
-                </p>
-              ))}
-              {!prerequisites && (
-                <p className="muted">
-                  Needs saved expectations and source macros
-                </p>
-              )}
-              <p className="muted">
-                Existing cadence · last runs from adm_health_jobs
-              </p>
-              <Table horizontalOverflow="scroll" aria-label="Builder schedules">
-                <Table.Head>
-                  <Table.HeadCell>Saved search</Table.HeadCell>
-                  <Table.HeadCell>Schedule</Table.HeadCell>
-                  <Table.HeadCell>Run observation</Table.HeadCell>
-                  <Table.HeadCell>Last run / success (UTC)</Table.HeadCell>
-                  <Table.HeadCell>Action</Table.HeadCell>
-                </Table.Head>
-                <Table.Body>
-                  {snapshot.savedSearches.map((job) => {
-                    const run = health?.report?.jobs.find(
-                      (row) => row.name === job.name,
-                    );
-                    const runStatus = health?.busy
-                      ? "Checking scheduled run evidence…"
-                      : run
-                        ? jobRunAssessment(
-                            run,
-                            health?.report?.checkedAt ?? Date.now() / 1000,
-                          ).label
-                        : "Run evidence unavailable";
-                    const runTime = (value?: number) =>
-                      value !== undefined && Number.isFinite(value)
-                        ? new Date(value * 1000).toISOString()
-                        : "Unknown";
-                    const jobReady = setupReadiness(
-                      snapshot,
-                      deployment ?? { state: "unavailable", canWrite: false },
-                      job.name,
-                    );
-                    const active =
-                      job.disabled === false && job.scheduled === true;
-                    return (
-                      <Table.Row key={job.name}>
-                        <Table.Cell>{job.name}</Table.Cell>
-                        <Table.Cell>
-                          {job.error ??
-                            (active
-                              ? "Enabled"
-                              : job.disabled === true
-                                ? "Disabled"
-                                : job.scheduled === false
-                                  ? "Not scheduled"
-                                  : "Unknown")}
-                        </Table.Cell>
-                        <Table.Cell>{runStatus}</Table.Cell>
-                        <Table.Cell>
-                          {runTime(run?.lastRun)} / {runTime(run?.lastSuccess)}
-                        </Table.Cell>
-                        <Table.Cell>
-                          {!jobReady.ready && (
-                            <small>{jobReady.missingRequired.join(", ")}</small>
-                          )}
-                          <Button
-                            disabled={
-                              busy ||
-                              !jobReady.ready ||
-                              !snapshot.authorized ||
-                              !job.canWrite ||
-                              active ||
-                              job.disabled === undefined ||
-                              job.scheduled === undefined
-                            }
-                            onClick={() =>
-                              void perform(
-                                () =>
-                                  client.setBuilderEnabled(
-                                    job.name,
-                                    true,
-                                    controller.current?.signal,
-                                  ),
-                                (result) =>
-                                  result.savedSearches.some(
-                                    (row) =>
-                                      row.name === job.name &&
-                                      !row.error &&
-                                      row.disabled === false &&
-                                      row.scheduled === true,
-                                  ),
-                              )
-                            }
-                          >
-                            Enable schedule for {job.name}
-                          </Button>
-                        </Table.Cell>
-                      </Table.Row>
-                    );
-                  })}
-                </Table.Body>
-              </Table>
+              <BuilderSchedules
+                snapshot={snapshot}
+                deployment={deployment}
+                health={health}
+                busy={busy}
+                prerequisites={prerequisites}
+                onEnable={(name) =>
+                  void perform(
+                    () =>
+                      client.setBuilderEnabled(
+                        name,
+                        true,
+                        controller.current?.signal,
+                      ),
+                    (result) =>
+                      result.savedSearches.some(
+                        (row) =>
+                          row.name === name &&
+                          !row.error &&
+                          row.disabled === false &&
+                          row.scheduled === true,
+                      ),
+                  )
+                }
+              />
             </>
           )}
         </>
@@ -1130,143 +991,5 @@ export function SetupPage({
         </a>
       </p>
     </section>
-  );
-}
-
-function ObserverMappingForm({
-  disabled,
-  onMapped,
-  onError,
-  onNotice,
-  suggestions,
-}: {
-  suggestions: { kinds: readonly string[]; scopes: readonly string[] };
-  disabled: boolean;
-  onMapped: () => void;
-  onError: (message: string) => void;
-  onNotice: (message: string) => void;
-}) {
-  const [kind, setKind] = useState("");
-  const [observer, setObserver] = useState("");
-  const [scope, setScope] = useState("");
-  const [cluster, setCluster] = useState("");
-  const [busy, setBusy] = useState(false);
-  const listId = useId();
-  const kindListId = suggestions.kinds.length ? `${listId}-kinds` : undefined;
-  const scopeListId = suggestions.scopes.length
-    ? `${listId}-scopes`
-    : undefined;
-  const kindRef = useInputList(kindListId);
-  const scopeRef = useInputList(scopeListId);
-  const submitController = useRef<AbortController | null>(null);
-  useEffect(() => () => submitController.current?.abort(), []);
-  const canSubmit =
-    !disabled &&
-    !busy &&
-    Boolean(kind.trim() && observer.trim() && scope.trim());
-  return (
-    <form
-      className="atlas-observer-map"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!canSubmit) return;
-        submitController.current?.abort();
-        const controller = new AbortController();
-        submitController.current = controller;
-        setBusy(true);
-        void observerMappingClient
-          .map(
-            {
-              observer_kind: kind.trim().toLowerCase(),
-              observer: observer.trim().toLowerCase(),
-              scope: scope.trim(),
-              ...(cluster.trim() ? { cluster: cluster.trim() } : {}),
-            },
-            controller.signal,
-          )
-          .then(() => {
-            if (controller.signal.aborted) return;
-            setKind("");
-            setObserver("");
-            setScope("");
-            setCluster("");
-            onNotice(
-              "Observer mapping stored. Insert-only KV does not replace an existing row.",
-            );
-            onMapped();
-          })
-          .catch((error) => {
-            if (controller.signal.aborted) return;
-            onError(
-              error instanceof Error
-                ? error.message
-                : "Observer mapping could not be stored.",
-            );
-          })
-          .finally(() => {
-            if (!controller.signal.aborted) setBusy(false);
-          });
-      }}
-    >
-      <h3>Map an unmapped observer</h3>
-      <p className="muted">
-        Insert-only. Reserved unmapped, unknown, or reserved scopes are
-        rejected. NetFlow exporters, APIC hosts, FTD devices, clusters and
-        Hubble nodes use this form instead of a CSV edit.
-      </p>
-      <label>
-        Observer kind
-        <Text
-          aria-label="Observer kind"
-          inputRef={kindRef}
-          value={kind}
-          disabled={disabled || busy}
-          onChange={(_, { value }) => setKind(value)}
-        />
-      </label>
-      <label>
-        Observer
-        <Text
-          aria-label="Observer"
-          value={observer}
-          disabled={disabled || busy}
-          onChange={(_, { value }) => setObserver(value)}
-        />
-      </label>
-      <label>
-        Scope
-        <Text
-          aria-label="Mapped scope"
-          inputRef={scopeRef}
-          value={scope}
-          disabled={disabled || busy}
-          onChange={(_, { value }) => setScope(value)}
-        />
-      </label>
-      <label>
-        Cluster (optional)
-        <Text
-          aria-label="Mapped cluster"
-          value={cluster}
-          disabled={disabled || busy}
-          onChange={(_, { value }) => setCluster(value)}
-        />
-      </label>
-      {kindListId && (
-        <SuggestionList id={kindListId} values={suggestions.kinds} />
-      )}
-      {scopeListId && (
-        <SuggestionList id={scopeListId} values={suggestions.scopes} />
-      )}
-      <button
-        type="submit"
-        className="secondary-button"
-        disabled={
-          disabled || busy || !kind.trim() || !observer.trim() || !scope.trim()
-        }
-      >
-        Store mapping
-      </button>
-    </form>
   );
 }

@@ -4,6 +4,9 @@ import {
   type ObserverMapping,
 } from "./observerMappingClient";
 import { isImpactScope } from "../impact/url";
+import { isSearchDenied, type SearchClient } from "./searchClient";
+
+export const SCOPE_SNAPSHOT_SEARCH = "`adm_scope_snapshot_read` | head 4000";
 
 /**
  * "mapped" accepts administrator-mapped or verified observer scopes (Impact,
@@ -109,10 +112,34 @@ export function clearRoutingScopeCache(client: MappingLister) {
   sessionCache.delete(client);
 }
 
+export function observerMappingsFromSnapshotRows(
+  rows: readonly Record<string, unknown>[],
+): ObserverMapping[] {
+  const out: ObserverMapping[] = [];
+  for (const row of rows) {
+    if (
+      typeof row.observer_kind !== "string" ||
+      typeof row.observer !== "string" ||
+      typeof row.scope !== "string"
+    )
+      continue;
+    out.push({
+      observer_kind: row.observer_kind,
+      observer: row.observer,
+      scope: row.scope,
+      ...(typeof row.cluster === "string" ? { cluster: row.cluster } : {}),
+      mapping_status:
+        typeof row.mapping_status === "string" ? row.mapping_status : "mapped",
+    });
+  }
+  return out;
+}
+
 export function useRoutingScopes(
   enabled: boolean,
   require: RoutingScopeRequirement = "mapped",
   client: MappingLister = observerMappingClient,
+  search?: SearchClient,
 ): RoutingScopeState & { retry: () => void } {
   const [state, setState] = useState<RoutingScopeState>({ status: "idle" });
   const [revision, setRevision] = useState(0);
@@ -122,8 +149,21 @@ export function useRoutingScopes(
       return;
     }
     let active = true;
+    const controller = new AbortController();
     setState({ status: "loading" });
     loadObserverMappings(client)
+      .catch(async (error: unknown) => {
+        if (!search || !isSearchDenied(error)) throw error;
+        const result = await search.search({
+          search: SCOPE_SNAPSHOT_SEARCH,
+          earliest: "-24h",
+          latest: "now",
+          maxRows: 4000,
+          allowEmpty: true,
+          signal: controller.signal,
+        });
+        return observerMappingsFromSnapshotRows(result.rows);
+      })
       .then((rows) => {
         if (active)
           setState({
@@ -143,8 +183,9 @@ export function useRoutingScopes(
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [enabled, require, client, revision]);
+  }, [enabled, require, client, search, revision]);
   return {
     ...state,
     retry: () => {

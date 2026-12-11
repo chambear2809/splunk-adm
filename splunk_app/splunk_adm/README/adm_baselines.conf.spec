@@ -4,9 +4,8 @@ mode = <string>
 * disabled (default), or single_search_head after installed qualification.
 platform = <string>
 * unqualified (default), or enterprise after installed qualification.
-* Runtime checks require a standalone Enterprise 10.6.0.5 search head, or
-  Enterprise 10.6.1.1 with build b2ae2962645c. Runtime admission does not
-  establish installed app qualification.
+* Runtime checks require a standalone Enterprise 10.6.0 or later search head.
+  Runtime admission does not establish installed app qualification.
 * Every request requires the dedicated adm_investigate capability.
 * admin and sc_admin receive it on install; other users need the
   adm_investigate role or an equivalent grant.

@@ -4,11 +4,15 @@ import json
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+from adm_platform_lib.version import (  # noqa: F401
+    QUALIFIED_VERSIONS,
+    meets_version_floor,
+)
+
 from . import SettingsError, SettingsService, canonical, digest
 
 APP = "/servicesNS/nobody/splunk_adm"
 COLLECTION = APP + "/storage/collections/data/adm_deployment_settings"
-QUALIFIED_VERSIONS = frozenset({"10.6.0.5"})
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_SCAN_LIMIT = 4097
 
@@ -135,76 +139,85 @@ class SplunkStore:
             )
         )
         mode = config.get("write_mode", "disabled")
-        if mode not in ("single_namespace", "qualified_shc"):
+        if mode not in ("single_namespace", "qualified_shc", "cloud_managed"):
             raise SettingsError(
                 503,
                 "unsupported",
                 "Settings writes are disabled. An operator must qualify this deployment and configure adm_settings.conf write_mode.",
             )
-        if config.get("platform") != "enterprise":
+        cloud = mode == "cloud_managed"
+        if cloud:
+            if config.get("platform") != "cloud":
+                raise SettingsError(
+                    503,
+                    "unsupported",
+                    "cloud_managed requires platform = cloud in adm_settings.conf.",
+                )
+        elif config.get("platform") != "enterprise":
             raise SettingsError(
                 503,
                 "unsupported",
-                "Settings writes require a qualified Splunk Enterprise deployment. Splunk Cloud is not qualified.",
+                "Settings writes require a qualified Splunk Enterprise deployment or cloud_managed.",
             )
         server = content(
             self.request("GET", "/services/server/info", query={"output_mode": "json"})
         )
-        # Additional runtimes require installed endpoint/concurrency evidence.
-        if (
-            server.get("version") not in QUALIFIED_VERSIONS
-            and not (
-                mode == "single_namespace"
-                and server.get("version") == "10.6.1.1"
-                and server.get("build") == "b2ae2962645c"
-            )
-        ) or server.get("product_type") != "enterprise":
+        if not meets_version_floor(server.get("version")):
             reported = " ".join(
                 str(server.get(key) or "unknown") for key in ("product_type", "version")
             )
             raise SettingsError(
                 503,
                 "unsupported",
-                f"Settings writes are qualified only on Splunk Enterprise "
-                f"{', '.join(sorted(QUALIFIED_VERSIONS))}"
-                + (
-                    " or standalone 10.6.1.1 build b2ae2962645c"
-                    if mode == "single_namespace"
-                    else ""
+                "Settings writes require Splunk 10.6.0 or later; this server reports "
+                f"{reported}. Settings stay read-only until it meets the version floor.",
+            )
+        if not cloud:
+            if server.get("product_type") != "enterprise":
+                reported = " ".join(
+                    str(server.get(key) or "unknown")
+                    for key in ("product_type", "version")
                 )
-                + "; this server reports "
-                f"{reported}. Settings stay read-only until it is qualified.",
-            )
-        if (
-            any(
-                server.get(key) in (True, 1, "1")
-                for key in ("isCloud", "isCloudInstance")
-            )
-            or "cloud" in str(server.get("activeLicenseGroup", "")).lower()
-        ):
-            raise SettingsError(
-                503, "unsupported", "Splunk Cloud settings writes are not qualified."
-            )
+                raise SettingsError(
+                    503,
+                    "unsupported",
+                    "Settings writes require Splunk Enterprise 10.6.0 or later; "
+                    f"this server reports {reported}.",
+                )
+            if (
+                any(
+                    server.get(key) in (True, 1, "1")
+                    for key in ("isCloud", "isCloudInstance")
+                )
+                or "cloud" in str(server.get("activeLicenseGroup", "")).lower()
+            ):
+                raise SettingsError(
+                    503,
+                    "unsupported",
+                    "Splunk Cloud settings writes require write_mode = cloud_managed "
+                    "and platform = cloud.",
+                )
         status = content(
             self.request(
                 "GET", "/services/kvstore/status", query={"output_mode": "json"}
             )
         )
-        cohosted = status.get("cohosted")
-        service = cohosted.get("serviceInfo") if isinstance(cohosted, dict) else None
-        if (
-            not isinstance(cohosted, dict)
-            or cohosted.get("status") != "ready"
-            or not isinstance(service, dict)
-            or service.get("type") != "Pdl"
-            or not isinstance(service.get("service"), str)
-            or not service["service"]
-        ):
-            raise SettingsError(
-                503,
-                "unsupported",
-                "The qualified cohosted PDL KV Store must be ready before saving.",
-            )
+        if not cloud:
+            cohosted = status.get("cohosted")
+            service = cohosted.get("serviceInfo") if isinstance(cohosted, dict) else None
+            if (
+                not isinstance(cohosted, dict)
+                or cohosted.get("status") != "ready"
+                or not isinstance(service, dict)
+                or service.get("type") != "Pdl"
+                or not isinstance(service.get("service"), str)
+                or not service["service"]
+            ):
+                raise SettingsError(
+                    503,
+                    "unsupported",
+                    "The qualified cohosted PDL KV Store must be ready before saving.",
+                )
         # serviceInfo.service is an ephemeral local runtime address, never a
         # deployment namespace, a routing target, or a credential destination.
         current = status.get("current")
@@ -227,6 +240,17 @@ class SplunkStore:
                 "KV Store must be ready and outside migration, upgrade, backup/restore or maintenance before saving.",
             )
         standalone = flag(current.get("standalone"))
+        if cloud:
+            server_guid = server.get("guid")
+            current_guid = current.get("guid")
+            if not isinstance(server_guid, str) or not server_guid:
+                raise SettingsError(
+                    503,
+                    "unsupported",
+                    "cloud_managed requires a server instance identity.",
+                )
+            identity = [mode, server_guid, current_guid or server_guid]
+            return digest(identity)
         if standalone is None:
             raise SettingsError(
                 503, "unsupported", "KV Store topology evidence is incomplete."

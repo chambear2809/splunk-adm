@@ -122,6 +122,19 @@ class ScopeConfigTest(unittest.TestCase):
                 "read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]",
             )
 
+    def test_multi_tenant_overlay_is_opt_in_and_restricts_kv(self):
+        overlay = (
+            APP.parents[1] / "docs/operators/templates/multi-tenant.local.meta"
+        ).read_text()
+        metadata = (APP / "metadata/default.meta").read_text()
+        self.assertIn("read : [ admin, sc_admin ]", overlay)
+        self.assertIn(
+            "[collections/adm_observer_scope]\n"
+            "access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], "
+            "write : [ admin, sc_admin ]",
+            metadata.replace("\r\n", "\n"),
+        )
+
     def test_migration_is_disabled_unscheduled_and_owner_dispatched(self):
         saved = configparser.RawConfigParser()
         saved.read(APP / "default/savedsearches.conf")

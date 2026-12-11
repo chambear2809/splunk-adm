@@ -20,6 +20,9 @@ import { healthIndicator, useHealthStatus } from "../data/healthStatus";
 import { NarrowAtlas } from "./mountWidth";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { QuickJump } from "./QuickJump";
+import { CloudRbacBanner } from "./CloudRbacBanner";
+import { navigationParams as sharedNavigationParams } from "./navigationParams";
+import { splunkCaseClient } from "../investigations/caseClient";
 
 const useSplunkTheme = toolkitDefault(useSplunkThemeExport);
 const Root = styled.div`
@@ -89,6 +92,7 @@ export function Shell({
   const [search, setSearch] = useState(() =>
     typeof location === "undefined" ? "" : location.search,
   );
+  const [casesAvailable, setCasesAvailable] = useState(false);
   useEffect(() => {
     const sync = () => setSearch(location.search);
     window.addEventListener(URL_STATE_CHANGED, sync);
@@ -99,35 +103,27 @@ export function Shell({
       window.removeEventListener("popstate", sync);
     };
   }, []);
-  const navigationParams = (target: Page) => {
-    const params = new URLSearchParams(search);
-    const isolated =
-      page === "multicast" ||
-      target === "multicast" ||
-      page === "protocols" ||
-      target === "protocols" ||
-      page === "agents" ||
-      target === "agents";
-    if (!isolated) return params;
-    // Multicast owns only `mode` and `mc_*`; Protocols owns only `mode` and `p_*`.
-    // Agents owns only `mode` and `ag_*`. Entering or leaving carries `mode`
-    // alone so page-specific filters never leak.
-    const selected = new URLSearchParams();
-    if (params.has("mode")) selected.set("mode", params.get("mode")!);
-    if (page === "multicast" && target === "multicast")
-      params.forEach((value, key) => {
-        if (key.startsWith("mc_")) selected.append(key, value);
-      });
-    if (page === "protocols" && target === "protocols")
-      params.forEach((value, key) => {
-        if (key.startsWith("p_")) selected.append(key, value);
-      });
-    if (page === "agents" && target === "agents")
-      params.forEach((value, key) => {
-        if (key.startsWith("ag_")) selected.append(key, value);
-      });
-    return selected;
-  };
+  useEffect(() => {
+    if (!live) {
+      setCasesAvailable(false);
+      return;
+    }
+    const controller = new AbortController();
+    splunkCaseClient()
+      .capabilities(controller.signal)
+      .then(
+        (capabilities) => {
+          if (!controller.signal.aborted)
+            setCasesAvailable(capabilities.available);
+        },
+        () => {
+          if (!controller.signal.aborted) setCasesAvailable(false);
+        },
+      );
+    return () => controller.abort();
+  }, [live]);
+  const navigationParams = (target: Page) =>
+    sharedNavigationParams(search, page, target);
   const t = useSplunkTheme();
   const dark = t.colorScheme === "dark";
   const tokens = {
@@ -181,16 +177,22 @@ export function Shell({
     >
       <nav className="atlas-nav" aria-label="Application Atlas">
         <strong>Application Atlas</strong>
-        {NAV.map(([section, target, label]) => (
-          <a
-            key={section}
-            href={pageURL(target, navigationParams(target))}
-            aria-current={SECTION_OF[page] === section ? "page" : undefined}
-          >
-            {label}
-          </a>
-        ))}
-        <QuickJump search={search} disabled={narrow} />
+        {NAV.filter(([, , label]) => label !== "Cases" || casesAvailable).map(
+          ([section, target, label]) => (
+            <a
+              key={section}
+              href={pageURL(target, navigationParams(target))}
+              aria-current={SECTION_OF[page] === section ? "page" : undefined}
+            >
+              {label}
+            </a>
+          ),
+        )}
+        <QuickJump
+          search={search}
+          disabled={narrow}
+          casesAvailable={casesAvailable}
+        />
         <span className="atlas-nav-spacer" />
         <a
           className={`health-status health-${indicator}`}
@@ -219,6 +221,9 @@ export function Shell({
         This view needs more room. Widen the browser window to use Application
         Atlas.
       </p>
+      {health?.error?.includes("HTTP 403") && (
+        <CloudRbacBanner capability="adm_viewer" message={health.error} />
+      )}
       <NarrowAtlas.Provider value={narrow}>
         <div
           className="atlas-page-content"

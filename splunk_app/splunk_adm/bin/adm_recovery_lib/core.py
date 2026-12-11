@@ -17,6 +17,11 @@ import time
 from urllib.parse import quote, urlencode
 import uuid
 
+from adm_platform_lib.version import (  # noqa: F401
+    QUALIFIED_VERSIONS,
+    meets_version_floor,
+)
+
 from .planner import TARGET_WINDOWS, build_recovery_plan, validate_recovery_plan
 from .rest import ApiError, is_transport_timeout
 
@@ -24,8 +29,6 @@ APP = "/servicesNS/nobody/splunk_adm"
 STATE = APP + "/storage/collections/data/adm_recovery_state"
 AUDIT = APP + "/storage/collections/data/adm_recovery_audit"
 ROLLUP = "ADM - Conversation rollup"
-# Must equal adm_settings_lib.rest.QUALIFIED_VERSIONS; each patch is live-qualified.
-QUALIFIED_VERSIONS = frozenset({"10.6.0.5"})
 FIELDS = (
     "search",
     "cron_schedule",
@@ -261,14 +264,10 @@ class Recovery:
 
         server = content("/services/server/info")
         version = server.get("version")
-        if not (
-            (isinstance(version, str) and version in QUALIFIED_VERSIONS)
-            or (version == "10.6.1.1" and server.get("build") == "b2ae2962645c")
-        ):
+        if not meets_version_floor(version):
             raise Refused(
-                "only standalone Splunk Enterprise "
-                + ", ".join(sorted(QUALIFIED_VERSIONS))
-                + " is qualified; standalone 10.6.1.1 requires build b2ae2962645c"
+                "only standalone Splunk Enterprise 10.6.0 or later is admitted; "
+                f"this server reports {version!r}"
             )
         # instance_type=cloud is the discriminator used by Splunk's solnlib.
         # The qualified Enterprise instance omits it. Any new value requires

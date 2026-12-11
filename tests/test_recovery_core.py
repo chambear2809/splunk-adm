@@ -104,30 +104,28 @@ class RecoveryDeploymentTest(unittest.TestCase):
                 )
                 self.qualify(responses)
 
-    def test_new_standalone_build_must_match_exactly(self):
+    def test_new_standalone_build_uses_the_version_floor(self):
         for build in ("b2ae2962645c", None, "wrong"):
             with self.subTest(build=build):
                 responses = self.responses()
                 server = responses["/services/server/info"]["entry"][0]["content"]
                 server.update(version="10.6.1.1", build=build)
-                if build == "b2ae2962645c":
-                    self.qualify(responses)
-                else:
-                    with self.assertRaises(Refused):
-                        self.qualify(responses)
+                self.qualify(responses)
+
+    def test_later_patches_meet_the_version_floor(self):
+        for version in ("10.6.0.6", "10.6.1", "10.6.2.3", "10.7.0"):
+            with self.subTest(version=version):
+                responses = self.responses()
+                responses["/services/server/info"]["entry"][0]["content"]["version"] = (
+                    version
+                )
+                self.qualify(responses)
 
     def test_other_or_malformed_versions_are_refused(self):
         for version in (
-            "10.6.1",
-            "10.6.0.6",
-            "10.6.2.3",
-            "10.7.0",
             "10.5.9",
             "9.4.3",
-            "10.60.0",
-            "10.6",
             "10.6.",
-            "10.6.0.5.1",
             "10.6.0.5-beta",
             "10.6.0.5\n",
             "10.6.x",
@@ -141,12 +139,12 @@ class RecoveryDeploymentTest(unittest.TestCase):
                 responses["/services/server/info"]["entry"][0]["content"]["version"] = (
                     version
                 )
-                with self.assertRaisesRegex(Refused, "10.6.0.5 is qualified"):
+                with self.assertRaisesRegex(Refused, "10.6.0 or later"):
                     self.qualify(responses)
 
     def test_unknown_cloud_forwarder_and_remote_search_head_are_refused(self):
         for key, value in (
-            ("version", "10.7.0"),
+            ("version", "10.5.9"),
             ("product_type", "cloud"),
             ("instance_type", "cloud"),
             ("instance_type", "unknown"),

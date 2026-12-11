@@ -11,6 +11,8 @@ from pathlib import Path
 import stat
 import subprocess
 
+from adm_platform_lib.version import meets_version_floor
+
 from .api import CaseAPI, DEFAULT_MAX_BODY_BYTES
 from .store import CaseStore, Forbidden
 
@@ -268,14 +270,8 @@ class SplunkHost:
         server = self.request("/services/server/info")
         if (
             server.get("product_type") != "enterprise"
-            or not (
-                server.get("version") == "10.6.0.5"
-                or (
-                    server.get("version") == "10.6.1.1"
-                    and server.get("build") == "b2ae2962645c"
-                )
-            )
-            # Enterprise 10.6.0.5 omits these optional markers in the installed
+            or not meets_version_floor(server.get("version"))
+            # Enterprise 10.6 omits these optional markers in the installed
             # standalone lab. Platform attestation remains mandatory above.
             or server.get("isCloud") not in (None, False, 0, "0")
             or server.get("isCloudInstance") not in (None, False, 0, "0")

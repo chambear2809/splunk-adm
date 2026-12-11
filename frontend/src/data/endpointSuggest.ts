@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Row } from "../rows";
 import { isImpactScope } from "../impact/url";
-import { requireNoSearchErrors, type SearchClient } from "./searchClient";
+import {
+  isSearchDenied,
+  requireNoSearchErrors,
+  type SearchClient,
+} from "./searchClient";
 
 export const SUGGEST_MIN_CHARS = 3;
 export const SUGGEST_DEBOUNCE_MS = 300;
@@ -47,6 +51,17 @@ export function endpointSuggestSearch(prefix: string, scope: string): string {
   if (!safePrefix || !safeScope)
     throw new Error("Endpoint suggestions need a valid prefix and scope.");
   return `| \`adm_ip_suggest(${safePrefix},${safeScope})\``;
+}
+
+export function endpointSuggestSnapshotSearch(
+  prefix: string,
+  scope: string,
+): string {
+  const safePrefix = suggestPrefix(prefix);
+  const safeScope = suggestScope(scope);
+  if (!safePrefix || !safeScope)
+    throw new Error("Endpoint suggestions need a valid prefix and scope.");
+  return `| \`adm_ip_suggest_from_summary(${safePrefix},${safeScope})\``;
 }
 
 const text = (value: unknown): string | undefined =>
@@ -128,21 +143,29 @@ export async function fetchEndpointSuggestions(
   prefix: string,
   signal: AbortSignal,
 ): Promise<EndpointSuggestResult> {
-  const result = parseEndpointSuggestions(
-    requireNoSearchErrors(
-      await client.search({
-        search: endpointSuggestSearch(prefix, scope),
-        earliest: "-1m",
-        latest: "now",
-        maxRows: SUGGEST_LIMIT + 1,
-        overflow: "truncate",
-        allowEmpty: true,
-        signal,
-        budget: { serverSeconds: 10, clientMilliseconds: 12000 },
-      }),
-      "Endpoint suggestions",
-    ).rows,
-  );
+  const run = async (search: string) =>
+    parseEndpointSuggestions(
+      requireNoSearchErrors(
+        await client.search({
+          search,
+          earliest: "-1m",
+          latest: "now",
+          maxRows: SUGGEST_LIMIT + 1,
+          overflow: "truncate",
+          allowEmpty: true,
+          signal,
+          budget: { serverSeconds: 10, clientMilliseconds: 12000 },
+        }),
+        "Endpoint suggestions",
+      ).rows,
+    );
+  let result: EndpointSuggestResult;
+  try {
+    result = await run(endpointSuggestSearch(prefix, scope));
+  } catch (error: unknown) {
+    if (!isSearchDenied(error)) throw error;
+    result = await run(endpointSuggestSnapshotSearch(prefix, scope));
+  }
   let cache = caches.get(client);
   if (!cache) caches.set(client, (cache = new Map()));
   cache.set(cacheKey(scope, prefix), result);

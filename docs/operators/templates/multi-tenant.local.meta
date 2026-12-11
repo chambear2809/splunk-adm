@@ -1,0 +1,72 @@
+# Opt-in multi-tenant overlay. Copy to
+# $SPLUNK_HOME/etc/apps/splunk_adm/local/local.meta after enabling the
+# ADM - Catalog/Scope/Identity snapshot searches and setting
+# `adm_tenant_isolation` = 1.
+#
+# Restricts direct KV collection reads to administrators so tenant viewers
+# cannot bypass Splunk role srchFilter by reading shared derived lookups.
+# Default packaged metadata/default.meta stays single-tenant (adm_viewer read).
+#
+# Pair each tenant role with a search filter such as:
+#   srchFilter = scope="tenant_a"
+# and grant that role read on index=adm_summary (and the Atlas app via adm_viewer).
+
+[collections/adm_observer_scope]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_ip_identity]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_app_catalog]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_app_catalog_v2]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_service_workload]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_service_backends]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_service_routes]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_interfaces]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_aci_policy]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_network_client_history]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_observer_scope]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_ip_identity]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_app_catalog]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_app_catalog_v2]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_service_workload]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_service_backends]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_service_routes]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_interfaces]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_aci_policy]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_network_client_history]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]

@@ -1,6 +1,13 @@
 # Application Atlas operator guides
 
-Index for operators. Platforms: **Splunk Enterprise 10.6.0.5** is the qualified target; **10.6.1.1 build `b2ae2962645c`** and **Splunk Cloud Platform** have narrower, feature-specific support. Other builds are not a blanket "10.6+" range: gated features stay read-only or unavailable there by design. See the [support matrix](SUPPORT_MATRIX.md) for each feature. Configure only the sources you select; see [deployment options](deployment-options.md). Ordered runbook: [splunk-setup-guide.md](splunk-setup-guide.md).
+Task index:
+
+1. **Install** — [splunk-setup-guide.md](splunk-setup-guide.md), [support matrix](SUPPORT_MATRIX.md).
+2. **Quick start profile** — [deployment-options.md](deployment-options.md) (pick 1–2 sources, enable the listed jobs). [Tenant scoping](tenant-scoping.md) when multiple teams share one `adm_summary` index.
+3. **Day-2 operations** — [troubleshooting.md](troubleshooting.md), [DEPLOYMENT_HEALTH.md](../DEPLOYMENT_HEALTH.md), [RECOVERY.md](../RECOVERY.md).
+4. **Protocol guides** — `protocol-*.md` in this directory.
+
+Platforms: **Splunk Enterprise ≥ 10.6.0** with runtime capability probes; **Splunk Cloud Platform** uses `cloud_managed` write mode. Other builds are not a blanket range: gated features stay read-only or unavailable there by design. Configure only the sources you select.
 
 ## Reference topology
 

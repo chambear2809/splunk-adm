@@ -1,4 +1,10 @@
-"""Authenticated collaboration REST adapter. Caller identity comes from Splunk."""
+"""Authenticated collaboration REST adapter. Caller identity comes from Splunk.
+
+Saved views and business ownership use the caller's session token
+(passSystemAuth = false) and only require the adm_investigate capability.
+There is no Enterprise-only host or PDL check, so Splunk Cloud operators can
+use these endpoints after an sc_admin grants adm_investigate in Splunk Web.
+"""
 
 import json
 

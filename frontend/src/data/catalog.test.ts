@@ -8,7 +8,9 @@ import {
   findQueryFromSearch,
   isValidFindQuery,
   validatedBuildCatalogSearch,
+  validatedBuildCatalogSnapshotSearch,
   validatedBuildFindSearch,
+  validatedBuildFindSnapshotSearch,
   validatedBuildNetworkClientFindSearch,
 } from "./catalog";
 
@@ -245,6 +247,12 @@ describe("catalog parsing", () => {
     );
     for (const value of ['frontend"', "frontend\n", "frontend|search", " "])
       expect(() => validatedBuildCatalogSearch(value)).toThrow();
+    expect(validatedBuildCatalogSnapshotSearch()).toBe(
+      "| `adm_catalog_snapshot_read`",
+    );
+    expect(validatedBuildFindSnapshotSearch("10.0.0.1")).toBe(
+      '| `adm_find_from_summary("10.0.0.1")`',
+    );
   });
 
   it("gives over-limit catalog results an actionable message", () => {

@@ -1955,6 +1955,16 @@
 .atlas-nav .health-status {
   margin-left: auto;
 }
+.atlas-cloud-rbac {
+  margin: 0.5rem 1rem;
+  padding: 0.6rem 0.8rem;
+  color: var(--adm-error-ink);
+  background: var(--adm-error-bg);
+  border: 1px solid var(--adm-line);
+}
+.atlas-cloud-rbac a {
+  color: var(--adm-link);
+}
 .health-status span {
   color: var(--adm-muted);
 }
@@ -2854,6 +2864,23 @@
 }
 .atlas-explore .atlas-tabs {
   margin-bottom: 4px;
+}
+.atlas-anomalies {
+  margin: 0 0 6px;
+  max-height: 32px;
+  overflow: hidden;
+  font-size: 13px;
+}
+.atlas-anomalies[open] {
+  max-height: 140px;
+  overflow: auto;
+}
+.atlas-anomalies summary {
+  cursor: pointer;
+}
+.atlas-anomalies ul {
+  margin: 4px 0 0;
+  padding-left: 1.2em;
 }
 .atlas-explore .atlas-suggestions {
   margin: 0 0 4px;

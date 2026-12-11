@@ -66,6 +66,14 @@ export class SearchAccessDeniedError extends Error {
   }
 }
 
+/** True for HTTP 403 capability/ACL denials versus generic search failures. */
+export function isSearchDenied(error: unknown): boolean {
+  if (error instanceof SearchAccessDeniedError) return true;
+  if (!error || typeof error !== "object") return false;
+  if ("status" in error && error.status === 403) return true;
+  return error instanceof Error && /\b403\b/.test(error.message);
+}
+
 /** Fail closed when Splunk reported ERROR or FATAL job messages. */
 export function requireNoSearchErrors(
   result: RunResult,

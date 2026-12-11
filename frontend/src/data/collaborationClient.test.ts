@@ -49,4 +49,12 @@ describe("collaboration views writability", () => {
     expect(document.writable).toBe(false);
     expect(document.views.map((view) => view.name)).toEqual(["Shared"]);
   });
+
+  it("names the missing Cloud investigator role on HTTP 403", async () => {
+    const client = new CollaborationClient(
+      vi.fn(async () => new Response("{}", { status: 403 })),
+    );
+    await expect(client.loadViews()).rejects.toMatchObject({ status: 403 });
+    await expect(client.loadViews()).rejects.toThrow(/adm_investigate/);
+  });
 });

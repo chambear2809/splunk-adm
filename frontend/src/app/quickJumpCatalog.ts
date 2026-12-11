@@ -275,14 +275,29 @@ export function rememberQuickJumpItem(
   }
 }
 
-export function buildQuickJumpItems(search: string): QuickJumpItem[] {
-  const pages: QuickJumpItem[] = PAGES.map((page) => ({
+export function buildQuickJumpItems(
+  search: string,
+  options: { casesAvailable?: boolean } = {},
+): QuickJumpItem[] {
+  const pages: QuickJumpItem[] = PAGES.filter(
+    (page) => page.page !== "cases" || options.casesAvailable,
+  ).map((page) => ({
     id: page.id,
     label: page.label,
     group: "Pages",
     href: pageURL(page.page, withMode(search)),
     keywords: page.keywords,
   }));
+  if (!options.casesAvailable) {
+    pages.push({
+      id: "page-cases",
+      label: "Cases",
+      group: "Actions",
+      subtitle: "Enable investigations to use shared cases",
+      href: pageURL("cases", withMode(search)),
+      keywords: "investigations journey cases",
+    });
+  }
   const protocols: QuickJumpItem[] = [
     ...QUICK_JUMP_PROTOCOLS.map((lens) => ({
       id: `protocol-${lens.id}`,

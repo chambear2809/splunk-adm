@@ -37,10 +37,14 @@ class HTTPError extends DeploymentWriteError {
     super(
       object(payload) && typeof payload.code === "string"
         ? payload.code
-        : "unavailable",
+        : status === 403
+          ? "forbidden"
+          : "unavailable",
       object(payload) && typeof payload.error === "string"
         ? payload.error
-        : `Deployment settings request failed (HTTP ${status}).`,
+        : status === 403
+          ? "HTTP 403: Splunk Cloud did not grant administrator collection write (admin_all_objects). An sc_admin must grant that capability or the adm_investigate role in Splunk Web."
+          : `Deployment settings request failed (HTTP ${status}).`,
     );
   }
 }

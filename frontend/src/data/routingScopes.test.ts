@@ -4,6 +4,7 @@ import {
   filterScopeOptions,
   isUnlistedScope,
   loadObserverMappings,
+  observerMappingsFromSnapshotRows,
   routingScopeOptions,
   singleScope,
   type RoutingScopeOption,
@@ -128,5 +129,27 @@ describe("observer mapping session cache", () => {
     await expect(loadObserverMappings(client)).rejects.toThrow("HTTP 503");
     await expect(loadObserverMappings(client)).resolves.toBe(mappings);
     expect(client.list).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("observerMappingsFromSnapshotRows", () => {
+  it("keeps complete snapshot rows and defaults mapping_status to mapped", () => {
+    expect(
+      observerMappingsFromSnapshotRows([
+        {
+          observer_kind: "exporter",
+          observer: "10.0.0.1",
+          scope: "tenant_a",
+        },
+        { observer: "missing-kind", scope: "tenant_a" },
+      ]),
+    ).toEqual([
+      {
+        observer_kind: "exporter",
+        observer: "10.0.0.1",
+        scope: "tenant_a",
+        mapping_status: "mapped",
+      },
+    ]);
   });
 });

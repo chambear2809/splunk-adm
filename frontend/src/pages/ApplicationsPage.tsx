@@ -12,14 +12,10 @@ import {
 import ButtonExport from "@splunk/react-ui/Button";
 import Table from "../SimpleTable";
 import { ScopeBar } from "../map/ScopeBar";
-import { TimePicker } from "../map/TimePicker";
-import {
-  SuggestCombobox,
-  filterSuggestOptions,
-  type SuggestOption,
-} from "../SuggestCombobox";
+import type { SuggestOption } from "../SuggestCombobox";
 import {
   SearchResultLimitError,
+  isSearchDenied,
   type SearchClient,
   requireNoSearchErrors,
 } from "../data/searchClient";
@@ -32,13 +28,18 @@ import {
   catalogLimitMessage,
   findQueryFromSearch,
   validatedBuildCatalogSearch,
+  validatedBuildCatalogSnapshotSearch,
   validatedBuildFindSearch,
+  validatedBuildFindSnapshotSearch,
   validatedBuildNetworkClientFindSearch,
   parseNetworkClientFindRows,
   type CatalogRow,
   type FindRow,
   type NetworkClientFindRow,
 } from "../data/catalog";
+import { CatalogTable } from "../explore/CatalogTable";
+import { FindOmnibox } from "../explore/FindOmnibox";
+import { RecentAnomalies } from "../explore/RecentAnomalies";
 import {
   DEMO_SCENARIOS,
   demoArgsFor,
@@ -309,6 +310,35 @@ export function ApplicationsPage({
         throw new Error("No application catalog rows were returned.");
       })
       .catch(async (reason: unknown) => {
+        if (
+          isSearchDenied(reason) &&
+          !controller.signal.aborted &&
+          current === revision.current
+        ) {
+          try {
+            const snapshot = await client.search({
+              search: validatedBuildCatalogSnapshotSearch(),
+              earliest: "0",
+              latest: "now",
+              maxRows: 5000,
+              signal: controller.signal,
+              allowEmpty: true,
+            });
+            if (controller.signal.aborted || current !== revision.current)
+              return;
+            requireNoSearchErrors(snapshot, "Catalog snapshot search");
+            const parsed = parseCatalogRows(snapshot.rows);
+            if (parsed.length) {
+              setCatalog(parsed);
+              setCatalogWarning(
+                "Catalog loaded from scope-tagged summary snapshots.",
+              );
+              return;
+            }
+          } catch {
+            /* Fall through to configured-scope fallback. */
+          }
+        }
         if (controller.signal.aborted || current !== revision.current) return;
         if (isSearchResultLimitError(reason)) {
           catalogLimited.current = true;
@@ -644,20 +674,34 @@ export function ApplicationsPage({
     } catch {
       /* Network-client Find is restricted to exact IP or MAC; app Find still runs. */
     }
-    void Promise.allSettled([
-      client
-        .search({
-          search,
+    const runFindSearch = async (query: string) => {
+      try {
+        return await client.search({
+          search: query,
           earliest,
           latest,
           timezone,
           maxRows: 5000,
           signal: controller.signal,
           allowEmpty: true,
-        })
-        .then((result) =>
-          requireNoSearchErrors(result, "Application Find search"),
-        ),
+        });
+      } catch (reason: unknown) {
+        if (!isSearchDenied(reason)) throw reason;
+        return client.search({
+          search: validatedBuildFindSnapshotSearch(findValue),
+          earliest,
+          latest,
+          timezone,
+          maxRows: 5000,
+          signal: controller.signal,
+          allowEmpty: true,
+        });
+      }
+    };
+    void Promise.allSettled([
+      runFindSearch(search).then((result) =>
+        requireNoSearchErrors(result, "Application Find search"),
+      ),
       ...(networkSearch
         ? [
             client
@@ -767,50 +811,35 @@ export function ApplicationsPage({
     <main className="atlas-page atlas-page-wide atlas-explore">
       <h1 className="atlas-visually-hidden">Explore</h1>
       <ExploreTabs active="applications" />
-      <div className="atlas-omnibox" role="search">
-        <label htmlFor="atlas-find-value" className="atlas-visually-hidden">
-          Find an address, EPG, or device
-        </label>
-        <SuggestCombobox
-          id="atlas-find-value"
-          className="atlas-input"
-          spellCheck={false}
-          placeholder="Application, IP, MAC, EPG or device"
-          value={findValue}
-          onChange={changeFind}
-          options={filterSuggestOptions(catalogSuggestions, findValue)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.defaultPrevented) {
-              event.preventDefault();
-              if (!findDisabled) runFind();
-            }
-          }}
-        />
-        <Button
-          label={findLoading ? "Finding…" : "Find"}
-          aria-label="Find"
-          onClick={runFind}
-          disabled={findDisabled}
-        />
-        <TimePicker
-          earliest={earliest}
-          latest={latest}
-          timezone={timezone}
-          live={inSplunk}
-          disabled={demoMode}
-          onChange={(start, end) => {
-            findController.current?.abort();
-            setEarliest(start);
-            setLatest(end);
-            setFindRows([]);
-            setNetworkClientRows([]);
-            setFindRan(false);
-            setFindLoading(false);
-            setFindError(undefined);
-            setNetworkClientError(undefined);
-            setFindWarning(undefined);
-          }}
-        />
+      <RecentAnomalies
+        client={client}
+        enabled={state.mode === "live" && !!client}
+      />
+      <FindOmnibox
+        findValue={findValue}
+        onFindChange={changeFind}
+        onFind={runFind}
+        findDisabled={findDisabled}
+        findLoading={findLoading}
+        options={catalogSuggestions}
+        earliest={earliest}
+        latest={latest}
+        timezone={timezone}
+        live={inSplunk}
+        demo={demoMode}
+        onWindowChange={(start, end) => {
+          findController.current?.abort();
+          setEarliest(start);
+          setLatest(end);
+          setFindRows([]);
+          setNetworkClientRows([]);
+          setFindRan(false);
+          setFindLoading(false);
+          setFindError(undefined);
+          setNetworkClientError(undefined);
+          setFindWarning(undefined);
+        }}
+      >
         {!__ADM_SPLUNK_BUILD__ && state.mode === "demo" && (
           <>
             <span
@@ -913,7 +942,7 @@ export function ApplicationsPage({
             />
           </div>
         )}
-      </div>
+      </FindOmnibox>
       {traceRequest && (
         <TraceView
           key={`${traceRequest.src}>${traceRequest.dst}`}
@@ -1051,100 +1080,52 @@ export function ApplicationsPage({
         </p>
       )}
       {!!sorted.length && (
-        <Table aria-label="Application catalog" horizontalOverflow="scroll">
-          <Table.Head>
-            {columns.map((column) => (
-              <Table.HeadCell
-                key={column.label}
-                width={
-                  column.key === "service"
-                    ? 220
-                    : column.key === "environment"
-                      ? 220
-                      : column.key === "window_end"
-                        ? 160
-                        : column.key === "conversations_1h"
-                          ? 150
-                          : 100
-                }
-                sortKey={column.key}
-                sortDir={
-                  sort.key === column.key
-                    ? sort.descending
-                      ? "desc"
-                      : "asc"
-                    : "none"
-                }
-                onSort={(_event, data) =>
-                  setSort({
-                    key: column.key,
-                    descending: data.sortDir === "desc",
-                  })
-                }
-              >
-                {column.label}
-              </Table.HeadCell>
-            ))}
-          </Table.Head>
-          <Table.Body>
-            {shown.map((row) => (
-              <Table.Row key={row._key}>
-                {columns.map((column) => (
-                  <Table.Cell
-                    key={column.label}
-                    title={row.scopeError}
-                    className={
-                      (column.key === "blocked_1h" ||
-                        column.key === "unknown_peers_1h") &&
-                      (row[column.key] ?? 0) > 0
-                        ? "atlas-exception"
-                        : undefined
-                    }
-                  >
-                    {column.key === "service" ? (
-                      mapAction(
-                        row,
-                        <button
-                          type="button"
-                          className="link"
-                          aria-label={`Business ownership for ${row.service}`}
-                          onClick={(event) => {
-                            ownershipTrigger.current = event.currentTarget;
-                            setOwnershipKey(row._key);
-                          }}
-                        >
-                          Ownership
-                        </button>,
-                      )
-                    ) : column.key === "environment" ? (
-                      [row.environment, row.cluster, row.namespace]
-                        .map((value) => scopeLabel(String(value ?? "")))
-                        .join(" · ")
-                    ) : column.key === "window_end" ? (
-                      typeof row.window_end === "number" ? (
-                        <span
-                          title={
-                            typeof row.window_start === "number"
-                              ? `${utc(row.window_start)} – ${utc(row.window_end)}`
-                              : undefined
-                          }
-                        >
-                          {utc(row.window_end).replace(" UTC", "")}
-                        </span>
-                      ) : (
-                        "—"
-                      )
-                    ) : typeof row[column.key] === "string" ? (
-                      scopeLabel(row[column.key] as string)
-                    ) : (
-                      (row[column.key] ?? "—")
-                    )}
-                  </Table.Cell>
-                ))}
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
+        <CatalogTable
+          columns={columns}
+          sort={sort}
+          onSort={(key, descending) => setSort({ key, descending })}
+          rows={shown}
+          cell={(row, key) =>
+            key === "service" ? (
+              mapAction(
+                row,
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Business ownership for ${row.service}`}
+                  onClick={(event) => {
+                    ownershipTrigger.current = event.currentTarget;
+                    setOwnershipKey(row._key);
+                  }}
+                >
+                  Ownership
+                </button>,
+              )
+            ) : key === "environment" ? (
+              [row.environment, row.cluster, row.namespace]
+                .map((value) => scopeLabel(String(value ?? "")))
+                .join(" · ")
+            ) : key === "window_end" ? (
+              typeof row.window_end === "number" ? (
+                <span
+                  title={
+                    typeof row.window_start === "number"
+                      ? `${utc(row.window_start)} – ${utc(row.window_end)}`
+                      : undefined
+                  }
+                >
+                  {utc(row.window_end).replace(" UTC", "")}
+                </span>
+              ) : (
+                "—"
+              )
+            ) : typeof row[key] === "string" ? (
+              scopeLabel(row[key] as string)
+            ) : (
+              (row[key] ?? "—")
+            )
+          }
+        />
       )}
       {ownershipRow && (
         <section aria-label={`Ownership context for ${ownershipRow.service}`}>

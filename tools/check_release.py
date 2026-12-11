@@ -2197,6 +2197,13 @@ def _check_qualified_contract(files: dict[str, bytes]) -> None:
 
     catalog = macro_section("adm_application_catalog_read")
     graph = macro_section("adm_application_graph_read(4)")
+    isolation = macro_section("adm_tenant_isolation")
+    if not re.search(r"(?m)^definition\s*=\s*0\s*$", isolation):
+        raise ValueError("tenant isolation must default to off")
+    if 'source="adm:catalog_snapshot"' not in macro_section(
+        "adm_catalog_snapshot_read"
+    ):
+        raise ValueError("catalog snapshot read must use adm:catalog_snapshot")
     if not re.search(r"(?m)^definition\s*=\s*inputlookup adm_app_catalog\s*$", catalog):
         raise ValueError("catalog wrapper must retain the legacy catalog reader")
     if not re.search(r"(?m)^iseval\s*=\s*0\s*$", catalog):
@@ -2286,6 +2293,22 @@ def check_release(
         raise ValueError(
             f"unable to read canonical deployment-health registry: {registry_path}"
         ) from exc
+    overlay = Path(__file__).resolve().parents[1] / (
+        "docs/operators/templates/multi-tenant.local.meta"
+    )
+    if not overlay.is_file():
+        raise ValueError("multi-tenant local.meta overlay template is missing")
+    overlay_text = overlay.read_text(encoding="utf-8")
+    if "read : [ admin, sc_admin ]" not in overlay_text:
+        raise ValueError(
+            "multi-tenant overlay must restrict KV reads to administrators"
+        )
+    if "adm_viewer" in "\n".join(
+        line for line in overlay_text.splitlines() if line.startswith("access")
+    ):
+        raise ValueError(
+            "multi-tenant overlay must not grant adm_viewer KV collection read"
+        )
     _required_files(archive.files, version, registry)
 
 

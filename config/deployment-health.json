@@ -1631,6 +1631,39 @@
       "prerequisiteIds": []
     },
     {
+      "id": "catalog_snapshot",
+      "name": "ADM - Catalog snapshot",
+      "sourceIds": ["traces", "k8s"],
+      "contracts": [1, 2],
+      "cadenceSeconds": 3600,
+      "graceSeconds": 1800,
+      "required": false,
+      "stage": "maintenance",
+      "prerequisiteIds": ["catalog_v1"]
+    },
+    {
+      "id": "scope_snapshot",
+      "name": "ADM - Scope snapshot",
+      "sourceIds": [],
+      "contracts": [1, 2],
+      "cadenceSeconds": 3600,
+      "graceSeconds": 1800,
+      "required": false,
+      "stage": "maintenance",
+      "prerequisiteIds": []
+    },
+    {
+      "id": "identity_snapshot",
+      "name": "ADM - Identity snapshot",
+      "sourceIds": [],
+      "contracts": [1, 2],
+      "cadenceSeconds": 3600,
+      "graceSeconds": 1800,
+      "required": false,
+      "stage": "maintenance",
+      "prerequisiteIds": ["identity"]
+    },
+    {
       "id": "recovery",
       "name": "ADM - Recovery abandoned-lease alert",
       "sourceIds": [],

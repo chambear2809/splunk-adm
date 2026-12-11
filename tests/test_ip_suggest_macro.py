@@ -59,7 +59,11 @@ class IpSuggestMacroTests(unittest.TestCase):
         block = self.text[start:end]
         self.assertEqual(
             re.findall(r"^\[([^\]]+)\]", block, re.M),
-            ["adm_ip_suggest_read_limit", "adm_ip_suggest(2)"],
+            [
+                "adm_ip_suggest_read_limit",
+                "adm_ip_suggest(2)",
+                "adm_ip_suggest_from_summary(2)",
+            ],
         )
         outside = self.text[:start] + self.text[end + len(END) :]
         self.assertNotIn("adm_ip_suggest", outside)

@@ -44,6 +44,7 @@ export function AdminView({
           client={setupClient ?? (inSplunk ? nativeSetupClient : undefined)}
           live={setupLive}
           deploymentClient={deploymentClient}
+          search={client}
         />
       )}
     </AdminPage>

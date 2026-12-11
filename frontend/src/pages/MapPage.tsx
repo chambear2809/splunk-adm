@@ -25,9 +25,9 @@ import { FindingsList, EvidenceActions } from "../FindingsList";
 import { useHealthStatus } from "../data/healthStatus";
 import { PathStrip } from "../PathStrip";
 import { TraceView } from "../trace/TraceView";
-import { usePathTrace } from "../trace/usePathTrace";
 import { splunkCaseClient } from "../investigations/caseClient";
-import { traceHighlight } from "../trace/traceModel";
+import { useMapPanel, type MapPanel } from "../map/useMapPanel";
+import { useMapTrace } from "../map/useMapTrace";
 import { deviceURL, TracePathForm, traceSuggestions } from "./ExploreTools";
 import { DevicesView } from "../DevicesView";
 import { formatUtc, formatInZone, graphWindowLabel } from "../time";
@@ -78,19 +78,7 @@ const ARG_FIELDS: [keyof GraphArgs, string, string][] = [
   ["namespace", "Namespace", "Kubernetes namespace"],
 ];
 type Tab = View | "devices" | "table";
-type Panel =
-  | "settings"
-  | "help"
-  | "warnings"
-  | "export"
-  | "changes"
-  | "saved"
-  | "scope"
-  | "appd"
-  | "filters"
-  | "more"
-  | "legend"
-  | "trace";
+type Panel = MapPanel;
 const FOCUS_PREFIX = {
   any: "Within",
   callers: "Observed callers within",
@@ -290,26 +278,17 @@ function StandardMapPage({
       ? { title: routed.card.title, edgeIds: routed.members }
       : undefined;
   }, [layout, selection]);
-  const [traceRequest, setTraceRequest] = useState(initialState.trace);
-  const traceResult = usePathTrace({
-    request: traceRequest,
-    demo: !__ADM_SPLUNK_BUILD__ && mode === "demo",
-    client: snapshot.client ?? client,
-    graph: mode === "live" && visible ? graph : undefined,
-    topology: mode === "live" && visible ? topology : undefined,
-    earliest,
-    latest,
-    timezone,
-  });
-  const tracedPath =
-    traceResult.status === "done" ? traceResult.trace : undefined;
-  const traceMatch = useMemo(
-    () =>
-      tracedPath && tracedPath.status !== "unresolved"
-        ? traceHighlight(tracedPath)
-        : undefined,
-    [tracedPath],
-  );
+  const { traceRequest, setTraceRequest, traceResult, traceMatch } =
+    useMapTrace({
+      initial: initialState.trace,
+      demo: !__ADM_SPLUNK_BUILD__ && mode === "demo",
+      client: snapshot.client ?? client,
+      graph: mode === "live" && visible ? graph : undefined,
+      topology: mode === "live" && visible ? topology : undefined,
+      earliest,
+      latest,
+      timezone,
+    });
   const graphWindowParams = useMemo(() => {
     const start = Date.parse(graph.window.start) / 1000;
     const end = Date.parse(graph.window.end) / 1000;
@@ -391,17 +370,22 @@ function StandardMapPage({
   const healthReport = useHealthStatus()?.report;
   useEffect(() => onModeChange?.(mode), [mode, onModeChange]);
   // A live map starts unscoped: open the scope fields so they are the first step.
-  const [panel, setPanel] = useState<Panel | null>(() =>
+  const {
+    panel,
+    setPanel,
+    findingsOpen,
+    setFindingsOpen,
+    ownershipOpen,
+    setOwnershipOpen,
+  } = useMapPanel(
     initialState.mode === "live" &&
-    Object.values(initialState.args).some((value) => !value)
+      Object.values(initialState.args).some((value) => !value)
       ? "scope"
       : null,
   );
   useEffect(() => {
     if (visible) setPanel((current) => (current === "scope" ? null : current));
-  }, [visible]);
-  const [findingsOpen, setFindingsOpen] = useState(false);
-  const [ownershipOpen, setOwnershipOpen] = useState(false);
+  }, [visible, setPanel]);
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const appdTrigger = useRef<HTMLButtonElement>(null);
   const [incidentOpen, setIncidentOpen] = useState(false);

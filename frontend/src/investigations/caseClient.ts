@@ -255,13 +255,15 @@ export function createCaseClient(options: {
           mutation,
         );
       const message =
-        response.status === 401 || response.status === 403
-          ? "You do not have permission to access this case."
-          : response.status === 409
-            ? "This case changed. Reload it before making another change."
-            : response.status === 422
-              ? "Evidence cannot currently be revalidated. Your notes remain available."
-              : `The case request failed (${response.status}).`;
+        response.status === 403
+          ? "HTTP 403: Splunk Cloud did not grant the adm_investigate role. An sc_admin must create adm_investigate in Splunk Web (Settings → Roles) and assign it to this user."
+          : response.status === 401
+            ? "You do not have permission to access this case."
+            : response.status === 409
+              ? "This case changed. Reload it before making another change."
+              : response.status === 422
+                ? "Evidence cannot currently be revalidated. Your notes remain available."
+                : `The case request failed (${response.status}).`;
       throw new CaseError(message, response.status);
     }
     let value: unknown;

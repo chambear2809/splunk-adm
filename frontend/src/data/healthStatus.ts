@@ -107,11 +107,19 @@ export function HealthProvider({
     setError(undefined);
     const load = async () => {
       const settings: DeploymentSnapshot = deploymentClient
-        ? await deploymentClient.read(controller.signal).catch(() => ({
-            state: "unavailable" as const,
-            canWrite: false,
-            error: "Deployment settings could not be read.",
-          }))
+        ? await deploymentClient
+            .read(controller.signal)
+            .catch((reason: unknown) => ({
+              state: "unavailable" as const,
+              canWrite: false,
+              error:
+                reason &&
+                typeof reason === "object" &&
+                "status" in reason &&
+                reason.status === 403
+                  ? "HTTP 403: Splunk Cloud did not grant the adm_viewer role. An sc_admin must create adm_viewer in Splunk Web (Settings → Roles) and assign it to this user."
+                  : "Deployment settings could not be read.",
+            }))
         : {
             state: "unavailable",
             canWrite: false,

@@ -53,9 +53,11 @@ function jumpTo(item: QuickJumpItem): void {
 export function QuickJump({
   search,
   disabled,
+  casesAvailable = false,
 }: {
   search: string;
   disabled?: boolean;
+  casesAvailable?: boolean;
 }): JSX.Element {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -63,7 +65,10 @@ export function QuickJump({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
-  const catalog = useMemo(() => buildQuickJumpItems(search), [search]);
+  const catalog = useMemo(
+    () => buildQuickJumpItems(search, { casesAvailable }),
+    [search, casesAvailable],
+  );
   const items = useMemo(
     () => filterQuickJumpItems(catalog, query),
     [catalog, query],

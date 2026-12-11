@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { isSafeIdentifier, pageURL } from "../app/urlState";
 import { useRoutingScopes } from "../data/routingScopes";
+import { observerMappingClient } from "../data/observerMappingClient";
 import type { SearchClient } from "../data/searchClient";
 import type { GraphNode } from "../graph";
 import { RoutingScopeSelect } from "../RoutingScopeSelect";
@@ -101,7 +102,12 @@ export function TracePathForm({
   const [src, setSrc] = useState(initial?.src ?? "");
   const [dst, setDst] = useState(initial?.dst ?? "");
   const [scope, setScope] = useState(initial?.scope ?? "");
-  const scopes = useRoutingScopes(live);
+  const scopes = useRoutingScopes(
+    live,
+    "mapped",
+    observerMappingClient,
+    client,
+  );
   const valid = isSafeIdentifier(src.trim()) && isSafeIdentifier(dst.trim());
   const endpoint = {
     className: "atlas-input",

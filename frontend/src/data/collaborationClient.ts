@@ -138,9 +138,11 @@ export class CollaborationClient {
       const payload: unknown = await response.json().catch(() => undefined);
       if (!response.ok)
         throw new CollaborationError(
-          object(payload) && typeof payload.error === "string"
-            ? payload.error
-            : `Collaboration request failed (HTTP ${response.status}).`,
+          response.status === 403
+            ? "HTTP 403: Splunk Cloud did not grant the adm_investigate role. An sc_admin must create adm_investigate in Splunk Web (Settings → Roles) and assign it to this user."
+            : object(payload) && typeof payload.error === "string"
+              ? payload.error
+              : `Collaboration request failed (HTTP ${response.status}).`,
           response.status,
         );
       return unwrap(payload);

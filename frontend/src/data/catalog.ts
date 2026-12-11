@@ -392,6 +392,21 @@ export function validatedBuildFindSearch(value: string): string {
   return `| \`adm_find("${value}")\``;
 }
 
+export function validatedBuildCatalogSnapshotSearch(service?: string): string {
+  if (service === undefined) return "| `adm_catalog_snapshot_read`";
+  const invalid = argError("service", service);
+  const exact = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$/;
+  if (invalid || exact.exec(service)?.[0] !== service)
+    throw new Error(invalid ?? "Service contains unsupported characters.");
+  return `| \`adm_catalog_snapshot_read\` | search service="${service}"`;
+}
+
+export function validatedBuildFindSnapshotSearch(value: string): string {
+  if (!isValidFindQuery(value))
+    throw new Error("Find value contains unsupported characters.");
+  return `| \`adm_find_from_summary("${value}")\``;
+}
+
 export function validatedBuildNetworkClientFindSearch(value: string): string {
   if (
     typeof value !== "string" ||

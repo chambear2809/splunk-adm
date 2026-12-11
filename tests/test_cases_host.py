@@ -218,15 +218,17 @@ class HostTest(unittest.TestCase):
                 403,
             )
 
-    def test_new_standalone_build_must_match_exactly(self):
+    def test_new_standalone_build_uses_the_version_floor(self):
         server = self.responses["/services/server/info"]
         server.update(version="10.6.1.1", build="b2ae2962645c")
         self.host.store("alice")
         for build in (None, "wrong"):
             server["build"] = build
-            with self.subTest(build=build), self.assertRaises(HostUnavailable):
+            with self.subTest(build=build):
                 self.host.store("alice")
         server.update(version="10.6.1.2", build="b2ae2962645c")
+        self.host.store("alice")
+        server.update(version="10.5.9", build=None)
         with self.assertRaises(HostUnavailable):
             self.host.store("alice")
 
