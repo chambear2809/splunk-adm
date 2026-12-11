@@ -5,6 +5,8 @@ import {
   parseFindRows,
   parseNetworkClientFindRows,
   catalogLimitMessage,
+  findQueryFromSearch,
+  isValidFindQuery,
   validatedBuildCatalogSearch,
   validatedBuildFindSearch,
   validatedBuildNetworkClientFindSearch,
@@ -102,6 +104,11 @@ describe("catalog parsing", () => {
     expect(validatedBuildFindSearch("epg/Prod_1:app@2")).toBe(
       '| `adm_find("epg/Prod_1:app@2")`',
     );
+    expect(isValidFindQuery("::1")).toBe(true);
+    expect(isValidFindQuery("a[b]")).toBe(false);
+    expect(findQueryFromSearch("?mode=live&find=::1")).toBe("::1");
+    expect(findQueryFromSearch("?find=a[b]")).toBe("");
+    expect(findQueryFromSearch('?find=10.42.0.15"|delete')).toBe("");
     for (const value of [
       "",
       "x\n",

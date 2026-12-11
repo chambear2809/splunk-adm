@@ -3,8 +3,10 @@ import { PROTOCOL_LENS_IDS } from "../protocols/shared/contract";
 import {
   QUICK_JUMP_PROTOCOLS,
   buildQuickJumpItems,
+  canonicalRecentId,
   filterQuickJumpItems,
   isSafeJumpHref,
+  mergeRecentStored,
   parseRecentItems,
 } from "./quickJumpCatalog";
 
@@ -77,6 +79,35 @@ describe("filterQuickJumpItems", () => {
     );
     expect(matches.filter((item) => item.group === "Actions")).toHaveLength(0);
   });
+
+  it("adds Find in Explore for ::1 without a device action", () => {
+    const matches = filterQuickJumpItems(buildQuickJumpItems(""), "::1");
+    expect(
+      matches.some(
+        (item) =>
+          item.group === "Actions" && item.href.includes("find=%3A%3A1"),
+      ),
+    ).toBe(true);
+    expect(
+      matches.some(
+        (item) => item.group === "Actions" && item.href.includes("device"),
+      ),
+    ).toBe(false);
+  });
+
+  it("omits Find in Explore for identifier text that Find rejects", () => {
+    const matches = filterQuickJumpItems(buildQuickJumpItems(""), "a[b]");
+    expect(
+      matches.some(
+        (item) => item.group === "Actions" && item.href.includes("find="),
+      ),
+    ).toBe(false);
+    expect(
+      matches.some(
+        (item) => item.group === "Actions" && item.href.includes("device"),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("QUICK_JUMP_PROTOCOLS", () => {
@@ -109,6 +140,64 @@ describe("parseRecentItems", () => {
   it("rejects same-origin paths outside Application Atlas", () => {
     expect(isSafeJumpHref("/en-US/account/logout")).toBe(false);
     expect(isSafeJumpHref("/app/splunk_adm/map")).toBe(true);
+    expect(isSafeJumpHref("/en-US/app/splunk_adm/map")).toBe(true);
     expect(isSafeJumpHref("/applications?mode=demo")).toBe(true);
+    expect(isSafeJumpHref("/app/splunk_adm/map/extra")).toBe(false);
+    expect(isSafeJumpHref("/applications/extra")).toBe(false);
+    expect(isSafeJumpHref("/not-atlas/app/splunk_adm/map")).toBe(false);
+  });
+
+  it("does not double-prefix already stored recent ids", () => {
+    expect(
+      parseRecentItems(
+        JSON.stringify([
+          { href: "/app/splunk_adm/map", label: "Map", id: "recent-page-map" },
+        ]),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        id: "recent-page-map",
+        href: "/app/splunk_adm/map",
+      }),
+    ]);
+  });
+
+  it("keeps one recent when the same id is stored at two hrefs", () => {
+    expect(
+      parseRecentItems(
+        JSON.stringify([
+          { id: "page-map", label: "Map", href: "/app/splunk_adm/map" },
+          {
+            id: "recent-recent-page-map",
+            label: "Map demo",
+            href: "/app/splunk_adm/map?mode=demo",
+          },
+        ]),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        id: "recent-page-map",
+        href: "/app/splunk_adm/map",
+      }),
+    ]);
+  });
+});
+
+describe("mergeRecentStored", () => {
+  it("dedupes a page jump remembered again from a recent- prefixed id", () => {
+    const first = mergeRecentStored([], {
+      id: "page-map",
+      label: "Map",
+      href: "/app/splunk_adm/map",
+    });
+    const second = mergeRecentStored(first, {
+      id: "recent-page-map",
+      label: "Map",
+      href: "/app/splunk_adm/map",
+    });
+    expect(canonicalRecentId("recent-page-map")).toBe("page-map");
+    expect(second).toEqual([
+      { id: "page-map", label: "Map", href: "/app/splunk_adm/map" },
+    ]);
   });
 });

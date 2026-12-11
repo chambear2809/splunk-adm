@@ -202,8 +202,8 @@ export function QuickJump({
               }}
               role="combobox"
               aria-autocomplete="list"
-              aria-expanded={items.length > 0}
-              aria-controls={items.length ? listId : undefined}
+              aria-expanded="true"
+              aria-controls={listId}
               aria-activedescendant={activeId}
             />
             {items.length ? (

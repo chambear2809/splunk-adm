@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { isValidFindQuery } from "../data/catalog";
 import { isSafeIdentifier, pageURL, type Page } from "./urlState";
 
 export interface QuickJumpItem {
@@ -154,6 +155,16 @@ const ATLAS_PAGE_NAMES = new Set([
   "dependency_map",
 ]);
 
+const RECENT_ID_PREFIX = "recent-";
+
+export function canonicalRecentId(id: string): string {
+  let next = id;
+  while (next.startsWith(RECENT_ID_PREFIX)) {
+    next = next.slice(RECENT_ID_PREFIX.length);
+  }
+  return next;
+}
+
 export function isSafeJumpHref(href: string): boolean {
   if (
     typeof href !== "string" ||
@@ -167,34 +178,74 @@ export function isSafeJumpHref(href: string): boolean {
     if (url.origin !== "https://atlas.invalid") return false;
     if (url.protocol !== "https:") return false;
     if (url.username || url.password) return false;
-    const match = /\/app\/splunk_adm\/([^/]+)\/?$/.exec(url.pathname);
-    const leaf =
-      match?.[1] ?? url.pathname.replace(/^\//, "").split("/")[0] ?? "";
-    return Boolean(leaf) && ATLAS_PAGE_NAMES.has(leaf);
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    const splunk =
+      /^\/(?:[a-z]{2}(?:-[A-Za-z0-9]+)?\/)?app\/splunk_adm\/([^/]+)$/.exec(
+        pathname,
+      );
+    if (splunk) return ATLAS_PAGE_NAMES.has(splunk[1]);
+    const standalone = /^\/([^/]+)$/.exec(pathname);
+    return Boolean(standalone && ATLAS_PAGE_NAMES.has(standalone[1]));
   } catch {
     return false;
   }
 }
 
-export function parseRecentItems(raw: string): QuickJumpItem[] {
+type StoredRecent = { id: string; label: string; href: string };
+
+function parseStoredRecent(raw: string): StoredRecent[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const out: QuickJumpItem[] = [];
+    const out: StoredRecent[] = [];
+    const seenHrefs = new Set<string>();
+    const seenIds = new Set<string>();
     for (const entry of parsed) {
       if (!entry || typeof entry !== "object") continue;
       const record = entry as Record<string, unknown>;
       const href = typeof record.href === "string" ? record.href : "";
       const label = typeof record.label === "string" ? record.label : "";
-      const id = typeof record.id === "string" ? record.id : "";
-      if (!id || !label || !isSafeJumpHref(href)) continue;
-      out.push({ id: `recent-${id}`, label, href, group: "Recent" });
+      const id = canonicalRecentId(
+        typeof record.id === "string" ? record.id : "",
+      );
+      if (
+        !id ||
+        !label ||
+        !isSafeJumpHref(href) ||
+        seenHrefs.has(href) ||
+        seenIds.has(id)
+      )
+        continue;
+      seenHrefs.add(href);
+      seenIds.add(id);
+      out.push({ id, label, href });
       if (out.length >= 5) break;
     }
     return out;
   } catch {
     return [];
   }
+}
+
+export function parseRecentItems(raw: string): QuickJumpItem[] {
+  return parseStoredRecent(raw).map((entry) => ({
+    ...entry,
+    id: `${RECENT_ID_PREFIX}${entry.id}`,
+    group: "Recent" as const,
+  }));
+}
+
+export function mergeRecentStored(
+  stored: readonly StoredRecent[],
+  item: Pick<QuickJumpItem, "id" | "label" | "href">,
+): StoredRecent[] {
+  const id = canonicalRecentId(item.id);
+  return [
+    { id, label: item.label, href: item.href },
+    ...stored.filter(
+      (entry) => entry.href !== item.href && canonicalRecentId(entry.id) !== id,
+    ),
+  ].slice(0, 5);
 }
 
 function readRecent(): QuickJumpItem[] {
@@ -213,20 +264,12 @@ export function rememberQuickJumpItem(
 ): void {
   if (typeof localStorage === "undefined") return;
   if (!isSafeJumpHref(item.href)) return;
-  const next = [
-    {
-      id: item.id,
-      label: item.label,
-      href: item.href,
-      group: "Recent" as const,
-    },
-    ...readRecent().filter((entry) => entry.id !== item.id),
-  ].slice(0, 5);
+  const next = mergeRecentStored(
+    parseStoredRecent(localStorage.getItem(QUICK_JUMP_RECENT_KEY) ?? "[]"),
+    item,
+  );
   try {
-    localStorage.setItem(
-      QUICK_JUMP_RECENT_KEY,
-      JSON.stringify(next.map(({ id, label, href }) => ({ id, label, href }))),
-    );
+    localStorage.setItem(QUICK_JUMP_RECENT_KEY, JSON.stringify(next));
   } catch {
     /* quota / private mode */
   }
@@ -289,7 +332,6 @@ function actionItems(
   items: readonly QuickJumpItem[],
 ): QuickJumpItem[] {
   const trimmed = query.trim();
-  if (!isSafeIdentifier(trimmed)) return [];
   const mode = modeFromItems(items);
   const params = (extra: Record<string, string>) => {
     const next = new URLSearchParams();
@@ -297,22 +339,25 @@ function actionItems(
     for (const [key, value] of Object.entries(extra)) next.set(key, value);
     return next;
   };
-  const actions: QuickJumpItem[] = [
-    {
+  const actions: QuickJumpItem[] = [];
+  if (isSafeIdentifier(trimmed)) {
+    actions.push({
       id: "action-device",
       label: `Open device "${trimmed}"`,
       group: "Actions",
       href: pageURL("device", params({ id: trimmed })),
       keywords: "device lookup",
-    },
-  ];
-  actions.push({
-    id: "action-explore",
-    label: "Find in Explore",
-    group: "Actions",
-    href: pageURL("applications", params({ find: trimmed })),
-    keywords: "search catalog",
-  });
+    });
+  }
+  if (isValidFindQuery(trimmed)) {
+    actions.push({
+      id: "action-explore",
+      label: "Find in Explore",
+      group: "Actions",
+      href: pageURL("applications", params({ find: trimmed })),
+      keywords: "search catalog",
+    });
+  }
   return actions;
 }
 

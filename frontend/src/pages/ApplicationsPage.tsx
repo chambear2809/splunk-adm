@@ -30,6 +30,7 @@ import {
   parseCatalogRows,
   parseFindRows,
   catalogLimitMessage,
+  findQueryFromSearch,
   validatedBuildCatalogSearch,
   validatedBuildFindSearch,
   validatedBuildNetworkClientFindSearch,
@@ -72,8 +73,7 @@ const CATALOG_SUGGESTION_LIMIT = 40;
 
 function initialFindValue(): string {
   if (typeof location === "undefined") return "";
-  const find = new URLSearchParams(location.search).get("find") ?? "";
-  return isSafeIdentifier(find) ? find : "";
+  return findQueryFromSearch(location.search);
 }
 
 export function buildCatalogSuggestions(

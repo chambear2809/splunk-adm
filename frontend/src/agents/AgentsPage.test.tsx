@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { flowRecordsUrl } from "./waterfall/SessionWaterfall";
 import { AgentsPage, isRelativeAgentPreset } from "./AgentsPage";
 
@@ -64,6 +64,25 @@ describe("Agents workspace scaffold", () => {
     expect(html).not.toContain(">Latest");
     expect(html).not.toContain('aria-label="Latest"');
     expect(html).toContain("Last 15m");
+  });
+
+  it("reveals earliest and latest for an epoch window in the query string", () => {
+    vi.stubGlobal("window", {
+      location: {
+        search: "?ag_earliest=1700000000&ag_latest=1700000060",
+        href: "http://localhost/agents?ag_earliest=1700000000&ag_latest=1700000060",
+      },
+    });
+    try {
+      const html = renderToStaticMarkup(<AgentsPage live />);
+      expect(html).toContain(">Earliest");
+      expect(html).toContain(">Latest");
+      expect(html).toContain('value="1700000000"');
+      expect(html).toContain('value="1700000060"');
+      expect(html).toMatch(/<option value="custom"[^>]*>Custom<\/option>/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("discloses OTel and AO indexes behind a live Indexes summary", () => {

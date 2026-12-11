@@ -368,14 +368,26 @@ export function parseNetworkClientFindRows(
   });
 }
 
+const FIND_QUERY = /^[A-Za-z0-9:.][A-Za-z0-9._:/@-]{0,254}$/;
+
+export function isValidFindQuery(value: string): boolean {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    FIND_QUERY.test(value) &&
+    value.match(FIND_QUERY)?.[0] === value
+  );
+}
+
+export function findQueryFromSearch(search: string): string {
+  const raw = search.startsWith("?") ? search.slice(1) : search;
+  const find = new URLSearchParams(raw).get("find") ?? "";
+  return isValidFindQuery(find) ? find : "";
+}
+
 export function validatedBuildFindSearch(value: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > 255 ||
-    !/^[A-Za-z0-9:.][A-Za-z0-9._:/@-]{0,254}$/.test(value) ||
-    value.match(/^[A-Za-z0-9:.][A-Za-z0-9._:/@-]{0,254}$/)?.[0] !== value
-  )
+  if (!isValidFindQuery(value))
     throw new Error("Find value contains unsupported characters.");
   return `| \`adm_find("${value}")\``;
 }
