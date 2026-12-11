@@ -117,7 +117,9 @@ export function useMapSnapshot({
     };
   }, [client, cancelQuery, abort]);
 
-  const refresh = async (): Promise<boolean | undefined> => {
+  const refresh = async (
+    overrideArgs?: GraphArgs,
+  ): Promise<boolean | undefined> => {
     if (!__ADM_SPLUNK_BUILD__ && mode === "demo") {
       const captured = loadDemo(scenario);
       setSnapshot(captured);
@@ -132,7 +134,8 @@ export function useMapSnapshot({
     }
     cancelQuery();
     const current = revision.current;
-    const request = { ...args, earliest, latest, timezone };
+    const effectiveArgs = overrideArgs ?? args;
+    const request = { ...effectiveArgs, earliest, latest, timezone };
     setBusy(true);
     setError("");
     try {

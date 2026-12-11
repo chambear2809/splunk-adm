@@ -1,6 +1,19 @@
 import { useEffect } from "react";
-import { pageURL } from "../app/urlState";
-import type { AgentEdge, AgentNode, AgentTimeWindow } from "./contract";
+import { isSafeIdentifier, pageURL } from "../app/urlState";
+import type {
+  AgentCoverageStatus,
+  AgentEdge,
+  AgentNode,
+  AgentTimeWindow,
+} from "./contract";
+
+const STATUS_LABEL: Record<AgentCoverageStatus, string> = {
+  ok: "OK",
+  attention: "Attention",
+  not_covered: "Not covered",
+  none_observed: "None observed",
+  unknown: "Unknown",
+};
 
 export function InspectorDrawer({
   node,
@@ -48,7 +61,10 @@ export function InspectorDrawer({
     outgoingTarget?.serverAddress ||
     outgoingTarget?.label;
   const networkTraceParams =
-    traceSrc && traceDst
+    traceSrc &&
+    traceDst &&
+    isSafeIdentifier(traceSrc) &&
+    isSafeIdentifier(traceDst)
       ? (() => {
           const params = new URLSearchParams(mapParams);
           params.set("trace_src", traceSrc);
@@ -57,9 +73,10 @@ export function InspectorDrawer({
         })()
       : undefined;
 
+  const protocolSource = node.serviceName ?? node.label;
   const protocolParams = new URLSearchParams({
     p_lens: "agent_protocols",
-    p_src: node.serviceName ?? node.label,
+    ...(isSafeIdentifier(protocolSource) ? { p_src: protocolSource } : {}),
   });
   let safeOriginUrl: string | undefined;
   if (originUrl) {
@@ -79,7 +96,7 @@ export function InspectorDrawer({
   }
   const showDevice = node.kind === "network" || node.kind === "runtime";
   const deviceParams =
-    showDevice && node.label
+    showDevice && node.label && isSafeIdentifier(node.label)
       ? new URLSearchParams({ id: node.label })
       : undefined;
   return (
@@ -94,7 +111,7 @@ export function InspectorDrawer({
         <dt>Kind</dt>
         <dd>{node.kind}</dd>
         <dt>Status</dt>
-        <dd>{node.status}</dd>
+        <dd>{STATUS_LABEL[node.status]}</dd>
         {node.serviceName ? (
           <>
             <dt>Service</dt>

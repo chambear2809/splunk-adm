@@ -48,12 +48,24 @@ export function graphArgsFromScope(row: GraphArgs): GraphArgs {
   };
 }
 
+function validScopeArgs(args: GraphArgs): boolean {
+  if (args.vmScope) {
+    return (
+      !argError("service", args.service) &&
+      !argError("environment", args.environment)
+    );
+  }
+  return SCOPE_FIELDS.every((key) => !argError(key, args[key]));
+}
+
 export function resolveQuickScope(
   rows: readonly GraphArgs[],
   selectedValue: string,
 ): GraphArgs | undefined {
   const row = rows.find((item) => quickScopeValue(item) === selectedValue);
-  return row ? graphArgsFromScope(row) : undefined;
+  if (!row) return undefined;
+  const next = graphArgsFromScope(row);
+  return validScopeArgs(next) ? next : undefined;
 }
 
 export function ScopeBar({

@@ -121,11 +121,7 @@ export function CasesPage() {
           spellCheck={false}
           autoComplete="off"
         />
-        <button
-          type="submit"
-          className="atlas-btn-primary"
-          disabled={!!window || !validCasesWindow(start, end)}
-        >
+        <button type="submit" className="atlas-btn-primary" disabled={!!window}>
           Open shared cases
         </button>
       </form>

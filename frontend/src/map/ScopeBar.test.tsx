@@ -54,4 +54,18 @@ describe("Quick scope helpers", () => {
       namespace: "shop",
     });
   });
+
+  it("rejects quick-scope rows whose fields fail argError", () => {
+    const invalid = [
+      {
+        service: 'bad"|delete',
+        environment: "prod",
+        cluster: "eks-1",
+        namespace: "shop",
+      },
+    ];
+    expect(
+      resolveQuickScope(invalid, quickScopeValue(invalid[0])),
+    ).toBeUndefined();
+  });
 });

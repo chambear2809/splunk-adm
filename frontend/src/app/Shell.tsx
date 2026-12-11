@@ -129,6 +129,7 @@ export function Shell({
     return selected;
   };
   const t = useSplunkTheme();
+  const dark = t.colorScheme === "dark";
   const tokens = {
     fontFamily: t.fontFamily,
     fontSize: t.fontSize,
@@ -144,6 +145,17 @@ export function Shell({
     "--adm-link": t.contentColorLink,
     "--adm-focus": t.contentColorLink,
     "--adm-select-ring": t.contentColorDefault,
+    "--adm-select-bg": dark ? "#1c2e46" : "#e8f0fb",
+    "--adm-warn-ink": dark ? "#ffd27a" : "#7a4a00",
+    "--adm-warn-bg": dark ? "#3a2c0c" : "#fff2d6",
+    "--adm-warn-icon": dark ? "#fab219" : "#b26b00",
+    "--adm-ok-ink": dark ? "#8fe0a8" : "#0f5f2f",
+    "--adm-ok-bg": dark ? "#12301d" : "#e3f4e8",
+    "--adm-error-bg": dark ? "#3b1616" : "#fdecec",
+    "--adm-error-ink": dark ? "#ffb4b4" : "#8a1f1f",
+    "--adm-shadow": dark
+      ? "0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.45)"
+      : "0 1px 2px rgba(11, 11, 11, 0.06), 0 8px 24px rgba(11, 11, 11, 0.08)",
   } as CSSProperties;
   const health = useHealthStatus();
   const indicator = healthIndicator(

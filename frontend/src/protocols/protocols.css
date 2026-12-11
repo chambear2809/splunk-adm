@@ -427,6 +427,10 @@
   font-weight: 500;
 }
 
+.pl-verdict-text a {
+  color: var(--adm-link);
+}
+
 .pl-view-tabs {
   display: inline-flex;
   gap: 4px;

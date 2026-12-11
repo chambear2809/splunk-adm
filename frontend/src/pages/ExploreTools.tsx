@@ -83,6 +83,7 @@ export function TracePathForm({
   live = false,
   suggestions = [],
   client,
+  autoFocus = false,
 }: {
   onSubmit?: (src: string, dst: string, scope?: string) => void;
   initial?: { src: string; dst: string; scope?: string };
@@ -94,6 +95,7 @@ export function TracePathForm({
   suggestions?: readonly string[];
   /** Live scope suggestions run as the caller through this client. */
   client?: SearchClient;
+  autoFocus?: boolean;
 }) {
   const id = useId();
   const [src, setSrc] = useState(initial?.src ?? "");
@@ -127,6 +129,7 @@ export function TracePathForm({
         wrapperClassName="atlas-trace-src"
         aria-label="Trace source"
         placeholder="Source IP or name"
+        autoFocus={autoFocus}
         value={src}
         onChange={setSrc}
       />
@@ -160,11 +163,13 @@ export function DeviceLookup({
   onSelect = (deviceId) => navigate(deviceURL(deviceId)),
   initial = "",
   suggestions = [],
+  autoFocus = false,
 }: {
   onSelect?: (deviceId: string) => void;
   initial?: string;
   /** Devices already loaded on this page; no search is issued. */
   suggestions?: readonly SuggestOption[];
+  autoFocus?: boolean;
 }) {
   const id = useId();
   const [value, setValue] = useState(initial);
@@ -185,6 +190,7 @@ export function DeviceLookup({
         aria-label="Device name or ID"
         placeholder="Name, IP, serial or DN"
         spellCheck={false}
+        autoFocus={autoFocus}
         value={value}
         onChange={setValue}
         options={filterSuggestOptions(suggestions, value)}

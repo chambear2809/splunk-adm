@@ -3408,9 +3408,16 @@
   gap: 4px;
   min-width: 0;
 }
-.atlas .atlas-field-stack > label {
+.atlas .atlas-field-stack > label,
+.atlas .atlas-field-stack .atlas-scope-picker > label {
   font-size: 12px;
   color: var(--adm-ink-2);
+  font-weight: 400;
+}
+.atlas .atlas-field-stack .atlas-scope-picker {
+  display: grid;
+  gap: 4px;
+  align-items: stretch;
 }
 .atlas
   .atlas-field-stack

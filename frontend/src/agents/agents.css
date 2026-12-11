@@ -94,6 +94,11 @@
 .atlas .agents-controls select {
   min-height: 30px;
   padding: 0.2rem 0.45rem;
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+  border: 1px solid var(--adm-line);
+  border-radius: 4px;
+  font: inherit;
 }
 .atlas .agents-fleet-head {
   display: flex;
@@ -114,6 +119,19 @@
 }
 .atlas .agents-fleet tbody tr {
   cursor: pointer;
+}
+.atlas .agents-fleet-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.atlas .agents-fleet-btn:hover {
+  text-decoration: underline;
 }
 .atlas .agents-fleet-selected {
   background: var(--adm-select-bg, #e3f2fd);

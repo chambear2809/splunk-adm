@@ -876,6 +876,30 @@ export function ProtocolsPage({
             </button>
           );
         })}
+        {!showMulticast && visibleLenses.length === 0 ? (
+          <div className="pl-hub-card" role="status">
+            <div className="pl-hub-card-head">
+              <span className="pl-hub-card-title">No matching lenses</span>
+            </div>
+            <p className="pl-hub-card-summary">
+              {hubQuery.trim()
+                ? `No protocol lenses match "${hubQuery.trim()}".`
+                : "No configured protocol lenses in this view."}
+            </p>
+            <div>
+              <button
+                type="button"
+                className="atlas-btn-secondary"
+                onClick={() => {
+                  setHubQuery("");
+                  setHubFilter("all");
+                }}
+              >
+                Clear filter
+              </button>
+            </div>
+          </div>
+        ) : null}
       </section>
     </main>
   );

@@ -189,15 +189,15 @@ export function ApplicationsPage({
   useEffect(() => {
     if (!tool) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       const which = tool;
       setTool(null);
       (which === "trace" ? traceToggle : deviceToggle).current?.focus();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [tool]);
   const traceResult = usePathTrace({
     request: traceRequest,
@@ -737,6 +737,15 @@ export function ApplicationsPage({
     .filter((query, index, values) => values.indexOf(query) === index);
   const catalogSuggestions = buildCatalogSuggestions(sorted, capturedQueries);
   const deviceSuggestions = deviceLookupSuggestions(sorted, capturedQueries);
+  const autoFindValue = useRef(initialFindValue());
+  const autoFindRan = useRef(false);
+  useEffect(() => {
+    if (autoFindRan.current || !autoFindValue.current) return;
+    if (findValue !== autoFindValue.current || findDisabled) return;
+    autoFindRan.current = true;
+    runFind();
+  });
+
   const text = findValue.trim().toLowerCase();
   const textMatches = text
     ? sorted.filter((row) =>
@@ -871,6 +880,7 @@ export function ApplicationsPage({
             aria-label="Trace path"
           >
             <TracePathForm
+              autoFocus
               live={state.mode === "live"}
               client={client}
               suggestions={deviceSuggestions.map((option) => option.value)}
@@ -892,6 +902,7 @@ export function ApplicationsPage({
             aria-label="Device lookup"
           >
             <DeviceLookup
+              autoFocus
               suggestions={deviceSuggestions}
               onSelect={(id) => {
                 const params = new URLSearchParams(location.search);

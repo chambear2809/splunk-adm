@@ -509,11 +509,12 @@ function StandardMapPage({
       select(null);
     }
   };
-  const refresh = async () => {
-    const result = await refreshSnapshot();
+  const refreshWithArgs = async (overrideArgs?: GraphArgs) => {
+    const result = await refreshSnapshot(overrideArgs);
     if (result) snapshotChanged();
     else if (result === false) setPanel(null);
   };
+  const refresh = () => refreshWithArgs();
   useEffect(() => {
     writeUrlState({
       args,
@@ -914,7 +915,10 @@ function StandardMapPage({
                   cancelQuery();
                   setArgs(next);
                 }}
-                onQuickSelect={() => setPanel(null)}
+                onQuickSelect={(next) => {
+                  setPanel(null);
+                  if (mode === "live" && client) void refreshWithArgs(next);
+                }}
               />
             )}
             {!__ADM_SPLUNK_BUILD__ && mode === "demo" && (
@@ -1468,6 +1472,7 @@ function StandardMapPage({
                 aria-label="Trace path"
               >
                 <TracePathForm
+                  autoFocus
                   compact={false}
                   live={mode === "live"}
                   suggestions={endpointSuggestions}
@@ -1591,7 +1596,7 @@ function StandardMapPage({
                 </ul>
                 <button
                   className="primary-button"
-                  onClick={() => setPanel("settings")}
+                  onClick={() => setPanel("scope")}
                 >
                   <Settings2 size={15} /> Change application
                 </button>

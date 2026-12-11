@@ -1,5 +1,4 @@
 import {
-  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -103,6 +102,11 @@ export function QuickJump({
   }, [query, items.length]);
 
   useEffect(() => {
+    if (!open || !activeId || typeof document === "undefined") return;
+    document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeId]);
+
+  useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined")
       return;
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -203,43 +207,56 @@ export function QuickJump({
               role="combobox"
               aria-autocomplete="list"
               aria-expanded="true"
-              aria-controls={listId}
+              aria-controls={items.length ? listId : undefined}
               aria-activedescendant={activeId}
             />
             {items.length ? (
               <div className="atlas-quickjump-list" role="listbox" id={listId}>
-                {items.map((item, index) => {
-                  const showGroup =
-                    index === 0 || items[index - 1].group !== item.group;
-                  return (
-                    <Fragment key={item.id}>
-                      {showGroup ? (
-                        <div className="atlas-quickjump-group">
-                          {item.group}
+                {(["Recent", "Pages", "Protocols", "Actions"] as const).flatMap(
+                  (group) => {
+                    const entries = items
+                      .map((item, index) => ({ item, index }))
+                      .filter(({ item }) => item.group === group);
+                    if (!entries.length) return [];
+                    const groupId = `${listId}-group-${group.toLowerCase()}`;
+                    return [
+                      <div key={group} role="group" aria-labelledby={groupId}>
+                        <div
+                          id={groupId}
+                          role="presentation"
+                          className="atlas-quickjump-group"
+                        >
+                          {group}
                         </div>
-                      ) : null}
-                      <button
-                        type="button"
-                        id={`${listId}-${item.id}`}
-                        className="atlas-quickjump-item"
-                        role="option"
-                        aria-selected={index === active}
-                        onMouseEnter={() => setActive(index)}
-                        onClick={() => jumpTo(item)}
-                      >
-                        <span>{highlightMatch(item.label, query)}</span>
-                        {item.subtitle ? <small>{item.subtitle}</small> : null}
-                      </button>
-                    </Fragment>
-                  );
-                })}
+                        {entries.map(({ item, index }) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            id={`${listId}-${item.id}`}
+                            className="atlas-quickjump-item"
+                            role="option"
+                            aria-selected={index === active}
+                            onMouseEnter={() => setActive(index)}
+                            onClick={() => jumpTo(item)}
+                          >
+                            <span>{highlightMatch(item.label, query)}</span>
+                            {item.subtitle ? (
+                              <small>{item.subtitle}</small>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>,
+                    ];
+                  },
+                )}
               </div>
             ) : (
               <p className="atlas-quickjump-empty">No matching places.</p>
             )}
             <div className="atlas-quickjump-footer">
               <span>
-                <kbd>Enter</kbd> to open · <kbd>Esc</kbd> to close
+                <kbd>↑↓</kbd> to move · <kbd>Enter</kbd> to open ·{" "}
+                <kbd>Esc</kbd> to close
               </span>
             </div>
           </div>

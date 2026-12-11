@@ -501,7 +501,9 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         <span className="agents-status" data-status={status}>
           {STATUS_LABEL[status]}
         </span>
-        <p data-testid="agents-verdict">{verdict}</p>
+        <p data-testid="agents-verdict" title={verdict}>
+          {verdict}
+        </p>
       </header>
       <form
         className="agents-controls"
@@ -692,7 +694,18 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
                           : undefined
                       }
                     >
-                      <td>{row.agentName}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="agents-fleet-btn"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedId(row.id);
+                          }}
+                        >
+                          {row.agentName}
+                        </button>
+                      </td>
                       <td>{STATUS_LABEL[row.status]}</td>
                       <td>{row.calls}</td>
                       <td>{row.errors}</td>

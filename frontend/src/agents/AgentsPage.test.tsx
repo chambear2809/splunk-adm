@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { flowRecordsUrl } from "./waterfall/SessionWaterfall";
 import { AgentsPage, isRelativeAgentPreset } from "./AgentsPage";
+import { InspectorDrawer } from "./InspectorDrawer";
 
 describe("Agents workspace scaffold", () => {
   it("limits the exporter drilldown to the two socket directions and the span window", () => {
@@ -103,5 +104,25 @@ describe("Agents workspace scaffold", () => {
     const html = renderToStaticMarkup(<AgentsPage live={false} />);
     expect(html).toContain("Agent fleet");
     expect(html).toContain("Show all (3)");
+  });
+
+  it("omits unsafe p_src and formats status in InspectorDrawer", () => {
+    const html = renderToStaticMarkup(
+      <InspectorDrawer
+        node={{
+          id: "guardrail",
+          label: "Cisco AI Defense",
+          kind: "guardrail",
+          status: "not_covered",
+          calls: 1,
+          errors: 0,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain("p_lens=agent_protocols");
+    expect(html).not.toContain("p_src=");
+    expect(html).toContain("Not covered");
+    expect(html).not.toContain(">not_covered<");
   });
 });
