@@ -2844,6 +2844,30 @@
 }
 
 /* Explore: search-first omnibox above compact tools and the catalog. */
+.atlas-page.atlas-explore {
+  padding-top: 4px;
+  padding-bottom: 16px;
+}
+.atlas-page.agents-page {
+  padding-top: 0;
+  padding-bottom: 16px;
+}
+.atlas-explore .atlas-tabs {
+  margin-bottom: 4px;
+}
+.atlas-explore .atlas-suggestions {
+  margin: 0 0 4px;
+}
+@media (min-width: 1280px) {
+  .atlas-nav {
+    flex-wrap: nowrap;
+    gap: 14px;
+  }
+  .adm .toolbar {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+}
 .atlas-explore .atlas-omnibox {
   display: flex;
   flex-wrap: wrap;
@@ -3304,4 +3328,261 @@
   body:has(#atlas-root) {
     min-width: 0;
   }
+}
+
+/* ---- 2026-12 UI/UX overhaul: shared Atlas chrome tokens ---- */
+.atlas .atlas-btn-primary,
+.atlas .atlas-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.atlas .atlas-btn-primary {
+  border: 0;
+  background: var(--adm-ink);
+  color: var(--adm-surface);
+}
+.atlas .atlas-btn-secondary {
+  border: 1px solid var(--adm-card-border);
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+}
+.atlas .atlas-btn-primary:disabled,
+.atlas .atlas-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.atlas .atlas-btn-secondary[aria-expanded="true"],
+.atlas .atlas-btn-secondary.active {
+  border-color: var(--adm-ink);
+  background: var(--adm-select-bg, #e8f0fb);
+}
+.atlas button.link,
+.atlas .link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--adm-link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+.atlas button.link:hover,
+.atlas .link:hover {
+  text-decoration: underline;
+}
+.atlas .atlas-pill-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.atlas .atlas-pill-btn {
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--adm-card-border);
+  border-radius: 999px;
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.atlas .atlas-pill-btn[aria-pressed="true"],
+.atlas .atlas-pill-btn.active {
+  border-color: var(--adm-ink);
+  background: var(--adm-select-bg, #e8f0fb);
+}
+.atlas .atlas-field-stack {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.atlas .atlas-field-stack > label {
+  font-size: 12px;
+  color: var(--adm-ink-2);
+}
+.atlas
+  .atlas-field-stack
+  > :is(input, select, .atlas-combobox, .atlas-scope-picker) {
+  min-width: 0;
+}
+.atlas .atlas-inline-popover,
+.adm .atlas-trace-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 12;
+  width: min(520px, calc(100% - 16px));
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-card-border);
+  box-shadow: var(--adm-shadow);
+}
+.atlas .atlas-inline-popover[hidden] {
+  display: none;
+}
+.atlas-explore .atlas-omnibox {
+  position: relative;
+}
+.atlas-explore .atlas-omnibox .atlas-combobox {
+  flex: 1 1 360px;
+  max-width: 560px;
+  min-width: 0;
+}
+.atlas-explore .atlas-omnibox .atlas-combobox .atlas-input {
+  width: 100%;
+}
+
+.atlas .atlas-quickjump {
+  position: relative;
+}
+.atlas .atlas-quickjump-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--adm-card-border);
+  border-radius: 999px;
+  background: var(--adm-surface);
+  color: var(--adm-ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.atlas .atlas-quickjump-trigger kbd {
+  font: inherit;
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--adm-line);
+  border-radius: 4px;
+  background: var(--adm-card-head, var(--adm-page));
+}
+.atlas .atlas-quickjump-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(11, 11, 11, 0.28);
+}
+.atlas .atlas-quickjump-modal {
+  position: fixed;
+  z-index: 41;
+  top: 12vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
+  max-height: 72vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+  border: 1px solid var(--adm-card-border);
+  border-radius: 12px;
+  box-shadow: var(--adm-shadow);
+}
+.atlas .atlas-quickjump-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-bottom: 1px solid var(--adm-line);
+  padding: 12px 14px;
+  font: inherit;
+  font-size: 15px;
+  background: transparent;
+  color: var(--adm-ink);
+}
+.atlas .atlas-quickjump-list {
+  margin: 0;
+  padding: 6px 0;
+  overflow: auto;
+  list-style: none;
+}
+.atlas .atlas-quickjump-group {
+  padding: 8px 14px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--adm-ink-2);
+}
+.atlas .atlas-quickjump-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.atlas .atlas-quickjump-item[aria-selected="true"],
+.atlas .atlas-quickjump-item:hover {
+  background: var(--adm-select-bg, #e8f0fb);
+}
+.atlas .atlas-quickjump-item mark {
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}
+.atlas .atlas-quickjump-item small {
+  color: var(--adm-ink-2);
+}
+.atlas .atlas-quickjump-empty {
+  margin: 0;
+  padding: 16px 14px;
+  color: var(--adm-ink-2);
+}
+.atlas .atlas-quickjump-footer {
+  display: flex;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--adm-line);
+  font-size: 12px;
+  color: var(--adm-ink-2);
+}
+
+.adm .atlas-scope-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+.adm .atlas-scope-quick {
+  grid-column: 1 / -1;
+}
+.adm .atlas-scope-quick .atlas-combobox,
+.adm .atlas-scope-quick .atlas-input {
+  width: 100%;
+}
+.adm .atlas-trace-popover {
+  right: auto;
+  overflow: visible;
+}
+.adm .popover.atlas-trace-popover {
+  overflow: visible;
+}
+.atlas .atlas-endpoint-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: end;
+}
+.atlas .atlas-endpoint-form .atlas-field-stack {
+  min-width: 160px;
 }

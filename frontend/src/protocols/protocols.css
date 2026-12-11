@@ -969,9 +969,53 @@
   cursor: pointer;
 }
 
+.pl-hub-filter {
+  height: 28px;
+  max-width: 180px;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--adm-card-border);
+  background: var(--adm-surface);
+  color: var(--adm-ink);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.pl-hub-filter:focus-visible {
+  outline: 2px solid var(--adm-focus);
+  outline-offset: -1px;
+}
+
+.pl-hub-coverage {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pl-hub-coverage .pl-btn-secondary {
+  border-radius: 0;
+}
+
+.pl-hub-coverage .pl-btn-secondary:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.pl-hub-coverage .pl-btn-secondary:last-child {
+  border-radius: 0 6px 6px 0;
+  margin-left: -1px;
+}
+
+.pl-hub-coverage .pl-btn-secondary[aria-pressed="true"] {
+  z-index: 1;
+  border-color: var(--adm-focus);
+  color: var(--adm-focus);
+  background: color-mix(in srgb, var(--adm-focus) 10%, var(--adm-card));
+}
+
 .pl-hub-card-unconfigured {
   border-style: dashed;
-  opacity: 0.86;
+  border-color: var(--adm-line);
+  opacity: 0.72;
 }
 
 .pl-hub-card:hover,

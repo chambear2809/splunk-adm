@@ -45,6 +45,26 @@ async function detailsTab(page: Page, name: "Overview" | "Flows" | "Evidence") {
     .first()
     .click();
 }
+/** Explore Trace/Device popovers and Map Trace popover. */
+async function exploreTool(page: Page, kind: "trace" | "device") {
+  const formName = kind === "trace" ? "Trace path" : "Device lookup";
+  const toggleName = kind === "trace" ? "Trace" : "Device";
+  const form = page.getByRole("form", { name: formName });
+  if (await form.count()) return form;
+  await page
+    .getByRole("button", { name: toggleName, exact: true })
+    .and(page.locator("[aria-expanded]"))
+    .click();
+  return page.getByRole("form", { name: formName });
+}
+async function mapTraceForm(page: Page) {
+  const form = page.getByRole("form", { name: "Trace path" });
+  if (await form.count()) return form;
+  const toggle = page.getByRole("button", { name: "Trace", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+  return page.getByRole("form", { name: "Trace path" });
+}
 
 test.describe("Application Atlas browser regressions", () => {
   test("selects the captured Catalyst and Meraki demo flows on the map", async ({
@@ -1188,7 +1208,7 @@ test("device lookup uses the current Explore time after the picker changes", asy
     page.getByLabel("Time range", { exact: true }).getByRole("button"),
   ).toContainText("Last 24 hours");
   expect(new URL(page.url()).searchParams.get("earliest")).toBe("1791370800");
-  const lookup = page.getByRole("form", { name: "Device lookup" });
+  const lookup = await exploreTool(page, "device");
   await lookup.getByLabel("Device name or ID").fill("192.0.2.73");
   await lookup.getByRole("button", { name: "Open" }).click();
   await expect(
@@ -1237,7 +1257,7 @@ test("advanced time picker applies valid absolute bounds and rejects invalid inp
   await latest.fill("1794882120");
   await expect(apply).toBeEnabled();
   await apply.click();
-  const lookup = page.getByRole("form", { name: "Device lookup" });
+  const lookup = await exploreTool(page, "device");
   await lookup.getByLabel("Device name or ID").fill("192.0.2.73");
   await lookup.getByRole("button", { name: "Open" }).click();
   await expect(page.getByRole("heading", { name: /esx-03/ })).toBeVisible();
@@ -1322,7 +1342,7 @@ test("narrow host mount shows an accessible notice without clearing a draft or d
   await expect(service).toHaveAttribute("aria-expanded", "true");
   const menuId = await service.getAttribute("aria-controls");
   expect(menuId).toBeTruthy();
-  const find = page.getByRole("textbox", {
+  const find = page.getByRole("combobox", {
     name: "Find an address, EPG, or device",
   });
   await find.fill("preserved draft");
@@ -1590,7 +1610,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.keyboard.press("Tab");
     await expect(preset).toBeFocused();
     await page.keyboard.press("Enter");
-    const lookup = page.getByRole("form", { name: "Device lookup" });
+    const lookup = await exploreTool(page, "device");
     await lookup.getByLabel("Device name or ID").fill("192.0.2.73");
     await lookup.getByRole("button", { name: "Open" }).click();
     await expect(page.getByRole("heading", { name: /esx-03/ })).toBeVisible();
@@ -2991,7 +3011,7 @@ test("Explore hosts trace and device placeholders that deep link", async ({
   await expect(
     page.getByRole("link", { name: "Explore", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  const trace = page.getByRole("form", { name: "Trace path" });
+  const trace = await exploreTool(page, "trace");
   await expect(trace.getByRole("button", { name: "Trace" })).toBeDisabled();
   await trace.getByLabel("Trace source").fill("10.30.40.25");
   await trace.getByLabel("Trace destination").fill("orders-db-01");
@@ -3013,7 +3033,7 @@ test("Explore hosts trace and device placeholders that deep link", async ({
   await expect(page.locator(".atlas-map-header")).toBeVisible();
 
   await page.goto("/tests/browser/browser.html?page=applications&mode=demo");
-  const device = page.getByRole("form", { name: "Device lookup" });
+  const device = await exploreTool(page, "device");
   await device.getByLabel("Device name or ID").fill("pod-1/node-103");
   await device.getByRole("button", { name: "Open" }).click();
   await expect(page).toHaveURL(/\/device\?/);
@@ -3060,7 +3080,7 @@ test("map trace form runs a trace by name and keeps it in the URL", async ({
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=map&mode=demo");
-  const form = page.getByRole("form", { name: "Trace path" });
+  const form = await mapTraceForm(page);
   await form.getByLabel("Trace source").fill("win-client-01");
   await form.getByLabel("Trace destination").fill("orders-db-01");
   await form.getByRole("button", { name: "Trace" }).click();
@@ -3211,7 +3231,7 @@ test("live Explore requires an explicit routing scope before searching", async (
   await page.goto(
     "/tests/browser/browser.html?page=applications&mode=live&fault=path-trace",
   );
-  const form = page.getByRole("form", { name: "Trace path" });
+  const form = await exploreTool(page, "trace");
   await form.getByLabel("Trace source").fill("win-client-01");
   await form.getByLabel("Trace destination").fill("10.20.30.40");
   await form.getByRole("button", { name: "Trace" }).click();
@@ -3230,7 +3250,7 @@ test("live trace search errors offer a retry", async ({ page }) => {
   await page.goto(
     "/tests/browser/browser.html?page=applications&mode=live&fault=trace-error",
   );
-  const form = page.getByRole("form", { name: "Trace path" });
+  const form = await exploreTool(page, "trace");
   await form.getByLabel("Trace source").fill("10.30.40.25");
   await form.getByLabel("Trace destination").fill("10.20.30.40");
   await form.getByLabel("Routing scope").fill("fabric-a");

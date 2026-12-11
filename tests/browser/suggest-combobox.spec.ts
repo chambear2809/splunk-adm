@@ -4,6 +4,9 @@ test("trace endpoints offer page suggestions by keyboard and keep free text", as
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=map&mode=demo");
+  const toggle = page.getByRole("button", { name: "Trace", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
   const form = page.getByRole("form", { name: "Trace path" });
   const source = form.getByRole("combobox", { name: "Trace source" });
   await source.fill("orders");

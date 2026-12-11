@@ -6,6 +6,11 @@ import {
   type SearchClient,
 } from "../data/searchClient";
 import type { Row } from "../rows";
+import {
+  SuggestCombobox,
+  filterSuggestOptions,
+  type SuggestOption,
+} from "../SuggestCombobox";
 import type { Theme } from "../theme";
 import type {
   AgentCoverageStatus,
@@ -81,6 +86,18 @@ const STATUS_LABEL: Record<AgentCoverageStatus, string> = {
   none_observed: "None observed",
   unknown: "Unknown",
 };
+
+const RELATIVE_AGENT_PRESETS = ["-15m", "-1h", "-4h", "-24h"] as const;
+
+export function isRelativeAgentPreset(
+  earliest: string,
+  latest: string,
+): boolean {
+  return (
+    (RELATIVE_AGENT_PRESETS as readonly string[]).includes(earliest) &&
+    latest === "now"
+  );
+}
 
 function readInitialQuery(): {
   otelIndex: string;
@@ -222,6 +239,9 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
   const [traceId, setTraceId] = useState(initial.traceId);
   const [earliest, setEarliest] = useState(initial.earliest);
   const [latest, setLatest] = useState(initial.latest);
+  const [customWindow, setCustomWindow] = useState(
+    () => !isRelativeAgentPreset(initial.earliest, initial.latest),
+  );
   const [busy, setBusy] = useState(false);
   const [liveResult, setLiveResult] = useState<LiveAgentAnalysis>();
   const [hubbleRows, setHubbleRows] = useState<Row[]>([]);
@@ -413,7 +433,10 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
 
   const activeGraph = live ? liveResult?.graph : DEMO_GRAPH;
   const activeSpans = live ? (liveResult?.spans ?? []) : DEMO_SPANS;
-  const activeFleet = live ? (liveResult?.fleet ?? []) : DEMO_FLEET;
+  const activeFleet = useMemo(
+    () => (live ? (liveResult?.fleet ?? []) : DEMO_FLEET),
+    [live, liveResult],
+  );
   const activeFindings = live ? (liveResult?.findings ?? []) : DEMO_DRIFT;
   const kpis = live ? (liveResult?.kpis ?? EMPTY_KPIS) : DEMO_KPIS;
   const status: AgentCoverageStatus = live ? liveStatus : "attention";
@@ -430,6 +453,30 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
     () => activeGraph?.nodes.find((node) => node.id === selectedId),
     [activeGraph, selectedId],
   );
+  const preset = customWindow
+    ? "custom"
+    : isRelativeAgentPreset(earliest, latest)
+      ? earliest
+      : "custom";
+  const agentSuggestOptions = useMemo((): SuggestOption[] => {
+    const seen = new Set<string>();
+    const options: SuggestOption[] = [];
+    const add = (value: string | undefined) => {
+      const trimmed = value?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      options.push({ value: trimmed });
+    };
+    for (const row of activeFleet) {
+      add(row.agentName);
+      add(row.serviceName);
+    }
+    for (const node of activeGraph?.nodes ?? []) {
+      add(node.label);
+      add(node.serviceName);
+    }
+    return options;
+  }, [activeFleet, activeGraph]);
   const visibleFleet = showAllFleet
     ? activeFleet
     : (() => {
@@ -454,8 +501,8 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         <span className="agents-status" data-status={status}>
           {STATUS_LABEL[status]}
         </span>
+        <p data-testid="agents-verdict">{verdict}</p>
       </header>
-      <p data-testid="agents-verdict">{verdict}</p>
       <form
         className="agents-controls"
         aria-label="Agent time window and trace filters"
@@ -468,17 +515,16 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
           Window
           <select
             aria-label="Time preset"
-            value={
-              ["-15m", "-1h", "-4h", "-24h"].includes(earliest) &&
-              latest === "now"
-                ? earliest
-                : "custom"
-            }
+            value={preset}
             onChange={(event) => {
-              if (event.target.value !== "custom") {
-                setEarliest(event.target.value);
-                setLatest("now");
+              const next = event.target.value;
+              if (next === "custom") {
+                setCustomWindow(true);
+                return;
               }
+              setCustomWindow(false);
+              setEarliest(next);
+              setLatest("now");
             }}
           >
             <option value="-15m">Last 15m</option>
@@ -488,31 +534,37 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
             <option value="custom">Custom</option>
           </select>
         </label>
-        <label>
-          Earliest
-          <input
-            type="text"
-            value={earliest}
-            onChange={(event) => setEarliest(event.target.value)}
-            placeholder="-15m or epoch"
-          />
-        </label>
-        <label>
-          Latest
-          <input
-            type="text"
-            value={latest}
-            onChange={(event) => setLatest(event.target.value)}
-            placeholder="now or epoch"
-          />
-        </label>
+        {preset === "custom" ? (
+          <>
+            <label>
+              Earliest
+              <input
+                type="text"
+                value={earliest}
+                onChange={(event) => setEarliest(event.target.value)}
+                placeholder="-15m or epoch"
+              />
+            </label>
+            <label>
+              Latest
+              <input
+                type="text"
+                value={latest}
+                onChange={(event) => setLatest(event.target.value)}
+                placeholder="now or epoch"
+              />
+            </label>
+          </>
+        ) : null}
         <label>
           Agent / service
-          <input
+          <SuggestCombobox
             type="text"
+            aria-label="Agent / service"
             value={agentFilter}
-            onChange={(event) => setAgentFilter(event.target.value)}
+            onChange={setAgentFilter}
             placeholder="incident-triage-agent"
+            options={filterSuggestOptions(agentSuggestOptions, agentFilter)}
           />
         </label>
         <label>
@@ -535,24 +587,27 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         </label>
         {live ? (
           <>
-            <label>
-              OTel index
-              <input
-                type="text"
-                value={otelIndex}
-                onChange={(event) => setOtelIndex(event.target.value)}
-                placeholder="otel_traces"
-              />
-            </label>
-            <label>
-              AO index (optional)
-              <input
-                type="text"
-                value={aoIndex}
-                onChange={(event) => setAoIndex(event.target.value)}
-                placeholder="atlas_agent_obs"
-              />
-            </label>
+            <details className="agents-advanced">
+              <summary>Indexes</summary>
+              <label>
+                OTel index
+                <input
+                  type="text"
+                  value={otelIndex}
+                  onChange={(event) => setOtelIndex(event.target.value)}
+                  placeholder="otel_traces"
+                />
+              </label>
+              <label>
+                AO index (optional)
+                <input
+                  type="text"
+                  value={aoIndex}
+                  onChange={(event) => setAoIndex(event.target.value)}
+                  placeholder="atlas_agent_obs"
+                />
+              </label>
+            </details>
             <button type="submit" disabled={busy}>
               {busy ? "Investigating…" : "Investigate"}
             </button>

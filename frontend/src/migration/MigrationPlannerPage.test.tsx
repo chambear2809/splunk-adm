@@ -58,6 +58,19 @@ describe("MigrationPlannerPage", () => {
     expect(html).toContain("Enter seed addresses to build move groups.");
   });
 
+  it("collapses traversal and shared-service rules behind a Rules disclosure", () => {
+    const html = renderToStaticMarkup(
+      <MigrationPlannerPage live initialDataset={dataset} />,
+    );
+    expect(html).toContain("migration-rules-disclosure");
+    expect(html).toContain("Rules (depth");
+    expect(html).toContain("Traversal rules");
+    expect(html).toContain("Shared-service rules");
+    expect(html).not.toMatch(
+      /<details class="atlas-disclosure migration-rules-disclosure"[^>]*\sopen/,
+    );
+  });
+
   it("renders groups, shared services and blockers with move controls", () => {
     const html = renderToStaticMarkup(
       <MigrationPlannerPage

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { flowRecordsUrl } from "./waterfall/SessionWaterfall";
-import { AgentsPage } from "./AgentsPage";
+import { AgentsPage, isRelativeAgentPreset } from "./AgentsPage";
 
 describe("Agents workspace scaffold", () => {
   it("limits the exporter drilldown to the two socket directions and the span window", () => {
@@ -48,5 +48,41 @@ describe("Agents workspace scaffold", () => {
     expect(html).toContain("Trace hop on Map");
     expect(html).toContain("trace_src=");
     expect(html).toContain("trace_dst=");
+  });
+
+  it("treats relative windows as presets and epoch windows as custom", () => {
+    expect(isRelativeAgentPreset("-15m", "now")).toBe(true);
+    expect(isRelativeAgentPreset("-1h", "now")).toBe(true);
+    expect(isRelativeAgentPreset("1700000000", "1700000060")).toBe(false);
+    expect(isRelativeAgentPreset("-15m", "1700000060")).toBe(false);
+  });
+
+  it("hides earliest/latest inputs on the default live preset", () => {
+    const html = renderToStaticMarkup(<AgentsPage live />);
+    expect(html).not.toContain(">Earliest");
+    expect(html).not.toContain('aria-label="Earliest"');
+    expect(html).not.toContain(">Latest");
+    expect(html).not.toContain('aria-label="Latest"');
+    expect(html).toContain("Last 15m");
+  });
+
+  it("discloses OTel and AO indexes behind a live Indexes summary", () => {
+    const html = renderToStaticMarkup(<AgentsPage live />);
+    expect(html).toContain("<summary>Indexes</summary>");
+    const detailsStart = html.indexOf('<details class="agents-advanced">');
+    const detailsEnd = html.indexOf("</details>");
+    expect(detailsStart).toBeGreaterThan(-1);
+    expect(detailsEnd).toBeGreaterThan(detailsStart);
+    const details = html.slice(detailsStart, detailsEnd);
+    expect(details).toContain("OTel index");
+    expect(details).toContain("AO index");
+    expect(details).not.toContain("Investigate");
+    expect(html).toContain('<button type="submit">Investigate</button>');
+  });
+
+  it("keeps the demo Agent fleet and Show all (3) control", () => {
+    const html = renderToStaticMarkup(<AgentsPage live={false} />);
+    expect(html).toContain("Agent fleet");
+    expect(html).toContain("Show all (3)");
   });
 });

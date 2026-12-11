@@ -1,12 +1,23 @@
 import { JourneyLazyEvidence } from "../JourneyLazyEvidence";
 import { ControllerCatalogSection } from "../AppDynamicsCatalog";
 import { CmdbSection } from "../cmdb/CmdbSection";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import ButtonExport from "@splunk/react-ui/Button";
 import Table from "../SimpleTable";
-import TextExport from "@splunk/react-ui/Text";
 import { ScopeBar } from "../map/ScopeBar";
 import { TimePicker } from "../map/TimePicker";
+import {
+  SuggestCombobox,
+  filterSuggestOptions,
+  type SuggestOption,
+} from "../SuggestCombobox";
 import {
   SearchResultLimitError,
   type SearchClient,
@@ -37,6 +48,7 @@ import {
 import { loadCatalogDemo, type FindQueryCapture } from "../data/catalogDemo";
 import { toolkitDefault } from "../app/interop";
 import {
+  isSafeIdentifier,
   pageURL,
   stateParams,
   URL_STATE_CHANGED,
@@ -56,7 +68,59 @@ import { TraceView } from "../trace/TraceView";
 import { usePathTrace } from "../trace/usePathTrace";
 
 const Button = toolkitDefault(ButtonExport);
-const Text = toolkitDefault(TextExport);
+const CATALOG_SUGGESTION_LIMIT = 40;
+
+function initialFindValue(): string {
+  if (typeof location === "undefined") return "";
+  const find = new URLSearchParams(location.search).get("find") ?? "";
+  return isSafeIdentifier(find) ? find : "";
+}
+
+export function buildCatalogSuggestions(
+  rows: readonly CatalogRow[],
+  capturedQueries: readonly string[],
+): SuggestOption[] {
+  const out: SuggestOption[] = [];
+  const seen = new Set<string>();
+  const add = (value: string, option: SuggestOption) => {
+    if (!value || seen.has(value) || out.length >= CATALOG_SUGGESTION_LIMIT)
+      return;
+    seen.add(value);
+    out.push(option);
+  };
+  for (const catalogRow of rows) {
+    add(catalogRow.service, {
+      value: catalogRow.service,
+      label: `${catalogRow.environment} · ${catalogRow.cluster} · ${catalogRow.namespace}`,
+      kind: "service",
+    });
+  }
+  for (const query of capturedQueries) add(query, { value: query });
+  return out;
+}
+
+function deviceLookupSuggestions(
+  rows: readonly CatalogRow[],
+  capturedQueries: readonly string[],
+): SuggestOption[] {
+  const out: SuggestOption[] = [];
+  const seen = new Set<string>();
+  for (const catalogRow of rows) {
+    if (!isSafeIdentifier(catalogRow.service) || seen.has(catalogRow.service))
+      continue;
+    seen.add(catalogRow.service);
+    out.push({
+      value: catalogRow.service,
+      label: `${catalogRow.environment} · ${catalogRow.cluster} · ${catalogRow.namespace}`,
+    });
+  }
+  for (const query of capturedQueries) {
+    if (!isSafeIdentifier(query) || seen.has(query)) continue;
+    seen.add(query);
+    out.push({ value: query });
+  }
+  return out;
+}
 type SortKey = Exclude<keyof CatalogRow, "identityContext">;
 const utc = (epoch: string | number) => {
   const value = Number(epoch);
@@ -117,6 +181,24 @@ export function ApplicationsPage({
     demoMode ? demoWindow.latest : state.latest,
   );
   const [traceRequest, setTraceRequest] = useState(state.trace);
+  const [tool, setTool] = useState<"trace" | "device" | null>(
+    state.trace ? "trace" : null,
+  );
+  const traceToggle = useRef<HTMLButtonElement>(null);
+  const deviceToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!tool) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const which = tool;
+      setTool(null);
+      (which === "trace" ? traceToggle : deviceToggle).current?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [tool]);
   const traceResult = usePathTrace({
     request: traceRequest,
     demo: demoMode,
@@ -155,7 +237,7 @@ export function ApplicationsPage({
   const [networkClientRows, setNetworkClientRows] = useState<
     NetworkClientFindRow[]
   >([]);
-  const [findValue, setFindValue] = useState("");
+  const [findValue, setFindValue] = useState(initialFindValue);
   const [error, setError] = useState<string>();
   const [findError, setFindError] = useState<string>();
   const [networkClientError, setNetworkClientError] = useState<string>();
@@ -459,17 +541,20 @@ export function ApplicationsPage({
       ),
     );
   };
-  const mapAction = (row: FindRow) => (
+  const mapAction = (row: FindRow, extra?: ReactNode) => (
     <div className="atlas-application-cell">
       <div>
-        <strong>{scopeLabel(row.service) || "(incomplete scope)"}</strong>
-        <Button
-          label="Open map"
-          aria-label={`Open map for ${scopeLabel(row.service)}`}
+        <button
+          type="button"
+          className="link"
           disabled={!!mapReason(row)}
           title={mapReason(row)}
+          aria-label={`Open map for ${scopeLabel(row.service)}`}
           onClick={() => open(row)}
-        />
+        >
+          <strong>{scopeLabel(row.service) || "(incomplete scope)"}</strong>
+        </button>
+        {extra}
       </div>
       {row.scopeError && <small>{row.scopeError}</small>}
     </div>
@@ -650,6 +735,8 @@ export function ApplicationsPage({
   const capturedQueries = [...demoQueries, ...demoNetworkClientQueries]
     .map((query) => query.query)
     .filter((query, index, values) => values.indexOf(query) === index);
+  const catalogSuggestions = buildCatalogSuggestions(sorted, capturedQueries);
+  const deviceSuggestions = deviceLookupSuggestions(sorted, capturedQueries);
   const text = findValue.trim().toLowerCase();
   const textMatches = text
     ? sorted.filter((row) =>
@@ -675,15 +762,16 @@ export function ApplicationsPage({
         <label htmlFor="atlas-find-value" className="atlas-visually-hidden">
           Find an address, EPG, or device
         </label>
-        <Text
-          inputId="atlas-find-value"
-          autoComplete="off"
+        <SuggestCombobox
+          id="atlas-find-value"
+          className="atlas-input"
           spellCheck={false}
           placeholder="Application, IP, MAC, EPG or device"
           value={findValue}
-          onChange={(_event, { value }) => changeFind(value)}
-          onKeyDown={(event: React.KeyboardEvent) => {
-            if (event.key === "Enter") {
+          onChange={changeFind}
+          options={filterSuggestOptions(catalogSuggestions, findValue)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.defaultPrevented) {
               event.preventDefault();
               if (!findDisabled) runFind();
             }
@@ -751,25 +839,69 @@ export function ApplicationsPage({
             </select>
           </>
         )}
-      </div>
-      <div className="atlas-explore-tools" aria-label="Investigate">
-        <TracePathForm
-          live={state.mode === "live"}
-          client={client}
-          key={traceRequest ? `${traceRequest.src}>${traceRequest.dst}` : ""}
-          initial={traceRequest}
-          onSubmit={(src, dst, scope) =>
-            changeTrace({ src, dst, ...(scope ? { scope } : {}) })
+        <button
+          ref={traceToggle}
+          type="button"
+          className="atlas-btn-secondary"
+          aria-expanded={tool === "trace"}
+          aria-controls={tool === "trace" ? "atlas-trace-popover" : undefined}
+          onClick={() =>
+            setTool((current) => (current === "trace" ? null : "trace"))
           }
-        />
-        <DeviceLookup
-          onSelect={(id) => {
-            const params = new URLSearchParams(location.search);
-            params.set("earliest", earliest);
-            params.set("latest", latest);
-            location.assign(deviceURL(id, params));
-          }}
-        />
+        >
+          Trace
+        </button>
+        <button
+          ref={deviceToggle}
+          type="button"
+          className="atlas-btn-secondary"
+          aria-expanded={tool === "device"}
+          aria-controls={tool === "device" ? "atlas-device-popover" : undefined}
+          onClick={() =>
+            setTool((current) => (current === "device" ? null : "device"))
+          }
+        >
+          Device
+        </button>
+        {tool === "trace" && (
+          <div
+            id="atlas-trace-popover"
+            className="atlas-inline-popover"
+            role="region"
+            aria-label="Trace path"
+          >
+            <TracePathForm
+              live={state.mode === "live"}
+              client={client}
+              suggestions={deviceSuggestions.map((option) => option.value)}
+              key={
+                traceRequest ? `${traceRequest.src}>${traceRequest.dst}` : ""
+              }
+              initial={traceRequest}
+              onSubmit={(src, dst, scope) =>
+                changeTrace({ src, dst, ...(scope ? { scope } : {}) })
+              }
+            />
+          </div>
+        )}
+        {tool === "device" && (
+          <div
+            id="atlas-device-popover"
+            className="atlas-inline-popover"
+            role="region"
+            aria-label="Device lookup"
+          >
+            <DeviceLookup
+              suggestions={deviceSuggestions}
+              onSelect={(id) => {
+                const params = new URLSearchParams(location.search);
+                params.set("earliest", earliest);
+                params.set("latest", latest);
+                location.assign(deviceURL(id, params));
+              }}
+            />
+          </div>
+        )}
       </div>
       {traceRequest && (
         <TraceView
@@ -815,9 +947,12 @@ export function ApplicationsPage({
           ))}
         </p>
       )}
-      {state.mode === "live" && findValue && findValidation && (
-        <p className="muted small">{findValidation}</p>
-      )}
+      {state.mode === "live" &&
+        findValue &&
+        findValidation &&
+        textMatches.length === 0 && (
+          <p className="muted small">{findValidation}</p>
+        )}
       {findLoading && <p role="status">Searching…</p>}
       {findError && (
         <p role="alert">
@@ -956,8 +1091,8 @@ export function ApplicationsPage({
                     }
                   >
                     {column.key === "service" ? (
-                      <>
-                        {mapAction(row)}{" "}
+                      mapAction(
+                        row,
                         <button
                           type="button"
                           className="link"
@@ -968,8 +1103,8 @@ export function ApplicationsPage({
                           }}
                         >
                           Ownership
-                        </button>
-                      </>
+                        </button>,
+                      )
                     ) : column.key === "environment" ? (
                       [row.environment, row.cluster, row.namespace]
                         .map((value) => scopeLabel(String(value ?? "")))

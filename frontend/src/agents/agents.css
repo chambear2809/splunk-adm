@@ -4,11 +4,24 @@
 .atlas .agents-page .atlas-page-head {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 0.75rem;
-  margin-bottom: 0.4rem;
+  margin-bottom: 0.2rem;
+}
+.atlas .agents-page > p[data-testid="agents-verdict"] {
+  margin: 0.2rem 0 0.4rem;
+}
+.atlas .agents-page .atlas-page-head [data-testid="agents-verdict"] {
+  margin: 0;
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .atlas .agents-page .atlas-page-head h1 {
   margin: 0;
+  font-size: 18px;
 }
 .atlas .agents-status {
   border: 1px solid var(--adm-card-border, #c3cbd4);
@@ -33,14 +46,14 @@
 .atlas .agents-kpi-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin: 0.5rem 0 0.75rem;
+  gap: 0.5rem;
+  margin: 0.15rem 0 0.25rem;
 }
 .atlas .agents-kpi-row article {
   border: 1px solid var(--adm-card-border, #c3cbd4);
   background: var(--adm-card, #fff);
   color: var(--adm-ink, #111);
-  padding: 0.5rem 0.7rem;
+  padding: 0.2rem 0.45rem;
   border-radius: 6px;
 }
 .atlas .agents-kpi-row h2 {
@@ -53,18 +66,24 @@
   font-size: 1.1rem;
 }
 .atlas .agents-sparkline {
-  width: 80px;
-  height: 24px;
+  width: 64px;
+  height: 16px;
   display: block;
-  margin-top: 0.25rem;
+  margin-top: 0.15rem;
   color: var(--adm-accent, #3c71b8);
 }
 .atlas .agents-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 0.4rem 0.75rem;
   align-items: end;
-  margin: 0.5rem 0 0.75rem;
+  margin: 0.15rem 0 0.25rem;
+}
+.atlas .agents-advanced {
+  display: grid;
+}
+.atlas .agents-advanced summary {
+  cursor: pointer;
 }
 .atlas .agents-controls label {
   display: grid;
@@ -135,7 +154,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  margin: 0.5rem 0 0.75rem;
+  margin: 0.25rem 0 0.5rem;
 }
 .atlas .agents-layer-toggles label {
   min-height: 28px;
@@ -192,6 +211,27 @@
   background: var(--adm-surface, var(--adm-card, #fff));
   color: var(--adm-ink, #111);
   padding: 1rem;
+}
+.atlas .agents-drawer header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+.atlas .agents-drawer header h2 {
+  margin: 0;
+}
+.atlas .agents-drawer dl {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+}
+.atlas .agents-drawer dt {
+  margin: 0;
+  color: var(--adm-ink-2);
+}
+.atlas .agents-drawer dd {
+  margin: 0;
 }
 .atlas .agents-impact table {
   width: 100%;

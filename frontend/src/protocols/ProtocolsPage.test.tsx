@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchClient } from "../data/searchClient";
+import { pageURL } from "../app/urlState";
 import {
   applyProtocolParamPatch,
+  hubLensVisible,
   namedAttentionVerdict,
   ProtocolsPage,
   sortHubLenses,
@@ -23,6 +25,61 @@ describe("ProtocolsPage hub landing", () => {
       expect(html).toContain(`protocol-card-${lens.id}`);
     }
     expect(search).not.toHaveBeenCalled();
+  });
+
+  it("links unconfigured hub verdict to Admin → Setup", () => {
+    const html = renderToStaticMarkup(
+      <ProtocolsPage live={false} theme="light" />,
+    );
+    expect(html).toContain("Admin → Setup");
+    expect(html).toContain(`href="${pageURL("setup")}"`);
+    expect(html).toContain('aria-label="Filter protocol lenses"');
+    expect(html).toContain("Filter lenses…");
+    expect(html).toContain('aria-label="Lens coverage"');
+  });
+
+  it("matches DNS Operations on query dns and hides TCP Health & TLS", () => {
+    expect(
+      hubLensVisible({
+        title: "DNS Operations",
+        summary:
+          "Resolver errors, latency, answer churn, and search-suffix amplification.",
+        query: "dns",
+        configured: false,
+        coverage: "all",
+      }),
+    ).toBe(true);
+    expect(
+      hubLensVisible({
+        title: "TCP Health & TLS",
+        summary:
+          "Client vs server RTT, retransmits, resets, and TLS certificate posture.",
+        query: "dns",
+        configured: true,
+        coverage: "all",
+      }),
+    ).toBe(false);
+  });
+
+  it("hides unconfigured lenses only when coverage is configured", () => {
+    expect(
+      hubLensVisible({
+        title: "DNS Operations",
+        summary: "Resolver errors",
+        query: "",
+        configured: false,
+        coverage: "configured",
+      }),
+    ).toBe(false);
+    expect(
+      hubLensVisible({
+        title: "DNS Operations",
+        summary: "Resolver errors",
+        query: "",
+        configured: false,
+        coverage: "all",
+      }),
+    ).toBe(true);
   });
 
   it("sorts hub cards attention-first and names the lenses that need attention", () => {

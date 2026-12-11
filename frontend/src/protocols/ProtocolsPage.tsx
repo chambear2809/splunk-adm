@@ -79,6 +79,22 @@ export function sortHubLenses<T extends { id: ProtocolLensId }>(
   });
 }
 
+export function hubLensVisible(opts: {
+  title: string;
+  summary: string;
+  query: string;
+  configured: boolean;
+  coverage: "all" | "configured";
+  shortTitle?: string;
+}): boolean {
+  if (opts.coverage === "configured" && !opts.configured) return false;
+  const needle = opts.query.trim().toLowerCase();
+  if (!needle) return true;
+  const haystack =
+    `${opts.title} ${opts.summary} ${opts.shortTitle ?? ""}`.toLowerCase();
+  return haystack.includes(needle);
+}
+
 export function namedAttentionVerdict(
   titles: readonly string[],
   checkedCount: number,
@@ -272,6 +288,8 @@ export function ProtocolsPage({
   const [lensComponent, setLensComponent] =
     useState<ComponentType<ProtocolLensComponentProps>>();
   const [lensLoadError, setLensLoadError] = useState<string>();
+  const [hubQuery, setHubQuery] = useState("");
+  const [hubFilter, setHubFilter] = useState<"all" | "configured">("all");
 
   useEffect(() => {
     return () => {
@@ -625,13 +643,36 @@ export function ProtocolsPage({
     : sortHubLenses(PROTOCOL_LENSES, configuredByLens, summaries);
 
   const hubVerdict =
-    attentionCount > 0
-      ? namedAttentionVerdict(attentionTitles, checkedSummaries.length)
-      : checkedSummaries.length > 0
-        ? `${checkedSummaries.length} checked lenses reported no active exceptions.`
-        : configuredCount > 0
-          ? `Choose a lens below or run Check all.`
-          : `No protocol profiles configured yet — open Multicast below or add profiles in Admin → Protocols.`;
+    attentionCount > 0 ? (
+      namedAttentionVerdict(attentionTitles, checkedSummaries.length)
+    ) : checkedSummaries.length > 0 ? (
+      `${checkedSummaries.length} checked lenses reported no active exceptions.`
+    ) : configuredCount > 0 ? (
+      `Choose a lens below or run Check all.`
+    ) : (
+      <>
+        No protocol profiles configured yet — open Multicast below or add
+        profiles in <a href={pageURL("setup")}>Admin → Setup</a>.
+      </>
+    );
+
+  const showMulticast = hubLensVisible({
+    title: "Multicast / IGMP",
+    summary: "IGMP membership, forwarding tree, and multicast flow evidence.",
+    query: hubQuery,
+    configured: true,
+    coverage: hubFilter,
+  });
+  const visibleLenses = sortedLenses.filter((lens) =>
+    hubLensVisible({
+      title: lens.title,
+      summary: lens.summary,
+      shortTitle: lens.shortTitle,
+      query: hubQuery,
+      configured: (configuredByLens.get(lens.id) ?? 0) > 0,
+      coverage: hubFilter,
+    }),
+  );
 
   return (
     <main className="pl-page" data-testid="protocols-hub">
@@ -663,6 +704,36 @@ export function ProtocolsPage({
               Check all
             </button>
           ) : null}
+          <input
+            type="search"
+            className="pl-hub-filter"
+            aria-label="Filter protocol lenses"
+            placeholder="Filter lenses…"
+            value={hubQuery}
+            onChange={(event) => setHubQuery(event.target.value)}
+          />
+          <div
+            className="pl-hub-coverage"
+            role="group"
+            aria-label="Lens coverage"
+          >
+            <button
+              type="button"
+              className="pl-btn-secondary"
+              aria-pressed={hubFilter === "all"}
+              onClick={() => setHubFilter("all")}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              className="pl-btn-secondary"
+              aria-pressed={hubFilter === "configured"}
+              onClick={() => setHubFilter("configured")}
+            >
+              Configured
+            </button>
+          </div>
           <span className="pl-neutral-tag" data-pl-data="true">
             {configuredCount}/{PROTOCOL_LENSES.length} configured
           </span>
@@ -752,21 +823,23 @@ export function ProtocolsPage({
         aria-label="Protocol lenses"
         data-testid="protocols-hub-grid"
       >
-        <a
-          className="pl-hub-card"
-          href={pageURL("multicast")}
-          data-testid="protocol-card-multicast"
-        >
-          <div className="pl-hub-card-head">
-            <span className="pl-hub-card-title">Multicast / IGMP</span>
-            <span className="pl-neutral-tag">Standalone</span>
-          </div>
-          <p className="pl-hub-card-summary" data-pl-data="true">
-            IGMP membership, forwarding tree, and multicast flow evidence.
-          </p>
-        </a>
+        {showMulticast ? (
+          <a
+            className="pl-hub-card"
+            href={pageURL("multicast")}
+            data-testid="protocol-card-multicast"
+          >
+            <div className="pl-hub-card-head">
+              <span className="pl-hub-card-title">Multicast / IGMP</span>
+              <span className="pl-neutral-tag">Standalone</span>
+            </div>
+            <p className="pl-hub-card-summary" data-pl-data="true">
+              IGMP membership, forwarding tree, and multicast flow evidence.
+            </p>
+          </a>
+        ) : null}
 
-        {sortedLenses.map((lens) => {
+        {visibleLenses.map((lens) => {
           const profiles = configuredByLens.get(lens.id) ?? 0;
           const summary = summaries[lens.id];
           const isConfigured = profiles > 0;

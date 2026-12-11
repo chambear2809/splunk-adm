@@ -119,7 +119,7 @@ export function TracePathForm({
       }}
     >
       <label htmlFor={`${id}-src`} className={compact ? "sr-only" : undefined}>
-        Trace
+        Source
       </label>
       <EndpointCombobox
         {...endpoint}

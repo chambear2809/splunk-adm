@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import ComboBoxExport from "@splunk/react-ui/ComboBox";
 import ButtonExport from "@splunk/react-ui/Button";
 import { toolkitDefault } from "../app/interop";
@@ -9,11 +9,57 @@ import { useScopeOptions } from "../data/useScopeOptions";
 import type { GraphArgs } from "../rows";
 import type { SearchClient } from "../data/searchClient";
 import type { DemoScenario } from "../data/demoClient";
+import {
+  SuggestCombobox,
+  filterSuggestOptions,
+  type SuggestOption,
+} from "../SuggestCombobox";
 const ComboBox = toolkitDefault(ComboBoxExport);
 const Button = toolkitDefault(ButtonExport);
+
+export function quickScopeValue(row: GraphArgs): string {
+  return [row.service, row.environment, row.cluster, row.namespace].join(" · ");
+}
+
+export function quickScopeOptions(rows: readonly GraphArgs[]): SuggestOption[] {
+  const seen = new Set<string>();
+  const options: SuggestOption[] = [];
+  for (const row of rows) {
+    if (!row.service || !row.environment || !row.cluster || !row.namespace)
+      continue;
+    const value = quickScopeValue(row);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    options.push({
+      value,
+      label: `${row.environment} · ${row.cluster} · ${row.namespace}`,
+    });
+  }
+  return options;
+}
+
+export function graphArgsFromScope(row: GraphArgs): GraphArgs {
+  return {
+    service: row.service,
+    environment: row.environment,
+    cluster: row.cluster,
+    namespace: row.namespace,
+    ...(row.vmScope ? { vmScope: row.vmScope } : {}),
+  };
+}
+
+export function resolveQuickScope(
+  rows: readonly GraphArgs[],
+  selectedValue: string,
+): GraphArgs | undefined {
+  const row = rows.find((item) => quickScopeValue(item) === selectedValue);
+  return row ? graphArgsFromScope(row) : undefined;
+}
+
 export function ScopeBar({
   args,
   onChange,
+  onQuickSelect,
   live,
   client,
   demoArgs,
@@ -22,6 +68,7 @@ export function ScopeBar({
 }: {
   args: GraphArgs;
   onChange: (args: GraphArgs) => void;
+  onQuickSelect?: (args: GraphArgs) => void;
   live: boolean;
   client?: SearchClient;
   demoArgs?: GraphArgs;
@@ -32,6 +79,7 @@ export function ScopeBar({
   const id = useId();
   const options = useScopeOptions(live, client, scenario);
   const selectedSingle = useRef(false);
+  const [quickQuery, setQuickQuery] = useState("");
   useEffect(() => {
     if (!autoSelectSingle || !live || selectedSingle.current || options.loading)
       return;
@@ -54,6 +102,31 @@ export function ScopeBar({
   }, [autoSelectSingle, live, options, args, onChange]);
   return (
     <section className="atlas-scope-fields" aria-label="Application scope">
+      {!demoArgs && options.rows.length > 0 && (
+        <div className="atlas-scope-quick">
+          <label htmlFor={`${id}-quick`}>Quick select application</label>
+          <SuggestCombobox
+            id={`${id}-quick`}
+            className="atlas-input"
+            aria-label="Quick select application"
+            placeholder="Search service · environment · cluster · namespace"
+            spellCheck={false}
+            value={quickQuery}
+            onChange={(value) => {
+              setQuickQuery(value);
+              const tuple = resolveQuickScope(options.rows, value);
+              if (tuple) {
+                onChange(tuple);
+                onQuickSelect?.(tuple);
+              }
+            }}
+            options={filterSuggestOptions(
+              quickScopeOptions(options.rows),
+              quickQuery,
+            )}
+          />
+        </div>
+      )}
       {SCOPE_FIELDS.map((key, index) => {
         const error = argError(key, args[key]);
         const disabled =

@@ -19,6 +19,7 @@ import type { SearchClient } from "../data/searchClient";
 import { healthIndicator, useHealthStatus } from "../data/healthStatus";
 import { NarrowAtlas } from "./mountWidth";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { QuickJump } from "./QuickJump";
 
 const useSplunkTheme = toolkitDefault(useSplunkThemeExport);
 const Root = styled.div`
@@ -177,6 +178,7 @@ export function Shell({
             {label}
           </a>
         ))}
+        <QuickJump search={search} disabled={narrow} />
         <span className="atlas-nav-spacer" />
         <a
           className={`health-status health-${indicator}`}

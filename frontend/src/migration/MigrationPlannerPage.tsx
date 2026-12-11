@@ -481,114 +481,120 @@ export function MigrationPlannerPage({
             label.
           </span>
         </label>
-        <fieldset>
-          <legend>Traversal rules</legend>
-          <NumberRule
-            label="Traversal depth"
-            value={rules.maxDepth}
-            min={0}
-            max={PLANNER_LIMITS.depth}
-            onChange={(maxDepth) => setRules((r) => ({ ...r, maxDepth }))}
-          />
-          <NumberRule
-            label="Maximum group size"
-            value={rules.maxGroupSize}
-            min={1}
-            max={PLANNER_LIMITS.groupSize}
-            onChange={(maxGroupSize) =>
-              setRules((r) => ({ ...r, maxGroupSize }))
-            }
-          />
-          <NumberRule
-            label="Stop expanding hosts with more peers than"
-            value={rules.maxConnections}
-            min={1}
-            max={PLANNER_LIMITS.connections}
-            onChange={(maxConnections) =>
-              setRules((r) => ({ ...r, maxConnections }))
-            }
-          />
-          <label className="migration-check">
-            <input
-              type="checkbox"
-              checked={rules.mergeConnectedSeeds}
-              onChange={(e) =>
-                setRules((r) => ({
-                  ...r,
-                  mergeConnectedSeeds: e.target.checked,
-                }))
+        <details className="atlas-disclosure migration-rules-disclosure">
+          <summary>
+            Rules (depth {rules.maxDepth} · max {rules.maxGroupSize} · shared
+            ports)
+          </summary>
+          <fieldset>
+            <legend>Traversal rules</legend>
+            <NumberRule
+              label="Traversal depth"
+              value={rules.maxDepth}
+              min={0}
+              max={PLANNER_LIMITS.depth}
+              onChange={(maxDepth) => setRules((r) => ({ ...r, maxDepth }))}
+            />
+            <NumberRule
+              label="Maximum group size"
+              value={rules.maxGroupSize}
+              min={1}
+              max={PLANNER_LIMITS.groupSize}
+              onChange={(maxGroupSize) =>
+                setRules((r) => ({ ...r, maxGroupSize }))
               }
             />
-            Merge seed groups that talk directly
-          </label>
-        </fieldset>
-        <fieldset>
-          <legend>Shared-service rules</legend>
-          <label>
-            Highly connected hosts
-            <select
-              aria-label="Fan-in percentile"
-              value={rules.fanInPercentile ?? "off"}
-              onChange={(e) =>
-                setRules((r) => ({
-                  ...r,
-                  fanInPercentile:
-                    e.target.value === "off" ? null : Number(e.target.value),
-                }))
+            <NumberRule
+              label="Stop expanding hosts with more peers than"
+              value={rules.maxConnections}
+              min={1}
+              max={PLANNER_LIMITS.connections}
+              onChange={(maxConnections) =>
+                setRules((r) => ({ ...r, maxConnections }))
               }
-            >
-              <option value="off">Off</option>
-              <option value="90">Top 10% by distinct peers</option>
-              <option value="95">Top 5% by distinct peers</option>
-              <option value="99">Top 1% by distinct peers</option>
-            </select>
-          </label>
-          <NumberRule
-            label="And at least this many peers"
-            value={rules.minFanIn}
-            min={1}
-            max={PLANNER_LIMITS.connections}
-            onChange={(minFanIn) => setRules((r) => ({ ...r, minFanIn }))}
-          />
-          <NumberRule
-            label="Port rule: minimum distinct clients"
-            value={rules.minPortClients}
-            min={1}
-            max={1000}
-            onChange={(minPortClients) =>
-              setRules((r) => ({ ...r, minPortClients }))
-            }
-          />
-          <div
-            className="migration-ports"
-            role="group"
-            aria-label="Shared ports"
-          >
-            {SHARED_PORT_CATALOG.map((rule) => (
-              <label
-                key={rule.id}
-                className="migration-check"
-                title={rule.note}
+            />
+            <label className="migration-check">
+              <input
+                type="checkbox"
+                checked={rules.mergeConnectedSeeds}
+                onChange={(e) =>
+                  setRules((r) => ({
+                    ...r,
+                    mergeConnectedSeeds: e.target.checked,
+                  }))
+                }
+              />
+              Merge seed groups that talk directly
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Shared-service rules</legend>
+            <label>
+              Highly connected hosts
+              <select
+                aria-label="Fan-in percentile"
+                value={rules.fanInPercentile ?? "off"}
+                onChange={(e) =>
+                  setRules((r) => ({
+                    ...r,
+                    fanInPercentile:
+                      e.target.value === "off" ? null : Number(e.target.value),
+                  }))
+                }
               >
-                <input
-                  type="checkbox"
-                  checked={portEnabled(rule.port)}
-                  onChange={(e) => togglePort(rule.port, e.target.checked)}
-                />
-                {rule.service} ({rule.transports.join("/")} {rule.port})
-              </label>
-            ))}
-          </div>
-          <label>
-            Other shared ports
-            <input
-              aria-label="Other shared ports"
-              placeholder="tcp/10102, udp/514"
-              value={customPorts}
-              onChange={(e) => setCustomPorts(e.target.value)}
+                <option value="off">Off</option>
+                <option value="90">Top 10% by distinct peers</option>
+                <option value="95">Top 5% by distinct peers</option>
+                <option value="99">Top 1% by distinct peers</option>
+              </select>
+            </label>
+            <NumberRule
+              label="And at least this many peers"
+              value={rules.minFanIn}
+              min={1}
+              max={PLANNER_LIMITS.connections}
+              onChange={(minFanIn) => setRules((r) => ({ ...r, minFanIn }))}
             />
-          </label>
-        </fieldset>
+            <NumberRule
+              label="Port rule: minimum distinct clients"
+              value={rules.minPortClients}
+              min={1}
+              max={1000}
+              onChange={(minPortClients) =>
+                setRules((r) => ({ ...r, minPortClients }))
+              }
+            />
+            <div
+              className="migration-ports"
+              role="group"
+              aria-label="Shared ports"
+            >
+              {SHARED_PORT_CATALOG.map((rule) => (
+                <label
+                  key={rule.id}
+                  className="migration-check"
+                  title={rule.note}
+                >
+                  <input
+                    type="checkbox"
+                    checked={portEnabled(rule.port)}
+                    onChange={(e) => togglePort(rule.port, e.target.checked)}
+                  />
+                  {rule.service} ({rule.transports.join("/")} {rule.port})
+                </label>
+              ))}
+            </div>
+            <label>
+              Other shared ports
+              <input
+                aria-label="Other shared ports"
+                placeholder="tcp/10102, udp/514"
+                value={customPorts}
+                onChange={(e) => setCustomPorts(e.target.value)}
+              />
+            </label>
+          </fieldset>
+        </details>
       </div>
       {dataset && (
         <section

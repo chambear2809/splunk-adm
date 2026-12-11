@@ -2,9 +2,6 @@ import { useId, useMemo, useState, type FormEvent } from "react";
 import { splunkCaseClient } from "../investigations/caseClient";
 import { JourneyLazyEvidence } from "../JourneyLazyEvidence";
 
-const DEFAULT_START = "2026-01-01T00:00:00Z";
-const DEFAULT_END = "2026-01-01T01:00:00Z";
-
 /** User-entered absolute UTC window; this does not claim captured evidence. */
 export function validCasesWindow(start: string, end: string): boolean {
   const parse = (value: string) => {
@@ -33,6 +30,16 @@ export function validCasesWindow(start: string, end: string): boolean {
   const from = parse(start);
   const to = parse(end);
   return from !== undefined && to !== undefined && from < to;
+}
+
+export function utcPresetWindow(
+  minutes: number,
+  nowMs = Date.now(),
+): { start: string; end: string } {
+  const stamp = (ms: number) =>
+    new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const endMs = Math.floor(nowMs / 1000) * 1000;
+  return { start: stamp(endMs - minutes * 60 * 1000), end: stamp(endMs) };
 }
 
 export function CasesPage() {
@@ -66,12 +73,40 @@ export function CasesPage() {
         onSubmit={submit}
         aria-label="Case window"
       >
+        <div
+          className="atlas-pill-group"
+          role="group"
+          aria-label="Quick window"
+        >
+          {[15, 60, 240, 1440].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              className="atlas-pill-btn"
+              disabled={!!window}
+              onClick={() => {
+                const w = utcPresetWindow(mins);
+                setStart(w.start);
+                setEnd(w.end);
+                setError("");
+              }}
+            >
+              {mins === 15
+                ? "15m"
+                : mins === 60
+                  ? "1h"
+                  : mins === 240
+                    ? "4h"
+                    : "24h"}
+            </button>
+          ))}
+        </div>
         <label htmlFor={`${id}-start`}>Case window start (UTC)</label>
         <input
           id={`${id}-start`}
           value={start}
           disabled={!!window}
-          placeholder={DEFAULT_START}
+          placeholder="YYYY-MM-DDTHH:MM:SSZ"
           onChange={(event) => setStart(event.target.value)}
           spellCheck={false}
           autoComplete="off"
@@ -81,12 +116,16 @@ export function CasesPage() {
           id={`${id}-end`}
           value={end}
           disabled={!!window}
-          placeholder={DEFAULT_END}
+          placeholder="YYYY-MM-DDTHH:MM:SSZ"
           onChange={(event) => setEnd(event.target.value)}
           spellCheck={false}
           autoComplete="off"
         />
-        <button type="submit" disabled={!!window}>
+        <button
+          type="submit"
+          className="atlas-btn-primary"
+          disabled={!!window || !validCasesWindow(start, end)}
+        >
           Open shared cases
         </button>
       </form>
@@ -96,6 +135,17 @@ export function CasesPage() {
           This time window stays fixed while the page is open: {window.start} to{" "}
           {window.end}.
         </p>
+      )}
+      {window && (
+        <button
+          type="button"
+          className="atlas-btn-secondary"
+          onClick={() => {
+            setWindow(undefined);
+          }}
+        >
+          Change window
+        </button>
       )}
       {window && (
         <JourneyLazyEvidence

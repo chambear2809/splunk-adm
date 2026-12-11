@@ -187,6 +187,13 @@ export function EndpointsPage({
             right.valid_from < (left.valid_end ?? Number.POSITIVE_INFINITY),
         ),
     ) ?? false;
+  const applyWindowMinutes = (mins: number) => {
+    const now = Math.floor(Date.now() / 1000);
+    setStart(localDate(now - mins * 60));
+    setEnd(localDate(now));
+    setStartEdited(true);
+    setEndEdited(true);
+  };
   const download = (format: "json" | "csv") => {
     if (!result) return;
     const content =
@@ -379,67 +386,106 @@ export function EndpointsPage({
       </h2>
       {!live && <p role="status">Requires live data</p>}
       <form
+        className="atlas-endpoint-form"
         onSubmit={(event) => {
           event.preventDefault();
           void run();
         }}
       >
-        <label>
-          IP address
-          <EndpointCombobox
-            aria-label="IP address"
-            spellCheck={false}
-            value={address}
-            onChange={setAddress}
-            scope={scope}
-            client={client}
-            live={live}
-            local={diagramPeers}
+        <div className="atlas-field-stack">
+          <label>
+            IP address
+            <EndpointCombobox
+              aria-label="IP address"
+              spellCheck={false}
+              value={address}
+              onChange={setAddress}
+              scope={scope}
+              client={client}
+              live={live}
+              local={diagramPeers}
+              required
+            />
+          </label>
+        </div>
+        <div className="atlas-field-stack">
+          <RoutingScopeSelect
+            showLabel
             required
+            label="Verified routing scope"
+            value={scope}
+            onChange={setScope}
+            state={scopes}
+            onRetry={scopes.retry}
           />
-        </label>
-        <RoutingScopeSelect
-          showLabel
-          required
-          label="Verified routing scope"
-          value={scope}
-          onChange={setScope}
-          state={scopes}
-          onRetry={scopes.retry}
-        />
-        <label>
-          Start (local time)
-          <input
-            type="datetime-local"
-            step="any"
-            aria-label="Start time"
-            value={start}
-            onChange={(e) => {
-              setStart(e.target.value);
-              setStartEdited(true);
-            }}
-            required
-          />
-        </label>
-        <label>
-          End (local time)
-          <input
-            type="datetime-local"
-            step="any"
-            aria-label="End time"
-            value={end}
-            onChange={(e) => {
-              setEnd(e.target.value);
-              setEndEdited(true);
-            }}
-            required
-          />
-        </label>
-        <button type="submit" disabled={!live || loading}>
+        </div>
+        <div className="atlas-field-stack">
+          <label>
+            Start (local time)
+            <input
+              type="datetime-local"
+              step="any"
+              aria-label="Start time"
+              value={start}
+              onChange={(e) => {
+                setStart(e.target.value);
+                setStartEdited(true);
+              }}
+              required
+            />
+          </label>
+        </div>
+        <div className="atlas-field-stack">
+          <label>
+            End (local time)
+            <input
+              type="datetime-local"
+              step="any"
+              aria-label="End time"
+              value={end}
+              onChange={(e) => {
+                setEnd(e.target.value);
+                setEndEdited(true);
+              }}
+              required
+            />
+          </label>
+        </div>
+        <div
+          className="atlas-pill-group"
+          role="group"
+          aria-label="Quick window"
+        >
+          {[15, 60, 240, 1440].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              className="atlas-pill-btn"
+              onClick={() => applyWindowMinutes(mins)}
+            >
+              {mins === 15
+                ? "15m"
+                : mins === 60
+                  ? "1h"
+                  : mins === 240
+                    ? "4h"
+                    : "24h"}
+            </button>
+          ))}
+        </div>
+        <button
+          type="submit"
+          className="atlas-btn-primary"
+          disabled={!live || loading}
+        >
           {loading ? "Searching…" : "Investigate"}
         </button>
         {loading && (
-          <button type="button" onClick={() => controllerRef.current?.abort()}>
+          <button
+            type="button"
+            className="atlas-btn-secondary"
+            onClick={() => controllerRef.current?.abort()}
+          >
             Cancel search
           </button>
         )}

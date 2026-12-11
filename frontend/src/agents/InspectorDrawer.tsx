@@ -19,7 +19,8 @@ export function InspectorDrawer({
 }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -85,7 +86,7 @@ export function InspectorDrawer({
     <aside className="agents-drawer" aria-label="Agent inspector">
       <header>
         <h2>{node.label}</h2>
-        <button type="button" onClick={onClose}>
+        <button type="button" className="atlas-btn-secondary" onClick={onClose}>
           Close
         </button>
       </header>
@@ -145,7 +146,7 @@ export function InspectorDrawer({
         {node.tokens !== undefined ? (
           <>
             <dt>Tokens</dt>
-            <dd>{node.tokens}</dd>
+            <dd>{node.tokens.toLocaleString()}</dd>
           </>
         ) : null}
         {node.p95Ms !== undefined ? (

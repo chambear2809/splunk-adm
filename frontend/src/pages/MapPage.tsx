@@ -89,7 +89,8 @@ type Panel =
   | "appd"
   | "filters"
   | "more"
-  | "legend";
+  | "legend"
+  | "trace";
 const FOCUS_PREFIX = {
   any: "Within",
   callers: "Observed callers within",
@@ -721,7 +722,7 @@ function StandardMapPage({
           </button>
         )}
         <a
-          className="primary-button"
+          className="secondary-button"
           href={`${pageURL("map", agentTraceParams)}`}
           data-testid="map-agent-dependency-link"
           title="Show the Agent Dependency Mapping view in this map"
@@ -913,6 +914,7 @@ function StandardMapPage({
                   cancelQuery();
                   setArgs(next);
                 }}
+                onQuickSelect={() => setPanel(null)}
               />
             )}
             {!__ADM_SPLUNK_BUILD__ && mode === "demo" && (
@@ -1424,33 +1426,27 @@ function StandardMapPage({
                   }
                 />
               )}
-              <TracePathForm
-                compact
-                live={mode === "live"}
-                suggestions={endpointSuggestions}
-                client={snapshot.client ?? client}
-                key={
-                  traceRequest ? `${traceRequest.src}>${traceRequest.dst}` : ""
-                }
-                initial={traceRequest}
-                onSubmit={(src, dst, scope) => {
-                  setTraceRequest({ src, dst, ...(scope ? { scope } : {}) });
-                  if (tab === "table" || tab === "devices") setTab("network");
-                }}
-              />
             </div>
-            {visible && (
-              <div className="toolbar-actions">
-                {!empty && tab !== "services" && (
-                  <button
-                    className={`secondary-button ${filterCount ? "active" : ""}`}
-                    aria-expanded={panel === "filters"}
-                    onClick={() => togglePanel("filters")}
-                  >
-                    <SlidersHorizontal size={14} aria-hidden /> Filters
-                    {filterCount ? ` (${filterCount})` : ""}
-                  </button>
-                )}
+            <div className="toolbar-actions">
+              <button
+                className={`secondary-button ${traceRequest ? "active" : ""}`}
+                aria-expanded={panel === "trace"}
+                aria-label="Trace"
+                onClick={() => togglePanel("trace")}
+              >
+                Trace
+              </button>
+              {visible && !empty && tab !== "services" && (
+                <button
+                  className={`secondary-button ${filterCount ? "active" : ""}`}
+                  aria-expanded={panel === "filters"}
+                  onClick={() => togglePanel("filters")}
+                >
+                  <SlidersHorizontal size={14} aria-hidden /> Filters
+                  {filterCount ? ` (${filterCount})` : ""}
+                </button>
+              )}
+              {visible && (
                 <button
                   className="secondary-button"
                   aria-expanded={findingsOpen}
@@ -1464,7 +1460,34 @@ function StandardMapPage({
                     {findings.length}
                   </span>
                 </button>
-              </div>
+              )}
+            </div>
+            {panel === "trace" && (
+              <section
+                className="popover atlas-trace-popover"
+                aria-label="Trace path"
+              >
+                <TracePathForm
+                  compact={false}
+                  live={mode === "live"}
+                  suggestions={endpointSuggestions}
+                  client={snapshot.client ?? client}
+                  key={
+                    traceRequest
+                      ? `${traceRequest.src}>${traceRequest.dst}`
+                      : ""
+                  }
+                  initial={traceRequest}
+                  onSubmit={(src, dst, scope) => {
+                    setTraceRequest({
+                      src,
+                      dst,
+                      ...(scope ? { scope } : {}),
+                    });
+                    if (tab === "table" || tab === "devices") setTab("network");
+                  }}
+                />
+              </section>
             )}
             {panel === "filters" && visible && !empty && (
               <section className="popover filters-popover" aria-label="Filters">

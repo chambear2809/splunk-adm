@@ -53,6 +53,8 @@ export default defineConfig({
               "/impact",
               "/explore",
               "/admin",
+              "/cases",
+              "/migration",
             ].includes(path)
           )
             return next();

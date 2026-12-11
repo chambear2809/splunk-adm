@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CasesPage, validCasesWindow } from "./CasesPage";
+import { CasesPage, utcPresetWindow, validCasesWindow } from "./CasesPage";
 
 vi.mock("../investigations/caseClient", () => ({
   splunkCaseClient: () => ({
@@ -40,5 +40,14 @@ describe("CasesPage", () => {
     expect(html).toContain("Case window end (UTC)");
     expect(html).not.toContain('aria-label="Shared investigation cases"');
     expect(html).not.toContain("Case window fixed for this session");
+  });
+
+  it("generates valid absolute UTC preset windows", () => {
+    const w = utcPresetWindow(60, Date.UTC(2026, 0, 1, 1, 0, 0));
+    expect(w).toEqual({
+      start: "2026-01-01T00:00:00Z",
+      end: "2026-01-01T01:00:00Z",
+    });
+    expect(validCasesWindow(w.start, w.end)).toBe(true);
   });
 });
