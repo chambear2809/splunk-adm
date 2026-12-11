@@ -152,16 +152,16 @@ class ViewerBrowserTest(unittest.TestCase):
                 self.assertTrue(evidence.get("cardsPresent"), evidence)
                 self.assertTrue(evidence.get("serviceHealthEntry"), evidence)
                 self.assertEqual(evidence.get("demoRequests"), 0, evidence)
-                self.assertIn(
-                    evidence.get("scopeControls", {}).get("buildEarliest"),
-                    {"-1h", "-60m@m"},
-                    evidence,
-                )
-                self.assertEqual(
-                    evidence.get("scopeControls", {}).get("buildLatest"),
-                    "now",
-                    evidence,
-                )
+                bounds = evidence["scopeControls"]
+                self.assertRegex(bounds["buildEarliest"], r"^\d+$")
+                self.assertRegex(bounds["buildLatest"], r"^\d+$")
+                start = int(bounds["buildEarliest"])
+                end = int(bounds["buildLatest"])
+                # The graph pins the last-hour selection at dispatch, rounding
+                # its start down to the five-minute summary slice boundary.
+                self.assertLessEqual(bounds["buildStartedAt"], end, evidence)
+                self.assertLessEqual(end, bounds["buildObservedAt"], evidence)
+                self.assertEqual(start, ((end - 3600) // 300) * 300, evidence)
                 self.assertTrue(
                     evidence.get("scopeControls", {}).get("incompleteWindow"),
                     evidence,

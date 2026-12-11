@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily token expiry check for Cisco CV Atlas renewal
+
+[Timer]
+OnActiveSec=15s
+OnCalendar=*-*-* 04:08:00 UTC
+AccuracySec=1s
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

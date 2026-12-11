@@ -5,6 +5,7 @@ import {
   expectationFor,
   indexNames,
   validateExpectations,
+  HEALTH_LOOKBACK_SECONDS,
   SOURCE_DEFINITIONS,
   UNCONFIGURED_DNS_INDEX,
   type DeploymentClient,
@@ -154,6 +155,39 @@ export interface AppDynamicsInventoryConfigClient {
     signal?: AbortSignal,
   ): Promise<AppDynamicsInventoryConfiguration>;
 }
+
+function controllerCatalogProfile(definition: string) {
+  if (definition === "0") return undefined;
+  if (definition.length > 1024)
+    throw new Error("Controller catalog profile exceeds its size limit.");
+  let profile: unknown;
+  try {
+    profile = JSON.parse(definition);
+  } catch {
+    throw new Error("Controller catalog profile is invalid.");
+  }
+  if (
+    !isObject(profile) ||
+    Object.keys(profile).length !== 5 ||
+    profile.version !== 1 ||
+    typeof profile.authority !== "string" ||
+    !/^[a-z0-9][a-z0-9._-]{0,252}$/.test(profile.authority) ||
+    typeof profile.scope !== "string" ||
+    typeof profile.origin !== "string" ||
+    typeof profile.staleAfterSeconds !== "number" ||
+    !Number.isSafeInteger(profile.staleAfterSeconds) ||
+    profile.staleAfterSeconds < 60 ||
+    profile.staleAfterSeconds > HEALTH_LOOKBACK_SECONDS
+  )
+    throw new Error("Controller catalog profile is invalid.");
+  return {
+    authority: profile.authority,
+    scope: routingScope(profile.scope),
+    origin: configuredHttpsOrigin(profile.origin),
+    staleAfterSeconds: profile.staleAfterSeconds,
+  };
+}
+
 /** Reads explicit app/shared objects with the caller's session, never private lookups. */
 export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
   constructor(
@@ -356,16 +390,31 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
   async readAppDynamicsInventory(
     signal?: AbortSignal,
   ): Promise<AppDynamicsInventoryConfiguration> {
-    const deployment = await this.deployment.read(signal);
-    if (deployment.state !== "configured" || !deployment.settings)
-      throw new Error("Deployment expectations are unavailable.");
-    const settings = validateExpectations(deployment.settings);
-    const expectation = settings.sources.appdynamics_inventory;
-    if (!expectation)
-      throw new Error("Controller inventory expectation is unavailable.");
+    const profile = controllerCatalogProfile(
+      await this.definition("adm_appdynamics_catalog_profile", signal),
+    );
+    let revision = "catalog_profile_v1";
+    let state: SupplementalSourceConfiguration["state"] = "active";
+    let staleAfterSeconds: number;
+    if (profile) {
+      staleAfterSeconds = profile.staleAfterSeconds;
+    } else {
+      const deployment = await this.deployment.read(signal);
+      if (deployment.state !== "configured" || !deployment.settings)
+        throw new Error("Deployment expectations are unavailable.");
+      const settings = validateExpectations(deployment.settings);
+      const expectation = settings.sources.appdynamics_inventory;
+      if (!expectation)
+        throw new Error("Controller inventory expectation is unavailable.");
+      ({ state, staleAfterSeconds } = expectation);
+      revision = settings.revision;
+    }
     const rows = await this.collection("adm_observer_scope", {}, 2000, signal);
     const relevant = rows.filter(
-      (row) => row.observer_kind === "appd_controller",
+      (row) =>
+        row.observer_kind === "appd_controller" &&
+        (!profile ||
+          (row.observer === profile.authority && row.scope === profile.scope)),
     );
     const mappings: ObserverMapping[] = relevant.map((row) => {
       if (
@@ -379,17 +428,23 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
         throw new Error("Controller authority mapping is invalid.");
       literal(row.observer);
       routingScope(row.scope);
-      if (typeof row.controller_origin === "string")
-        configuredHttpsOrigin(row.controller_origin);
+      const recordedOrigin =
+        typeof row.controller_origin === "string" &&
+        !(profile && row.controller_origin === "")
+          ? configuredHttpsOrigin(row.controller_origin)
+          : undefined;
+      if (profile && recordedOrigin && profile.origin !== recordedOrigin)
+        throw new Error(
+          "Controller catalog profile conflicts with the mapping.",
+        );
+      const origin = profile?.origin ?? recordedOrigin;
       return {
         observer_kind: "appd_controller",
         observer: row.observer,
         scope: row.scope,
         cluster: typeof row.cluster === "string" ? row.cluster : "",
         mapping_status: "verified",
-        ...(typeof row.controller_origin === "string"
-          ? { controller_origin: row.controller_origin }
-          : {}),
+        ...(origin ? { controller_origin: origin } : {}),
       };
     });
     if (mappings.length !== 1)
@@ -417,16 +472,16 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
       )) === "1";
     const source: SupplementalSourceConfiguration = {
       source: "appdynamics_inventory",
-      state: expectation.state,
+      state,
       indexes,
       authorities: [mappings[0].observer],
       mappings,
       schemaQualified,
-      staleAfterSeconds: expectation.staleAfterSeconds,
+      staleAfterSeconds,
     };
     return {
       source,
-      fingerprint: await fingerprint([source, settings.revision]),
+      fingerprint: await fingerprint([source, revision]),
     };
   }
   async read(

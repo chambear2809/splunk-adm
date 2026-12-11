@@ -114,7 +114,8 @@ sourcetype, source, schema version, authority, snapshot ID and count.
    routing scope: `observer_kind=appd_controller`, lowercase `observer`, the
    exact `scope`, and `mapping_status=verified`. Set `controller_origin` to
    the exact HTTPS Controller origin, with no path, query, fragment or user
-   information. This value controls only the safe root link in the panel.
+   information. This value controls the safe root link and qualifies which
+   Controller's indexed transaction metrics the application detail can read.
 2. Set the app-merged `adm_index_appdynamics_inventory` macro to the literal
    destination index or approved index list. Set
    `adm_appdynamics_inventory_schema_qualified=1` only after inspecting
@@ -131,6 +132,37 @@ sourcetype, source, schema version, authority, snapshot ID and count.
    the Asset History event. Follow the [Asset History handout](asset-history.md)
    for its current-only semantics.
 
+### Splunk Cloud catalog
+
+An `sc_admin` can enable **Explore → AppDynamics applications** using the
+standard Splunk Web search macro editor. Select Application Atlas as the app
+context in **Settings → Advanced search → Search macros**. Edit the shared
+objects with app-level sharing and administrator-only write permissions.
+
+1. Verify the indexed schema, set the literal index and schema macros above,
+   and confirm that a unique verified Controller mapping already exists for
+   this authority and scope.
+2. Set `adm_appdynamics_catalog_profile` to a one-line definition using these
+   fields. Replace the sample values with the verified deployment values.
+
+   ```json
+   {"version":1,"authority":"example-controller","scope":"example-scope","origin":"https://controller.example.org","staleAfterSeconds":1800}
+   ```
+
+   Keep **Use eval-based definition** unchecked. Choose a freshness bound
+   that covers the inventory collection cadence and expected indexing delay.
+   The HTTPS origin must agree with the verified mapping when that mapping
+   already specifies one.
+3. Open the catalog with a viewer who can search the configured index. Check
+   the snapshot time and open a Controller application to inspect inventory
+   and APM. Set the profile definition back to `0` to return to Setup-controlled
+   catalog selection.
+
+The published profile controls the catalog only. Setup and endpoint inventory
+continue to use deployment expectations. Index access remains governed by the
+viewer's Splunk roles. Keep the macro in the app namespace and restrict edits
+to administrators.
+
 The optional source remains disabled until its index, schema qualification,
 permissions and mapping are verified. The search uses the viewer's Splunk
 permissions and runs only after the user requests inspection. It is bounded to
@@ -139,6 +171,40 @@ snapshot, tied latest capture, incomplete manifest, changed configuration or
 unqualified source suppresses relationships.
 
 ## Read the panel
+
+On **Map**, open **AppDynamics**, choose a Controller application, and select
+**Open on Map**. The application view has a selector for switching to another
+application with the same APM time window. **Explore → AppDynamics
+applications** also links to each application on Map. The application view
+shows the current inventory snapshot on a topology canvas and its separate
+**AppDynamics APM** section. Tier cards group their reported nodes. The dashed
+connector labeled **Controller-modeled · application scope** links the
+application boundary to its reported backends. Drag the canvas to pan or use
+the zoom controls, including **Fit topology to view**. Select a tier, node, or
+backend name to inspect its Controller details. To supply the APM section,
+configure the supported AppDynamics
+TA Custom Metrics input to send `appdynamics_custom_metrics` to the same
+qualified index selector as inventory. Select the Controller application and
+the exact business transaction metrics for Calls per Minute, Average Response
+Time (ms), and Errors per Minute. Collect per-minute samples without rollup;
+verify the Controller URL, application ID, and component ID in Splunk.
+
+The APM section uses the Explore time selection, up to the latest 24 hours of
+that window. It filters by sample time even when the TA indexes an event
+later. A dash means no usable sample; zero is a reported value. These
+aggregates do not create spans, flows, or map edges.
+
+On the application Map, open **Network**, choose a Controller node and select
+**Check Hubble observations**. Atlas first checks for a unique, verified
+Kubernetes pod with the reported name, machine, and IP address. It reads
+indexed Hubble flows for the matched cluster, namespace, and pod, clipped to
+the verified pod interval. Atlas accepts Cilium's endpoint cluster label
+`default` when the collector cluster and observing node match the verified
+pod. Conflicting cluster labels remain excluded. **Map** uses the standard zoom, pan, and selection
+controls and marks observed drops. **Table** shows time, endpoints, protocol,
+and reported verdicts and reasons. **Dropped only** narrows either view.
+Records represent individual observations. An empty
+result leaves the pod's traffic and policy outcomes unknown.
 
 The panel displays current node IPs that exactly match the selected endpoint,
 along with separate application, tier and node IDs. A shared address can

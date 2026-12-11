@@ -1,5 +1,5 @@
 import { JourneyLazyEvidence } from "../JourneyLazyEvidence";
-import { ControllerMap } from "../AppDynamicsCatalog";
+import { ControllerMap, ControllerMapPicker } from "../AppDynamicsCatalog";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Ban,
@@ -86,6 +86,7 @@ type Panel =
   | "changes"
   | "saved"
   | "scope"
+  | "appd"
   | "filters"
   | "more"
   | "legend";
@@ -136,7 +137,13 @@ export function MapPage(props: Parameters<typeof StandardMapPage>[0]) {
     );
   }
   return state.appd ? (
-    <ControllerMap state={state} client={props.client} />
+    <ControllerMap
+      state={state}
+      client={props.client}
+      theme={props.theme}
+      timezone={props.timezone}
+      inSplunk={props.inSplunk}
+    />
   ) : (
     <StandardMapPage {...props} />
   );
@@ -395,6 +402,7 @@ function StandardMapPage({
   const [findingsOpen, setFindingsOpen] = useState(false);
   const [ownershipOpen, setOwnershipOpen] = useState(false);
   const moreTrigger = useRef<HTMLButtonElement>(null);
+  const appdTrigger = useRef<HTMLButtonElement>(null);
   const [incidentOpen, setIncidentOpen] = useState(false);
   const [segmentationOpen, setSegmentationOpen] = useState(false);
   const incidentTrigger = useRef<HTMLButtonElement>(null);
@@ -631,8 +639,10 @@ function StandardMapPage({
           setIncidentOpen(false);
           incidentTrigger.current?.focus();
         } else if (segmentationOpen) setSegmentationOpen(false);
-        else if (panel) setPanel(null);
-        else if (selection) clearSelection();
+        else if (panel) {
+          if (panel === "appd") appdTrigger.current?.focus();
+          setPanel(null);
+        } else if (selection) clearSelection();
       }}
     >
       <header className="bar atlas-map-header">
@@ -819,6 +829,18 @@ function StandardMapPage({
           </div>
         )}
         <div className="actions">
+          {mode === "live" && client && (
+            <button
+              className="secondary-button"
+              type="button"
+              ref={appdTrigger}
+              aria-expanded={panel === "appd"}
+              aria-controls={panel === "appd" ? "appd-map-picker" : undefined}
+              onClick={() => togglePanel("appd")}
+            >
+              AppDynamics
+            </button>
+          )}
           {visible && mode === "live" && (
             <button
               ref={incidentTrigger}
@@ -839,6 +861,19 @@ function StandardMapPage({
             <MoreHorizontal size={18} />
           </button>
         </div>
+        {panel === "appd" && mode === "live" && client && (
+          <ControllerMapPicker
+            client={client}
+            state={{
+              ...initialState,
+              mode,
+              args,
+              earliest,
+              latest,
+              tab,
+            }}
+          />
+        )}
         {panel === "scope" && (
           <section
             className="popover scope-popover"
@@ -1311,120 +1346,125 @@ function StandardMapPage({
       >
         <section className="map-panel">
           <div className="toolbar">
-            <div className="segmented" role="group" aria-label="View">
-              {TABS.map(([t, name]) => (
-                <button
-                  key={t}
-                  aria-pressed={tab === t}
-                  onClick={() => {
-                    if (t === "services") clearFilters();
-                    setTab(t);
+            <div className="toolbar-tools">
+              <div className="segmented" role="group" aria-label="View">
+                {TABS.map(([t, name]) => (
+                  <button
+                    key={t}
+                    aria-pressed={tab === t}
+                    onClick={() => {
+                      if (t === "services") clearFilters();
+                      setTab(t);
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              <label className="search">
+                <Search size={15} aria-hidden />
+                <input
+                  aria-label="Highlight by name, IP, EPG, port or device"
+                  placeholder="Highlight name, IP, EPG, port…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      cycleMatch(e.shiftKey ? -1 : 1);
+                    } else if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      setQuery("");
+                    }
                   }}
-                >
-                  {name}
-                </button>
-              ))}
-            </div>
-            <label className="search">
-              <Search size={15} aria-hidden />
-              <input
-                aria-label="Highlight by name, IP, EPG, port or device"
-                placeholder="Highlight name, IP, EPG, port…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    cycleMatch(e.shiftKey ? -1 : 1);
-                  } else if (e.key === "Escape" && query) {
-                    e.preventDefault();
-                    setQuery("");
-                  }
-                }}
-              />
-              {q && (
-                <span
-                  className={`match-count ${nodeMatchCount + edgeMatchCount ? "" : "none"}`}
-                  role="status"
-                >
-                  {nodeMatchCount + edgeMatchCount === 0
-                    ? "No matches"
-                    : matchIdx >= 0
-                      ? `${matchIdx + 1} of ${matchList.length}`
-                      : [
-                          nodeMatchCount && plural(nodeMatchCount, "card"),
-                          edgeMatchCount &&
-                            plural(edgeMatchCount, "conversation"),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                </span>
+                />
+                {q && (
+                  <span
+                    className={`match-count ${nodeMatchCount + edgeMatchCount ? "" : "none"}`}
+                    role="status"
+                  >
+                    {nodeMatchCount + edgeMatchCount === 0
+                      ? "No matches"
+                      : matchIdx >= 0
+                        ? `${matchIdx + 1} of ${matchList.length}`
+                        : [
+                            nodeMatchCount && plural(nodeMatchCount, "card"),
+                            edgeMatchCount &&
+                              plural(edgeMatchCount, "conversation"),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                  </span>
+                )}
+              </label>
+              {visible && !empty && (
+                <FocusSelect
+                  focus={{
+                    hops: focus?.hops ?? 0,
+                    direction: focus?.direction ?? "any",
+                  }}
+                  canFocus={selection?.kind === "node"}
+                  onFocus={(hops, direction) => {
+                    if (!hops) setFocus(null);
+                    else {
+                      const id =
+                        selection?.kind === "node" ? selection.id : focus?.id;
+                      if (id) setFocus({ id, hops, direction });
+                    }
+                  }}
+                />
               )}
-            </label>
-            {visible && !empty && (
-              <FocusSelect
-                focus={{
-                  hops: focus?.hops ?? 0,
-                  direction: focus?.direction ?? "any",
-                }}
-                canFocus={selection?.kind === "node"}
-                onFocus={(hops, direction) => {
-                  if (!hops) setFocus(null);
-                  else {
-                    const id =
-                      selection?.kind === "node" ? selection.id : focus?.id;
-                    if (id) setFocus({ id, hops, direction });
+              {visible && !empty && (
+                <ImpactButton
+                  compact
+                  token={selection?.kind === "node" ? selection.id : undefined}
+                  {...impactContext}
+                  label={
+                    selection?.kind === "node" ? label(selection.id) : undefined
                   }
+                />
+              )}
+              <TracePathForm
+                compact
+                live={mode === "live"}
+                suggestions={endpointSuggestions}
+                client={snapshot.client ?? client}
+                key={
+                  traceRequest ? `${traceRequest.src}>${traceRequest.dst}` : ""
+                }
+                initial={traceRequest}
+                onSubmit={(src, dst, scope) => {
+                  setTraceRequest({ src, dst, ...(scope ? { scope } : {}) });
+                  if (tab === "table" || tab === "devices") setTab("network");
                 }}
               />
-            )}
-            {visible && !empty && (
-              <ImpactButton
-                compact
-                token={selection?.kind === "node" ? selection.id : undefined}
-                {...impactContext}
-                label={
-                  selection?.kind === "node" ? label(selection.id) : undefined
-                }
-              />
-            )}
-            <TracePathForm
-              compact
-              live={mode === "live"}
-              suggestions={endpointSuggestions}
-              client={snapshot.client ?? client}
-              key={
-                traceRequest ? `${traceRequest.src}>${traceRequest.dst}` : ""
-              }
-              initial={traceRequest}
-              onSubmit={(src, dst, scope) => {
-                setTraceRequest({ src, dst, ...(scope ? { scope } : {}) });
-                if (tab === "table" || tab === "devices") setTab("network");
-              }}
-            />
-            <span className="toolbar-spacer" />
-            {visible && !empty && tab !== "services" && (
-              <button
-                className={`secondary-button ${filterCount ? "active" : ""}`}
-                aria-expanded={panel === "filters"}
-                onClick={() => togglePanel("filters")}
-              >
-                <SlidersHorizontal size={14} aria-hidden /> Filters
-                {filterCount ? ` (${filterCount})` : ""}
-              </button>
-            )}
+            </div>
             {visible && (
-              <button
-                className="secondary-button"
-                aria-expanded={findingsOpen}
-                aria-controls="atlas-findings"
-                onClick={() => setFindingsOpen((open) => !open)}
-              >
-                Findings
-                <span className={`count-badge ${findings.length ? "has" : ""}`}>
-                  {findings.length}
-                </span>
-              </button>
+              <div className="toolbar-actions">
+                {!empty && tab !== "services" && (
+                  <button
+                    className={`secondary-button ${filterCount ? "active" : ""}`}
+                    aria-expanded={panel === "filters"}
+                    onClick={() => togglePanel("filters")}
+                  >
+                    <SlidersHorizontal size={14} aria-hidden /> Filters
+                    {filterCount ? ` (${filterCount})` : ""}
+                  </button>
+                )}
+                <button
+                  className="secondary-button"
+                  aria-expanded={findingsOpen}
+                  aria-controls="atlas-findings"
+                  onClick={() => setFindingsOpen((open) => !open)}
+                >
+                  Findings
+                  <span
+                    className={`count-badge ${findings.length ? "has" : ""}`}
+                  >
+                    {findings.length}
+                  </span>
+                </button>
+              </div>
             )}
             {panel === "filters" && visible && !empty && (
               <section className="popover filters-popover" aria-label="Filters">

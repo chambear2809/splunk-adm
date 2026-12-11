@@ -1,0 +1,19 @@
+[Unit]
+Description=Rotate the Cisco CV Atlas renewal service token
+Wants=network-online.target
+After=network-online.target
+Before=atlas-cv-renewal.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/atlas-cv-renewal/rotate_atlas_cv_token.py
+TimeoutStartSec=6min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/etc/atlas-cv-renewal
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

@@ -348,7 +348,9 @@
   border-color: var(--adm-card-border);
   color: var(--adm-ink);
 }
-.adm .primary-button {
+.adm .primary-button,
+.atlas .appd-map-selector .primary-button,
+.atlas .appd-observe-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -666,10 +668,12 @@
   opacity: 0.4;
 }
 .adm .edge.dim,
+.adm .blocked-badge.dim,
 .adm .pill.dim {
   opacity: 0.3;
 }
-.adm .edge {
+.adm .edge,
+.adm .blocked-badge {
   cursor: pointer;
 }
 .adm .edge-hit {
@@ -1667,9 +1671,6 @@
   .adm .map-area {
     min-height: 420px;
   }
-  .adm .toolbar {
-    flex-wrap: wrap;
-  }
   .adm .search {
     max-width: none;
     min-width: 200px;
@@ -2317,7 +2318,6 @@
 .adm .atlas-map-header {
   gap: 10px;
   padding: 4px 12px;
-  flex-wrap: nowrap;
   min-height: 40px;
   box-sizing: border-box;
 }
@@ -2329,7 +2329,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  max-width: 420px;
+  max-width: min(420px, 100%);
   padding: 4px 10px;
   border: 1px solid var(--adm-card-border);
   border-radius: 6px;
@@ -2344,13 +2344,19 @@
 .adm .scope-button .scope-service {
   font-size: 14px;
 }
+.adm .scope-button > :is(.scope-service, .scope-dims) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .adm .scope-button svg {
   align-self: center;
   flex: none;
 }
 .adm .atlas-map-header .kpis {
   margin-left: 0;
-  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .adm .atlas-map-header .actions {
   margin-left: auto;
@@ -2362,6 +2368,302 @@
 }
 .adm .popover.scope-popover .atlas-scope-fields {
   flex: 1 1 auto;
+}
+.atlas .appd-map-selector {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.atlas .appd-map-selector label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.atlas .appd-map-selector select {
+  max-width: min(360px, 100%);
+  padding: 6px 8px;
+  border: 1px solid var(--adm-card-border);
+  border-radius: 6px;
+  background: var(--adm-card);
+  color: var(--adm-ink);
+  font: inherit;
+}
+.atlas .controller-topology {
+  margin-block: 16px 24px;
+}
+.atlas .controller-topology[data-inspecting="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
+  gap: 12px;
+  align-items: start;
+}
+@container (width < 820px) {
+  .atlas .controller-topology[data-inspecting="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.atlas .controller-topology-canvas {
+  position: relative;
+  min-width: 0;
+}
+.atlas .controller-topology-viewport {
+  overflow: auto;
+  cursor: grab;
+  min-height: min(380px, 55vh);
+  max-height: 70vh;
+  border: 1px solid var(--adm-card-border);
+  border-radius: 12px;
+  background-color: var(--adm-surface);
+  background-image: radial-gradient(var(--adm-line) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.atlas .controller-topology-viewport[data-panning="true"] {
+  cursor: grabbing;
+  user-select: none;
+}
+.atlas .controller-topology-layout {
+  --controller-lane-gap: 64px;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(320px, 2fr) minmax(220px, 1fr);
+  align-items: start;
+  gap: var(--controller-lane-gap);
+  min-width: 660px;
+  padding: 24px 24px 60px;
+}
+.atlas .controller-topology-zoom,
+.atlas .controller-topology-inspector {
+  border: 1px solid var(--adm-card-border);
+  border-radius: 10px;
+  background: var(--adm-card);
+  color: var(--adm-ink);
+}
+.atlas .controller-topology-zoom {
+  position: absolute;
+  inset: auto 16px 16px auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+}
+.atlas .controller-topology-zoom output {
+  min-width: 46px;
+  text-align: center;
+}
+.atlas .controller-topology button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.atlas .controller-topology-zoom button,
+.atlas .controller-topology-inspector header button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.atlas .controller-topology-zoom button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.atlas .controller-topology-zoom button:enabled:hover,
+.atlas .controller-topology-inspector header button:hover {
+  background: var(--adm-card-head);
+}
+.atlas .controller-topology-card button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.atlas .controller-topology-card button:hover,
+.atlas .controller-topology-card button[aria-pressed="true"] {
+  color: var(--adm-link);
+  text-decoration: underline;
+}
+.atlas
+  .controller-topology
+  :is(button, .controller-topology-viewport):focus-visible {
+  outline: 2px solid var(--adm-focus, var(--adm-link));
+  outline-offset: 2px;
+}
+.atlas .controller-topology-inspector {
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.atlas .controller-topology-inspector header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.atlas .controller-topology-inspector :is(h3, h4) {
+  margin: 0;
+}
+.atlas .controller-topology-inspector dl > div {
+  padding-block: 6px;
+  border-top: 1px solid var(--adm-card-border);
+}
+.atlas .controller-topology-inspector dt {
+  color: var(--adm-muted);
+  font-size: 12px;
+}
+.atlas .controller-topology-inspector dd {
+  margin: 2px 0 0;
+}
+.atlas .controller-topology-layout h3 {
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--adm-card-border);
+  color: var(--adm-muted);
+  font-size: 12px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.atlas .controller-topology-app,
+.atlas .controller-topology-card {
+  border: 1px solid var(--adm-card-border);
+  border-radius: 10px;
+  background: var(--adm-card);
+}
+.atlas .controller-topology-app > header,
+.atlas .controller-topology-card > header,
+.atlas .controller-topology-card ul > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+.atlas .controller-topology-layout svg {
+  flex: none;
+}
+.atlas .controller-topology-tiers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  align-items: start;
+  gap: 12px;
+  padding: 4px 12px 12px;
+}
+.atlas .controller-topology-card h4 {
+  margin: 0;
+}
+.atlas .controller-topology-card small {
+  display: block;
+  color: var(--adm-muted);
+}
+.atlas .controller-topology-layout ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.atlas .controller-topology-card ul > li {
+  border-top: 1px solid var(--adm-card-border);
+}
+.atlas .controller-topology-card p,
+.atlas .controller-topology-app > p {
+  margin: 0;
+  padding: 0 12px 10px;
+}
+.atlas .controller-topology-dependencies {
+  position: relative;
+}
+.atlas .controller-topology-dependencies::before,
+.atlas .controller-topology-dependencies::after {
+  position: absolute;
+  content: "";
+}
+.atlas .controller-topology-dependencies::before {
+  top: 17px;
+  right: calc(100% + 6px);
+  width: calc(var(--controller-lane-gap) - 6px);
+  border-top: 2px dashed var(--adm-muted);
+}
+.atlas .controller-topology-dependencies::after {
+  top: 13px;
+  right: calc(100% + 7px);
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid var(--adm-muted);
+  border-right: 2px solid var(--adm-muted);
+  transform: rotate(45deg);
+}
+.atlas .controller-topology-dependencies > p {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--adm-card-head);
+  color: var(--adm-ink);
+  font-weight: 600;
+}
+.atlas .controller-topology-dependencies > ul {
+  display: grid;
+  gap: 10px;
+}
+.atlas .adm:is(.atlas-appd-controls, .atlas-appd-observed) {
+  min-height: 0;
+  background: transparent;
+}
+.atlas .atlas-appd-controls .segmented {
+  align-self: flex-start;
+}
+.atlas .atlas-appd-header {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.atlas .atlas-appd-snapshot {
+  margin-block: 10px;
+  color: var(--adm-muted);
+}
+.atlas .atlas-appd-network-toolbar {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 8px;
+}
+.atlas .appd-observe-button {
+  margin-block: 8px;
+}
+.atlas :is(.appd-observe-button, .appd-map-selector button):disabled {
+  opacity: 0.55;
+}
+.atlas .atlas-appd-observed .map-area {
+  flex: none;
+  height: clamp(280px, 58vh, 560px);
+  border: 1px solid var(--adm-card-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.atlas .atlas-appd-observed > section {
+  padding: 0 12px;
+  border: 1px solid var(--adm-card-border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+.atlas .atlas-appd-observed > section > .icon-button {
+  float: right;
+  margin-top: 4px;
+}
+@container (width >= 820px) {
+  .atlas .atlas-appd-observed[data-inspecting="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(230px, 300px);
+    align-items: start;
+    gap: 12px;
+  }
 }
 .adm .popover.more-menu {
   width: 220px;
@@ -2382,9 +2684,30 @@
 }
 .adm .toolbar {
   position: relative;
+  align-items: flex-start;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 3px 12px;
+  padding: 2px 12px;
   z-index: 4;
+}
+.adm .toolbar-tools,
+.adm .toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+}
+.adm .toolbar-tools {
+  flex: 1 1 240px;
+}
+.adm .toolbar-tools > .atlas-tool {
+  max-width: 100%;
+}
+.adm .toolbar-actions {
+  justify-content: flex-end;
+  min-height: 28px;
+  margin-left: auto;
 }
 .adm .toolbar .segmented button {
   padding: 3px 12px;
@@ -2394,10 +2717,17 @@
   padding-bottom: 3px;
 }
 .adm .toolbar .search {
+  flex: 1 1 180px;
+  min-width: min(160px, 100%);
   padding: 3px 10px;
 }
-.adm .toolbar-spacer {
-  flex: 1;
+.adm .toolbar .search input {
+  min-width: 0;
+}
+.adm .toolbar .match-count {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .adm .toolbar .secondary-button {
   display: inline-flex;
@@ -2458,18 +2788,7 @@
   font-weight: 650;
   border-bottom-color: currentColor;
 }
-@media (max-width: 1100px) {
-  .adm .atlas-map-header {
-    flex-wrap: wrap;
-  }
-}
 @media (max-width: 700px) {
-  .adm .atlas-map-header .kpis {
-    flex-wrap: wrap;
-    min-width: 0;
-    max-width: 100%;
-  }
-
   .atlas-tool.compact[aria-label="Trace path"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr) auto;
@@ -2515,12 +2834,6 @@
   }
   .atlas-tool:not(.compact)[aria-label="Trace path"] .atlas-input {
     width: clamp(90px, calc((100vw - 90px) / 2), 160px);
-  }
-  .adm .toolbar {
-    flex-wrap: wrap;
-  }
-  .adm .toolbar > .toolbar-spacer {
-    display: none;
   }
   .adm .atlas-map-header .chip[data-testid="graph-window"] {
     min-width: 0;

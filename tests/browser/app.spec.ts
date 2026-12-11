@@ -3166,6 +3166,45 @@ test("map chrome stays within one header row at 1440x900", async ({ page }) => {
   );
 });
 
+for (const width of [1280, 1024, 901, 390]) {
+  test(`Map actions and the Filters panel fit at ${width}px with Findings open`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/map?mode=demo");
+    await expect(page.locator(".adm")).toHaveAttribute("data-loaded", "true");
+
+    const filtersButton = page.getByRole("button", { name: /^Filters/ });
+    const findingsButton = page.getByRole("button", { name: /^Findings/ });
+    const fitsMapWidth = (element: Element) => {
+      const panel = element.closest(".map-panel")!;
+      const panelBounds = panel.getBoundingClientRect();
+      const bounds = element.getBoundingClientRect();
+      return (
+        panel.scrollLeft === 0 &&
+        panel.scrollWidth <= panel.clientWidth + 1 &&
+        bounds.left >= panelBounds.left &&
+        bounds.right <= panelBounds.right &&
+        bounds.right <= document.documentElement.clientWidth
+      );
+    };
+    await expect.poll(() => filtersButton.evaluate(fitsMapWidth)).toBe(true);
+    await expect.poll(() => findingsButton.evaluate(fitsMapWidth)).toBe(true);
+
+    await expect(await openFindings(page)).toBeVisible();
+    await expect.poll(() => filtersButton.evaluate(fitsMapWidth)).toBe(true);
+    await expect.poll(() => findingsButton.evaluate(fitsMapWidth)).toBe(true);
+
+    const filtersPanel = await filters(page);
+    await expect(filtersPanel).toBeVisible();
+    await expect.poll(() => filtersPanel.evaluate(fitsMapWidth)).toBe(true);
+    await filtersPanel.getByRole("button", { name: "Close filters" }).click();
+    await expect(filtersPanel).toHaveCount(0);
+    await findingsButton.click();
+    await expect(findingsButton).toHaveAttribute("aria-expanded", "false");
+  });
+}
+
 test("live Explore requires an explicit routing scope before searching", async ({
   page,
 }) => {

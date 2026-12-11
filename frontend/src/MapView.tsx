@@ -771,6 +771,18 @@ export function MapView({
 
   const edgesLayer = useMemo(() => {
     if (useCanvas) return null;
+    const selectRoute = (ev: React.SyntheticEvent, r: RoutedEdge) => {
+      ev.stopPropagation();
+      onSelect({ kind: "edge", id: r.id });
+    };
+    const hoverRoute = (ev: React.PointerEvent, r: RoutedEdge) => {
+      const rect = box.current!.getBoundingClientRect();
+      setHover({
+        id: r.id,
+        x: ev.clientX - rect.left,
+        y: ev.clientY - rect.top,
+      });
+    };
     const renderEdge = (r: RoutedEdge) => {
       const cls = routeClass(r);
       const selected = !!selectedEdge && r.members.includes(selectedEdge);
@@ -784,18 +796,8 @@ export function MapView({
           key={r.id}
           className={`edge ${cls} ${selected ? "selected" : ""} ${dim && hoverId !== r.id ? "dim" : ""} ${hoverId === r.id ? "hover" : ""} ${r.members.some((id) => matchEdges?.has(id)) ? "match" : ""} ${impactClass?.(r.members) ?? ""}`}
           data-hit
-          onClick={(ev) => {
-            ev.stopPropagation();
-            onSelect({ kind: "edge", id: r.id });
-          }}
-          onPointerMove={(ev) => {
-            const rect = box.current!.getBoundingClientRect();
-            setHover({
-              id: r.id,
-              x: ev.clientX - rect.left,
-              y: ev.clientY - rect.top,
-            });
-          }}
+          onClick={(ev) => selectRoute(ev, r)}
+          onPointerMove={(ev) => hoverRoute(ev, r)}
           onPointerLeave={() => setHover(undefined)}
         >
           <path d={r.d} className="edge-hit" />
@@ -805,20 +807,6 @@ export function MapView({
             markerEnd={marker}
             style={r.width ? { strokeWidth: r.width } : undefined}
           />
-          {r.blocked && (
-            <g
-              className="blocked-badge"
-              transform={`translate(${r.mid.x},${r.mid.y})`}
-            >
-              <title>Blocked by the fabric (ACI ACL log drop)</title>
-              <rect x={-38} y={-10} width={76} height={20} rx={10} />
-              <circle cx={-25} cy={0} r={5} />
-              <line x1={-28.5} y1={3.5} x2={-21.5} y2={-3.5} />
-              <text x={5} y={4} textAnchor="middle">
-                Blocked
-              </text>
-            </g>
-          )}
           {r.label && (
             <g className="edge-label">
               <rect
@@ -836,10 +824,49 @@ export function MapView({
         </g>
       );
     };
-    return <g className="edges">{layout.edges.map(renderEdge)}</g>;
+    return (
+      <g className="edges">
+        {layout.edges.map(renderEdge)}
+        {/* Keep badges above the hit paths of every route, including shared paths. */}
+        {layout.edges
+          .filter((r) => r.blocked)
+          .map((r) => (
+            <g
+              key={r.id + "-blocked"}
+              role="button"
+              tabIndex={0}
+              aria-label={`Blocked connection from ${index.node.get(r.edge.source)?.label ?? r.edge.source} to ${index.node.get(r.edge.target)?.label ?? r.edge.target}`}
+              className={`blocked-badge ${routeDim(r) && hoverId !== r.id ? "dim" : ""}`}
+              transform={`translate(${r.mid.x},${r.mid.y})`}
+              data-hit
+              onClick={(ev) => selectRoute(ev, r)}
+              onKeyDown={(ev) => {
+                if (ev.key !== "Enter" && ev.key !== " ") return;
+                ev.preventDefault();
+                selectRoute(ev, r);
+              }}
+              onPointerMove={(ev) => hoverRoute(ev, r)}
+              onPointerLeave={() => setHover(undefined)}
+            >
+              <title>
+                {r.edge.sources?.includes("hubble")
+                  ? "Dropped · Hubble observation"
+                  : "Blocked by the fabric (ACI ACL log drop)"}
+              </title>
+              <rect x={-38} y={-10} width={76} height={20} rx={10} />
+              <circle cx={-25} cy={0} r={5} />
+              <line x1={-28.5} y1={3.5} x2={-21.5} y2={-3.5} />
+              <text x={5} y={4} textAnchor="middle">
+                Blocked
+              </text>
+            </g>
+          ))}
+      </g>
+    );
   }, [
     useCanvas,
     layout.edges,
+    index.node,
     routeClass,
     routeDim,
     selectedEdge,

@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify and renew the Cisco CV Atlas scope and protocol profiles
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredentialEncrypted=splunk-api-token:/etc/atlas-cv-renewal/splunk-api-token.cred
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/atlas-cv-renewal/renew_atlas_cv.py --token-file %d/splunk-api-token --apply
+TimeoutStartSec=3min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

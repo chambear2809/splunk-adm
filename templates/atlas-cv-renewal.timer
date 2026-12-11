@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Cisco CV Atlas scope and protocol renewal check
+
+[Timer]
+OnActiveSec=15s
+OnCalendar=*-*-* 04:23:00 UTC
+AccuracySec=1s
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

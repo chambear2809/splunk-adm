@@ -90,14 +90,24 @@
     "captured_at": 1792294645,
     "reviewed_macro_compatibility": {
       "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
-      "reviewed_macro_file_sha256": "29a317c75cb6a47f8c152f03a151f268412261699bbd57f52c5482e592bafa8f",
+      "reviewed_macro_file_sha256": "7ae3ccbd3188eb7a7fd14a83cff2d03210d6163213ab031b066926d49d3c0142",
       "method": "static review only; no recapture",
-      "reason": "Added fail-closed Agent Observability macros adm_index_agent_obs and adm_agent_obs_schema_qualified outside adm_graph(4); the adm_graph(4) body hash remains 6c48e8cd94b8734be7b9965deb1226b96dcfa1fa9da2901f76f0a4b258c8b132. Captured legacy rows remain valid and no recapture is claimed.",
+      "reason": "Compared with the exact reviewed macro file at 06f627e. The AppDynamics catalog profile is read as configuration, and adm_path_trace(3) uses the normalized Hubble timestamp. Both stanzas are outside the transitive adm_graph(4) expansion, which is unchanged. The captured rows and their graph body hash are preserved.",
       "modified_macro_stanzas": [
-        "adm_index_agent_obs",
-        "adm_agent_obs_schema_qualified"
+        "adm_appdynamics_catalog_profile",
+        "adm_path_trace(3)"
       ],
       "prior_reviews": [
+        {
+          "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
+          "reviewed_macro_file_sha256": "29a317c75cb6a47f8c152f03a151f268412261699bbd57f52c5482e592bafa8f",
+          "method": "static review only; no recapture",
+          "reason": "Added fail-closed Agent Observability macros adm_index_agent_obs and adm_agent_obs_schema_qualified outside adm_graph(4); the adm_graph(4) body hash remains 6c48e8cd94b8734be7b9965deb1226b96dcfa1fa9da2901f76f0a4b258c8b132. Captured legacy rows remain valid and no recapture is claimed.",
+          "modified_macro_stanzas": [
+            "adm_index_agent_obs",
+            "adm_agent_obs_schema_qualified"
+          ]
+        },
         {
           "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
           "reviewed_macro_file_sha256": "ef46eea4150271e67f2dabbcdd39b6970c11add661bacd2114dcb7ed7a1f5f5c",

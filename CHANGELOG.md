@@ -13,6 +13,13 @@ effective `local/` overrides afterwards.
 
 ## [Unreleased]
 
+### Fixed
+
+- Map's **Blocked** badge opens drop evidence when a forwarded route overlaps it.
+  The badge also supports keyboard selection.
+- AppDynamics Network recognizes Cilium's local `default` cluster label when
+  the collector cluster and observing node match the verified Kubernetes pod.
+
 ### Changed
 
 - The `adm_recovery` alert action now declares `python.required = 3.13`, matching
@@ -26,6 +33,19 @@ effective `local/` overrides afterwards.
 
 ### Added
 
+- AppDynamics Map can show observed Hubble communications and drop verdicts
+  for a verified Kubernetes workload behind a Controller node.
+- The AppDynamics Map shows a topology canvas with Controller tiers, nodes,
+  and application-scoped modeled dependencies.
+- The topology canvas supports zoom, drag-to-pan, and a details panel for
+  Controller tiers, nodes, and backends.
+- Map offers an AppDynamics application selector for opening and switching
+  Controller applications while keeping the selected APM time range.
+- AppDynamics application details show qualified, indexed transaction metrics
+  separately from the controller inventory snapshot. The Explore time window
+  applies to APM sample times. The network and trace readers are unchanged.
+- Splunk Cloud administrators can enable the AppDynamics catalog with an
+  app-shared profile bound to a verified Controller mapping and qualified index.
 - CI jobs for the Go `otel_atlas_receiver` (`go mod verify`, `go vet`,
   `go test`), production npm and Python tool dependency audits, a
   checksum-verified gitleaks scan of the full git history and CodeQL analysis of

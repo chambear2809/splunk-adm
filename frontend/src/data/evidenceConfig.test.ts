@@ -15,6 +15,14 @@ vi.mock("@splunk/splunk-utils/fetch", () => ({
 import { ToolkitEvidenceConfigClient } from "./evidenceConfig";
 import { defaultExpectations, type DeploymentClient } from "./deploymentHealth";
 
+const catalogProfile = {
+  version: 1,
+  authority: "controller-a",
+  scope: "prod",
+  origin: "https://controller.example.test",
+  staleAfterSeconds: 1800,
+};
+
 function fixture({
   active = true,
   privateShadow = false,
@@ -31,6 +39,9 @@ function fixture({
   invalidMms = false,
   detector = false,
   appd = false,
+  appdProfile = "0",
+  appdSchema = "0",
+  setupAvailable = true,
   appdIndexDefinition = "index=atlas_asset",
   thousandeyes = false,
   firewall = false,
@@ -60,12 +71,10 @@ function fixture({
     settings.sources.fortigate_traffic.state = "staged";
   }
   const deployment: DeploymentClient = {
-    read: async () => ({
-      state: "configured",
-      settings,
-      activeContract: 1,
-      canWrite: false,
-    }),
+    read: async () =>
+      setupAvailable
+        ? { state: "configured", settings, activeContract: 1, canWrite: false }
+        : { state: "absent", activeContract: 1, canWrite: false },
     write: async () => {
       throw Error("readonly");
     },
@@ -222,7 +231,8 @@ function fixture({
           adm_index_o11y_detector_events: "index=atlas_o11y",
           adm_o11y_detector_events_schema_qualified: "0",
           adm_index_appdynamics_inventory: appdIndexDefinition,
-          adm_appdynamics_inventory_schema_qualified: "0",
+          adm_appdynamics_inventory_schema_qualified: appdSchema,
+          adm_appdynamics_catalog_profile: appdProfile,
           adm_index_thousandeyes: "index=atlas_te",
           adm_thousandeyes_schema_qualified: "0",
           adm_index_pan: "index=pan",
@@ -521,6 +531,71 @@ describe("caller-context evidence configuration", () => {
     await expect(client.readAppDynamicsInventory()).rejects.toThrow(
       "Controller inventory index is unavailable or ambiguous.",
     );
+  });
+  it("activates only the catalog through a shared profile when Setup has no saved expectations", async () => {
+    const { client } = fixture({
+      appd: true,
+      appdProfile: JSON.stringify(catalogProfile),
+      appdSchema: "1",
+      setupAvailable: false,
+      controllerOrigin: "",
+    });
+    await expect(client.readAppDynamicsInventory()).resolves.toMatchObject({
+      source: {
+        state: "active",
+        indexes: ["atlas_asset"],
+        schemaQualified: true,
+        staleAfterSeconds: 1800,
+        mappings: [{ controller_origin: catalogProfile.origin }],
+      },
+    });
+    const standard = await client.read();
+    expect(
+      standard.supplemental?.find((s) => s.source === "appdynamics_inventory"),
+    ).toMatchObject({ state: "not_selected" });
+  });
+  it("fails closed on invalid profiles and conflicting or missing verified mappings", async () => {
+    for (const profile of [
+      "1",
+      JSON.stringify({ ...catalogProfile, staleAfterSeconds: 59 }),
+      JSON.stringify({ ...catalogProfile, scope: "unknown:prod" }),
+      JSON.stringify({
+        ...catalogProfile,
+        origin: "http://controller.example.test",
+      }),
+    ]) {
+      await expect(
+        fixture({
+          appd: true,
+          appdProfile: profile,
+        }).client.readAppDynamicsInventory(),
+      ).rejects.toThrow();
+    }
+    const appdProfile = JSON.stringify(catalogProfile);
+    await expect(
+      fixture({ appdProfile }).client.readAppDynamicsInventory(),
+    ).rejects.toThrow("mapping is missing or ambiguous");
+    await expect(
+      fixture({
+        appd: true,
+        appdProfile,
+        controllerOrigin: "https://another-controller.example.test",
+      }).client.readAppDynamicsInventory(),
+    ).rejects.toThrow("conflicts with the mapping");
+    await expect(
+      fixture({
+        appd: true,
+        appdProfile,
+        collectionTransform: (name, rows) =>
+          name === "adm_observer_scope"
+            ? rows.map((row) =>
+                row.observer_kind === "appd_controller"
+                  ? { ...row, mapping_status: "unverified" }
+                  : row,
+              )
+            : rows,
+      }).client.readAppDynamicsInventory(),
+    ).rejects.toThrow("mapping is invalid");
   });
   it("changes the configuration fingerprint when a Controller origin or detector binding changes", async () => {
     const first = await fixture({

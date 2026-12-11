@@ -393,6 +393,21 @@ class FakeSearchClient implements SearchClient {
         errors: [],
       };
     }
+    const appdNetwork = window.__ADM_APPD_NETWORK__;
+    if (
+      appdNetwork &&
+      request.search.includes("adm_pod_start") &&
+      request.search.includes('source="k8s_pods"')
+    ) {
+      return { rows: appdNetwork.identity, warnings: [], errors: [] };
+    }
+    if (
+      appdNetwork &&
+      request.search.includes("adm_path_hubble_fields") &&
+      request.search.includes("drop_first")
+    ) {
+      return { rows: appdNetwork.flows, warnings: [], errors: [] };
+    }
     if (faultScenario === "device-capped") {
       const token = /adm_device_flows\((192\.0\.2\.[12])\)/.exec(
         request.search,

@@ -512,10 +512,12 @@ try {
           .last()
           .click();
       }
+      const buildStartedAt = Math.floor(Date.now() / 1000);
       await page
         .getByRole("button", { name: "Build map", exact: true })
         .click();
       const buildSearch = await waitForSearch(beforeBuild);
+      const buildObservedAt = Math.floor(Date.now() / 1000);
       if (!buildSearch?.earliest)
         throw new Error("Build map issued no bounded graph search");
       await page
@@ -527,6 +529,8 @@ try {
       evidence.scopeControls = {
         buildEarliest: buildSearch?.earliest,
         buildLatest: buildSearch?.latest,
+        buildStartedAt,
+        buildObservedAt,
         incompleteWindow: true,
         optionSearch: searchPayloads.some((request) => request.scopeOptions),
       };

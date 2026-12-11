@@ -2,7 +2,7 @@
 
 Application Atlas maps application dependencies in Splunk. Follow a connection from a workload into the network, find the device that blocked it, or estimate which applications would lose service if a switch failed. Each trace identifies what telemetry observed, what topology suggests and where visibility ends.
 
-[Feature walkthrough](#what-you-can-do) · [Original scenario collection](https://github.com/chambear2809/splunk-adm/blob/c74ca37b68db3f8aac9ba26154a002e9d7817ef6/README.md#what-you-can-do) · [Run the local demo](#get-started) · [Connect your Splunk data](docs/operators/splunk-setup-guide.md) · [Check supported platforms and features](docs/operators/SUPPORT_MATRIX.md)
+[Feature walkthrough](#what-you-can-do) · [AppDynamics](#map-appdynamics-applications) · [Original scenario collection](https://github.com/chambear2809/splunk-adm/blob/c74ca37b68db3f8aac9ba26154a002e9d7817ef6/README.md#what-you-can-do) · [Run the local demo](#get-started) · [Connect your Splunk data](docs/operators/splunk-setup-guide.md) · [Check supported platforms and features](docs/operators/SUPPORT_MATRIX.md)
 
 ## What you can do
 
@@ -153,6 +153,15 @@ A subsequent lookup shows the outcome. The tool span records **HTTP 200 in 111 m
 
 ![Live Atlas Network trace for NetClaw showing the pod request and reply, source NAT, ESXi reply ports and ACI leaf102](docs/screenshots/readme/24-netclaw-automatic-nat.png)
 
+### Map AppDynamics applications
+
+In **Map**, open **AppDynamics**, choose a Controller application, and select **Open on Map**. Switch applications from the selector while keeping the APM time window. Pan and zoom the topology canvas, then select a tier, node, or backend to see its details. Dashed connectors identify application-scoped dependencies modeled by the Controller.
+
+- **AppDynamics APM** shows indexed calls per minute, average response time, and errors per minute for qualified business transactions. Atlas uses the sample timestamps in the selected window.
+- **Network** links a Controller node to a verified Kubernetes pod and shows the Hubble observations for that pod. Select a blocked connection to see its verdict and supporting evidence, or use the table to inspect individual flow records.
+
+The Splunk Cloud setup uses the supported AppDynamics add-on on the heavy forwarder for APM metrics and a separately qualified inventory feed. An administrator enables the Atlas catalog with an app-shared profile tied to the verified Controller and index. [AppDynamics setup and evidence guide](docs/operators/appdynamics-evidence.md)
+
 ## Verified on a live lab
 
 | Environment | What operators verified |
@@ -160,6 +169,7 @@ A subsequent lookup shows the outcome. The tool span records **HTTP 200 in 111 m
 | Cisco ACI, vSphere and Splunk Cloud | VM-to-VM paths, contract drops, vPC failover and Kubernetes pod rescheduling. [Live scenarios](docs/demos/LIVE_LAB_SCENARIOS.md) |
 | Nexus, Secure Firewall and Kubernetes on Splunk Enterprise | Firewall allow/block/restore, Hubble policy drops, multicast forwarding state and 11 protocol workbenches. [Lab ledger](docs/validation/TROUBLESHOOTING_LAB_LEDGER.md) |
 | Cisco Validated Agent Dependency Mapping | Model-selected APIC lookups, bidirectional pod traffic and scoped fabric observations. [Fabric evidence and replay links](docs/validation/CV_FABRIC_PROTOCOLS.md) |
+| AppDynamics and TeaStore on Splunk Cloud | AD-Ecommerce topology, APM metrics and Hubble drop drill-down, plus packet forwarding on ACI leaf 102 for both applications. [Live demo and ELAM traces](docs/demos/CV_ATLAS_LIVE_DEMO.md) |
 
 For a specific investigation, see the [protocol workbenches](docs/operators/README.md#protocol-analysis-workbenches), [multicast guide](docs/operators/multicast.md) or [data source guides](docs/operators/README.md).
 

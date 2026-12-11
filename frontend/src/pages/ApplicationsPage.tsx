@@ -1054,7 +1054,10 @@ export function ApplicationsPage({
       {state.mode === "live" && client && (
         <details className="atlas-disclosure">
           <summary>AppDynamics applications</summary>
-          <ControllerCatalogSection state={state} client={client} />
+          <ControllerCatalogSection
+            state={{ ...state, earliest, latest }}
+            client={client}
+          />
         </details>
       )}
       {state.mode === "live" && client && (
