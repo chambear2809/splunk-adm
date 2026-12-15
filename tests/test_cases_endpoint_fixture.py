@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "splunk"))
 import test_cases_endpoint as installed_fixture  # noqa: E402
+import test_cases_ui as ui_fixture  # noqa: E402
 from test_cases_endpoint import (  # noqa: E402
     assert_exact_context,
     role_authority_payload,
@@ -22,6 +23,14 @@ class EndpointFixtureTests(unittest.TestCase):
         self.assertEqual(payload["srchIndexesDefault"], "")
         self.assertEqual(payload["capabilities"], ["adm_investigate"])
         self.assertEqual(payload["srchFilter"], "")
+
+    def test_only_rendered_cases_request_the_viewer_role(self):
+        self.assertFalse(installed_fixture.InstalledCasesTest.read_app)
+        self.assertTrue(ui_fixture.InstalledCasesUITest.read_app)
+        self.assertEqual(
+            role_authority_payload(read_app=True),
+            {**role_authority_payload(), "imported_roles": "adm_viewer"},
+        )
 
     def test_context_refuses_admin_or_index_grants_before_accounts_are_used(self):
         class Probe(unittest.TestCase):

@@ -10,7 +10,6 @@ import base64
 import json
 import os
 import secrets
-import ssl
 import unittest
 import urllib.error
 import urllib.parse
@@ -18,13 +17,11 @@ import urllib.request
 
 
 APP = "splunk_adm"
-MGMT = f"https://127.0.0.1:{int(os.environ.get('ADM_LAB_MGMT_PORT', '8089'))}"
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
 
 
 def _request(method, path, username, password, data=None, content_type=None):
+    import lab
+
     headers = {
         "Authorization": "Basic "
         + base64.b64encode(f"{username}:{password}".encode()).decode()
@@ -32,10 +29,10 @@ def _request(method, path, username, password, data=None, content_type=None):
     if data is not None:
         headers["Content-Type"] = content_type or "application/x-www-form-urlencoded"
     request = urllib.request.Request(
-        MGMT + path, data=data, method=method, headers=headers
+        lab.MGMT + path, data=data, method=method, headers=headers
     )
     try:
-        with urllib.request.urlopen(request, context=CTX, timeout=120) as response:
+        with lab.urlopen(request, timeout=120) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as error:
         with error:

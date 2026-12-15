@@ -12,6 +12,8 @@ export ADM_LAB_MGMT_PORT=28089
 export ADM_LAB_HEC_PORT=28088
 export ADM_LAB_SECRETS=/absolute/private/runtime/credentials
 export ADM_LAB_EXTRACTED=/absolute/read-only/research/extracted
+export ADM_LAB_EVIDENCE_DIRECTORY=/absolute/private/runtime/evidence
+export ADM_LAB_HEC_CA_BUNDLE="$ADM_LAB_SECRETS.tls/ca.pem"
 ```
 
 Use distinct available ports and a protected runtime directory for each lab.
@@ -42,6 +44,10 @@ with the environment above:
 
 ```sh
 set -euo pipefail
+if docker inspect "$ADM_LAB_NAME" >/dev/null 2>&1; then
+  echo "Refusing to adopt an existing lab" >&2
+  exit 1
+fi
 trap 'bash tests/splunk/lab.sh purge' EXIT
 bash tests/splunk/lab.sh up
 bash tests/splunk/lab.sh install
@@ -62,6 +68,14 @@ prepared. The example checks the baseline host's disabled/source-unavailable
 contract. Other suites require different fixtures; the protected evidence suite
 also requires its explicitly named qualification task. Honor those guards rather
 than changing a generic lab's identity after creation.
+
+For full discovery, provide the three explicit ports and a private mode-0700
+evidence directory for the installed audit replay tests. The HEC test uses the
+CA created during startup. Run `test_installed_change_catalyst.py` in a separate
+lab whose task starts with `catalyst-`. The protected capture test in
+`test_investigation_evidence.py` needs task `cases-evidence-20261116` and
+container `adm-cases-evidence-20261116` on a supported native Linux/amd64
+runtime. These tests retain their target checks after discovery selects them.
 
 `down` removes the verified container and its labelled network/volumes. `purge`
 also removes that lab's credential file and exact validated TLS material. Task

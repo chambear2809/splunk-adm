@@ -20,6 +20,7 @@ import json
 import math
 import sys
 import time
+import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Protocol
@@ -49,6 +50,7 @@ from tools.raw_fixtures.change_scenarios_v2 import prepare_source_inputs
 SCHEMA_VERSION = 1
 KIND = "local_connected_scenario_execution_v1"
 PHYSICAL_READBACK_QUERY_NAME = "physical_source_readback"
+EXECUTION_FIELD = "adm_scenario_execution"
 
 
 class LocalRunnerError(RuntimeError):
@@ -101,6 +103,15 @@ def build_physical_readback_query(
     entries = manifest.get("entries")
     if not isinstance(entries, list) or not entries:
         raise LocalRunnerError("Expected receipt manifest has no entries.")
+    execution_id = manifest.get("execution_id")
+    try:
+        if (
+            not isinstance(execution_id, str)
+            or str(uuid.UUID(execution_id)) != execution_id
+        ):
+            raise ValueError
+    except ValueError as exc:
+        raise LocalRunnerError("Expected a canonical execution UUID.") from exc
     selectors: set[tuple[str, str, str, str]] = set()
     times: list[float] = []
     for entry in entries:
@@ -125,10 +136,10 @@ def build_physical_readback_query(
         for index, source, sourcetype, host in sorted(selectors)
     ]
     spl = (
-        "search "
+        f"search {EXECUTION_FIELD}::{execution_id} ("
         + " OR ".join(clauses)
-        + " | eval adm_indextime=tonumber(_indextime), adm_event_time=tonumber(_time)"
-        + " | table _bkt _cd adm_indextime adm_event_time index source sourcetype host _raw"
+        + ") | eval adm_indextime=tonumber(_indextime), adm_event_time=tonumber(_time)"
+        + f" | table _bkt _cd adm_indextime adm_event_time index source sourcetype host {EXECUTION_FIELD} _raw"
     )
     earliest = int(math.floor(min(times))) - 60
     latest = int(math.ceil(max(times))) + 60
@@ -198,6 +209,13 @@ def align_physical_readback_rows(
     for row in raw_rows:
         if not isinstance(row, dict):
             raise ReceiptContractError("Physical readback row is malformed.")
+        if (
+            not manifest.get("execution_id")
+            or row.get(EXECUTION_FIELD) != manifest["execution_id"]
+        ):
+            raise ReceiptContractError(
+                "Physical readback belongs to a different execution."
+            )
         bkt = row.get("_bkt")
         cd = row.get("_cd")
         if not isinstance(bkt, str) or not bkt.strip():
@@ -335,9 +353,17 @@ def execute_local_connected_scenario(
     inputs = prepare_source_inputs(
         scenario, execution_id=execution_id, anchor_epoch=anchor_epoch
     )
-    raw_events = [
-        raw for event in inputs["events"] for raw in event.get("raw_events", [])
-    ]
+    # Replays may share all native selectors and the same source window. Bind
+    # the receipt search to this dispatch without changing the native payload.
+    raw_events = []
+    for event in inputs["events"]:
+        for raw in event.get("raw_events", []):
+            fields = raw.get("fields", {})
+            if not isinstance(fields, dict) or EXECUTION_FIELD in fields:
+                raise LocalRunnerError("Invalid or conflicting HEC execution metadata.")
+            raw_events.append(
+                {**raw, "fields": {**fields, EXECUTION_FIELD: execution_id}}
+            )
     ingested_count = adapter.ingest_hec_events(raw_events)
     if ingested_count != len(raw_events):
         raise LocalRunnerError(

@@ -332,6 +332,73 @@ class LabClientTests(unittest.TestCase):
             self.assertIs(lab.urlopen(req), opener.open.return_value)
             verify.assert_called_once_with()
 
+    def test_tenant_denial_requires_matching_indexed_admin_controls(self):
+        from tests.splunk import test_tenant_srchfilter as tenant
+
+        fixture = tenant.TenantSrchFilterTest()
+        fixture.token = "tenant-synthetic"
+        fixture.historical = 10000
+        with (
+            mock.patch.object(
+                lab,
+                "search",
+                side_effect=[[], [{"scope": "tenant_b"}], [{"scope": "tenant_b"}]],
+            ) as admin,
+            mock.patch.object(fixture, "_search_rows", return_value=[]) as viewer,
+            mock.patch.object(tenant.time, "sleep") as sleep,
+        ):
+            fixture._assert_conversations_hidden()
+            sleep.assert_called_once_with(1)
+            self.assertEqual(viewer.call_count, 2)
+            self.assertEqual(admin.call_args_list[1:], viewer.call_args_list)
+            self.assertIn("index=adm_summary ", viewer.call_args_list[0].args[0])
+            self.assertIn("index=adm_summary_v2 ", viewer.call_args_list[1].args[0])
+
+        with (
+            mock.patch.object(lab, "search", return_value=[]),
+            mock.patch.object(fixture, "_search_rows") as viewer,
+            mock.patch.object(tenant.time, "monotonic", side_effect=[0, 61]),
+            self.assertRaisesRegex(AssertionError, "admin must see"),
+        ):
+            fixture._assert_conversations_hidden()
+        viewer.assert_not_called()
+
+    def test_installed_authenticated_clients_refuse_replaced_targets(self):
+        from tests.splunk import (
+            test_permissions,
+            test_recovery_action,
+            test_recovery_permissions,
+            test_tenant_srchfilter,
+            test_upgrade,
+        )
+
+        recovery = test_recovery_action.RecoveryActionLiveTest
+        with (
+            mock.patch.object(recovery, "lab", lab, create=True),
+            mock.patch.object(
+                lab, "read_secrets", return_value={"SPLUNK_PASSWORD": "synthetic"}
+            ),
+            mock.patch.object(
+                lab, "verify_target", side_effect=lab.LabError("replaced")
+            ),
+            mock.patch("urllib.request.urlopen") as direct,
+            mock.patch("urllib.request.build_opener") as build,
+        ):
+            for request, args in (
+                (test_permissions._response, ("viewer", "synthetic")),
+                (test_recovery_permissions._request, ("viewer", "synthetic")),
+                (test_tenant_srchfilter._request, ("viewer", "synthetic")),
+                (test_upgrade._request, ("synthetic",)),
+                (recovery.rest().request, ()),
+            ):
+                with (
+                    self.subTest(client=request.__module__),
+                    self.assertRaisesRegex(lab.LabError, "replaced"),
+                ):
+                    request("GET", "/services/server/info", *args)
+            direct.assert_not_called()
+            build.assert_not_called()
+
     def test_valid_url_uses_no_proxy_no_redirect_and_verified_context(self):
         context = object()
         opener = mock.Mock()

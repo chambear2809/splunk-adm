@@ -223,12 +223,15 @@ async function login(page, index) {
     .first()
     .click();
   await page.waitForURL((url) => !url.pathname.includes("/account/login"));
-  await page.goto(input.url + "/en-US/app/splunk_adm/cases", {
+  const dashboard = await page.goto(input.url + "/en-US/app/splunk_adm/cases", {
     waitUntil: "domcontentloaded",
   });
+  expect(dashboard?.status()).toBe(200);
+  // Splunk Web loads the dashboard and Atlas asynchronously after the shell.
+  // Playwright's assertion timeout is independent of page.setDefaultTimeout.
   await expect(
     page.getByRole("heading", { name: "Shared cases", level: 1 }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 60000 });
   const context = await page.evaluate(async () => {
     const r = await fetch(
       "/en-US/splunkd/__raw/services/authentication/current-context?output_mode=json",
@@ -248,9 +251,10 @@ async function windowForm(page) {
   await expect(page.getByLabel("New case title")).toBeVisible();
 }
 async function saved(page, revision) {
+  // A revocation returns a receipt, then refreshes the case in a second request.
   await expect(
     page.getByText(new RegExp(`^Revision ${revision} ·`)),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20000 });
 }
 async function download(page, button, name) {
   await page

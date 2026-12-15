@@ -133,9 +133,7 @@ class ServiceFrontendHistory(unittest.TestCase):
                 },
             )
             try:
-                with urllib.request.urlopen(
-                    request, context=lab._CTX, timeout=120
-                ) as response:
+                with lab.urlopen(request, timeout=120) as response:
                     response.read()
             except urllib.error.HTTPError as error:
                 with error:

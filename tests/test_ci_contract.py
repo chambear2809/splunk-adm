@@ -1,6 +1,10 @@
+import os
 from pathlib import Path
 import re
+import runpy
+import sys
 import unittest
+from unittest.mock import patch
 
 
 CI = Path(__file__).parents[1] / ".github/workflows/ci.yml"
@@ -38,6 +42,52 @@ class CIChecks(unittest.TestCase):
         trap = self.lab.index('trap "tests/splunk/lab.sh purge" EXIT')
         self.assertLess(refusal, trap)
         self.assertIn("Refusing to adopt an existing $ADM_LAB_NAME container", self.lab)
+
+    def test_installed_replays_have_private_output_and_explicit_ports(self):
+        setup = self.lab.split("python3 tools/lab_lock.py", 1)[0]
+        for service, port in (("WEB", 8000), ("MGMT", 8089), ("HEC", 8088)):
+            self.assertIn(f'ADM_LAB_{service}_PORT: "{port}"', setup)
+        self.assertIn(
+            'export ADM_LAB_HEC_CA_BUNDLE="$ADM_LAB_SECRETS.tls/ca.pem"', setup
+        )
+        self.assertIn(
+            'export ADM_LAB_EVIDENCE_DIRECTORY="$lab_secrets_dir/evidence"', setup
+        )
+        self.assertIn('mkdir -m 700 "$ADM_LAB_EVIDENCE_DIRECTORY"', setup)
+
+    def test_dedicated_labs_are_selected_only_for_their_own_tasks(self):
+        here = Path(__file__).parent / "splunk"
+        for module, scenario, task in (
+            (
+                "test_investigation_evidence",
+                "InstalledInvestigationEvidenceTest",
+                "cases-evidence-20261116",
+            ),
+            (
+                "test_installed_change_catalyst",
+                "CatalystAuditInstalledTest",
+                "catalyst-replay",
+            ),
+        ):
+            for identity in ("ci-123-1", task):
+                with (
+                    self.subTest(module=module, identity=identity),
+                    patch.object(sys, "path", [str(here), *sys.path]),
+                    patch.dict(sys.modules),
+                    patch.dict(
+                        os.environ,
+                        ADM_LAB="1",
+                        ADM_LAB_TASK=identity,
+                        ADM_LAB_NAME=f"adm-{identity}",
+                        ADM_LAB_WEB_PORT="8000",
+                        ADM_LAB_MGMT_PORT="8089",
+                        ADM_LAB_HEC_PORT="8088",
+                    ),
+                ):
+                    case = runpy.run_path(str(here / f"{module}.py"))[scenario]
+                    self.assertEqual(
+                        getattr(case, "__unittest_skip__", False), identity != task
+                    )
 
     def test_cloud_gate_remains_single_archive_and_report_driven(self):
         self.assertIn('test "${#archives[@]}" -eq 1', self.text)

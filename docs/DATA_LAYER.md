@@ -562,11 +562,21 @@ one-hour capture window is displayed separately from the captured map's
 
 ## Validation
 
-`tests/splunk/` runs a local Splunk 10.6 container with the TAs' search-time configuration only (no inputs or vendor scripts):
+`tests/splunk/` runs a local Splunk 10.6 container with the TAs' search-time configuration only (no inputs or vendor scripts).
+Prepare the [disposable lab environment](TASK_LABS.md), including its private
+evidence directory. Run the following inside the same locked lifecycle script.
 
 ```sh
-tests/splunk/lab.sh up && tests/splunk/lab.sh install
-ADM_LAB=1 python3 tools/lab_lock.py --root . -- python3 -m unittest discover -s tests/splunk -v
+set -euo pipefail
+if docker inspect "$ADM_LAB_NAME" >/dev/null 2>&1; then
+  echo "Refusing to adopt an existing lab" >&2
+  exit 1
+fi
+mkdir -m 700 "$ADM_LAB_EVIDENCE_DIRECTORY"
+trap 'tests/splunk/lab.sh purge' EXIT
+tests/splunk/lab.sh up
+tests/splunk/lab.sh install
+ADM_LAB=1 python3 -m unittest discover -s tests/splunk -v
 ```
 
 The test resets the lab indexes and collections, ingests `fixtures/raw/*.ndjson`, writes a scope mapping, runs the builders, runs the rollup over one index-time slice, ingests `fixtures/raw/late/` and rolls up a second slice, runs `adm_graph`, and compares the result with `tests/splunk/expected/graph.json`, which is derived from `fixtures/raw/scenario.json` (edge cases are labelled `ec-` or `edge_case`). It also checks argument validation, per-bucket resolution, hostNetwork exclusion, ACI/ND endpoint merging, node replacement, orientation reconciliation, the boundary prefilters, ICMP, IPv4-mapped addresses, exact-once counting, and the prune's complete and incomplete paged reads (with lab-only macro overrides of the page size).

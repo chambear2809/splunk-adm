@@ -35,7 +35,7 @@ def read_fixture() -> dict:
 
 @unittest.skipUnless(
     os.environ.get("ADM_LAB") == "1"
-    and os.environ.get("ADM_LAB_TASK")
+    and os.environ.get("ADM_LAB_TASK", "").startswith("catalyst-")
     and os.environ.get("ADM_LAB_NAME")
     and os.environ.get("ADM_LAB_WEB_PORT")
     and os.environ.get("ADM_LAB_MGMT_PORT")

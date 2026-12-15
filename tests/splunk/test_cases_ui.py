@@ -18,6 +18,10 @@ NAME = "adm-cases-ui-20261117"
 
 @unittest.skipUnless(os.environ.get("ADM_LAB_CASES_UI") == "1", "explicit UI lab only")
 class InstalledCasesUITest(fixture.InstalledCasesTest):
+    # The native dashboard requires Atlas object read in addition to the
+    # investigation capability. API-only fixtures keep their no-import role.
+    read_app = True
+
     def setUp(self):
         if lab.task_identity() != (TASK, NAME):
             raise RuntimeError("requires exact rendered cases lab")

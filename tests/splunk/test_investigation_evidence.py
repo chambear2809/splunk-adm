@@ -36,7 +36,10 @@ FULL_FILTER = "source=*"
 RESTRICTED_FILTER = 'NOT source="http:atlas-lab"'
 
 
-@unittest.skipUnless(os.environ.get("ADM_LAB") == "1", "requires task-owned lab")
+@unittest.skipUnless(
+    os.environ.get("ADM_LAB") == "1" and os.environ.get("ADM_LAB_TASK") == TASK,
+    "requires the dedicated investigation evidence lab",
+)
 class InstalledInvestigationEvidenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

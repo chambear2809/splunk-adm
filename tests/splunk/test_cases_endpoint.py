@@ -21,12 +21,12 @@ TRANSPORT_CONFIG = (
 )
 
 
-def role_authority_payload():
+def role_authority_payload(*, read_app=False):
     """Return the complete least-authority role update used by the fixture."""
     return {
         # Splunk's form adapter drops empty lists; an explicit empty string
         # preserves the no-import declaration on the wire.
-        "imported_roles": "",
+        "imported_roles": "adm_viewer" if read_app else "",
         "capabilities": ["adm_investigate"],
         "srchIndexesAllowed": "",
         "srchIndexesDefault": "",
@@ -46,6 +46,8 @@ def assert_exact_context(testcase, context, username, role):
 
 @unittest.skipUnless(os.environ.get("ADM_LAB") == "1", "requires task-owned lab")
 class InstalledCasesTest(unittest.TestCase):
+    read_app = False
+
     def setUp(self):
         if lab.task_identity() is None:
             self.skipTest("requires distinct task-owned lab")
@@ -87,7 +89,7 @@ class InstalledCasesTest(unittest.TestCase):
             "/services/authorization/roles",
             {
                 "name": self.role,
-                **role_authority_payload(),
+                **role_authority_payload(read_app=self.read_app),
             },
         )
         self.addCleanup(
@@ -98,7 +100,7 @@ class InstalledCasesTest(unittest.TestCase):
         lab._json(
             "POST",
             "/services/authorization/roles/" + self.role,
-            role_authority_payload(),
+            role_authority_payload(read_app=self.read_app),
         )
         role = lab._json("GET", "/services/authorization/roles/" + self.role)["entry"][
             0
@@ -110,7 +112,10 @@ class InstalledCasesTest(unittest.TestCase):
             "srchFilter",
         ):
             self.assertIn(key, role)
-        self.assertIn(role["imported_roles"], ("", []))
+        if self.read_app:
+            self.assertIn(role["imported_roles"], ("adm_viewer", ["adm_viewer"]))
+        else:
+            self.assertIn(role["imported_roles"], ("", []))
         self.assertIn(role["srchIndexesAllowed"], ("", []))
         self.assertIn(role["srchIndexesDefault"], ("", []))
         self.assertEqual(role["srchFilter"], "")

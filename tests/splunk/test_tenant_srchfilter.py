@@ -14,17 +14,12 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-import ssl
 import base64
-from datetime import datetime, timezone
 
 import lab
 
 
 APP = "splunk_adm"
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
 
 
 def _auth(username: str, password: str) -> str:
@@ -46,7 +41,7 @@ def _request(
         lab.MGMT + path, data=data, method=method, headers=headers
     )
     try:
-        with urllib.request.urlopen(request, context=CTX, timeout=120) as result:
+        with lab.urlopen(request, timeout=120) as result:
             return result.status, result.read()
     except urllib.error.HTTPError as error:
         with error:
@@ -64,11 +59,10 @@ class TenantSrchFilterTest(unittest.TestCase):
         self.password = secrets.token_urlsafe(24)
         self.role = "adm_tenant_" + secrets.token_hex(4)
         now = int(time.time())
-        historical = int(
-            datetime(2026, 12, 12, 17, 16, 31, tzinfo=timezone.utc).timestamp()
-        )
+        self.historical = historical = now - 7200
         events = []
         self.identity_keys = []
+        self.addCleanup(self._cleanup_identity_rows)
         for scope, service in (("tenant_a", "payments"), ("tenant_b", "orders")):
             events.append(
                 {
@@ -110,17 +104,16 @@ class TenantSrchFilterTest(unittest.TestCase):
         while time.monotonic() < publish_deadline:
             published = lab.search(
                 "search `adm_identity_snapshot_read` "
-                '| where address="10.245.2.194" AND entity_name="cv-endpoint" '
-                "| stats count",
+                f'| where identity_key IN ("{self.identity_keys[0]}", "{self.identity_keys[1]}") '
+                '| where address="10.245.2.194" | stats dc(identity_key) AS count',
                 now - 300,
                 now + 60,
             )
-            if published and int(published[0].get("count", 0)) >= 1:
+            if published and int(published[0].get("count", 0)) == 2:
                 break
             time.sleep(1)
         else:
             self.fail("identity snapshot publication was not visible")
-        self.addCleanup(self._cleanup_identity_rows)
         for index, contract, server in (
             ("adm_summary", 1, "10.245.2.10"),
             ("adm_summary_v2", 2, "10.245.2.11"),
@@ -309,10 +302,28 @@ class TenantSrchFilterTest(unittest.TestCase):
         self.assertIn("tenant_a", scopes)
         self.assertNotIn("tenant_b", scopes)
 
+    def _assert_conversations_hidden(self):
+        # HEC catalog events and each collect job become searchable independently.
+        # Prove the same query and time bounds see this run's row as admin first.
+        for index, contract in (("adm_summary", 1), ("adm_summary_v2", 2)):
+            query = (
+                f'search index={index} host="{self.token}" source="adm:conversation" '
+                f'adm_record=conversation contract_version={contract} client_ip="10.245.2.194"'
+            )
+            bounds = self.historical - 60, self.historical + 3600
+            deadline = time.monotonic() + 60
+            while not lab.search(query, *bounds):
+                if time.monotonic() >= deadline:
+                    self.fail(f"admin must see the {index} fixture")
+                time.sleep(1)
+            self.assertEqual(
+                self._search_rows(query, *bounds),
+                [],
+                f"restricted viewer must have no {index} conversation rows",
+            )
+
     def test_endpoint_identity_and_v1_v2_summary_are_tenant_filtered(self) -> None:
-        historical = int(
-            datetime(2026, 12, 12, 17, 16, 31, tzinfo=timezone.utc).timestamp()
-        )
+        historical = self.historical
         identity = self._search_rows(
             'search `adm_identity_snapshot_read` | where address="10.245.2.194" '
             f"AND valid_from<{historical + 3600} AND valid_end>{historical} "
@@ -327,28 +338,9 @@ class TenantSrchFilterTest(unittest.TestCase):
             )
         )
         self.assertFalse(any(row.get("scope") == "tenant_b" for row in identity))
-        for index, contract in (("adm_summary", "1"), ("adm_summary_v2", "2")):
-            admin_rows = lab.search(
-                f'search index={index} host="{self.token}" source="adm:conversation" '
-                f'adm_record=conversation contract_version={contract} client_ip="10.245.2.194"',
-                historical - 60,
-                historical + 3600,
-            )
-            self.assertTrue(admin_rows, f"admin must see the {index} fixture")
-            rows = self._search_rows(
-                f'search index={index} host="{self.token}" source="adm:conversation" '
-                f'adm_record=conversation contract_version={contract} client_ip="10.245.2.194"',
-                historical,
-                historical + 3600,
-            )
-            self.assertEqual(
-                rows, [], f"tenant_a must have no {index} conversation rows"
-            )
+        self._assert_conversations_hidden()
 
     def test_revoked_scope_is_not_visible_between_reads(self) -> None:
-        historical = int(
-            datetime(2026, 12, 12, 17, 16, 31, tzinfo=timezone.utc).timestamp()
-        )
         before = self._search_rows(
             'search `adm_identity_snapshot_read` | where address="10.245.2.194" | table scope',
             int(time.time()) - 300,
@@ -374,14 +366,7 @@ class TenantSrchFilterTest(unittest.TestCase):
             int(time.time()) + 60,
         )
         self.assertEqual(after, [])
-        for index in ("adm_summary", "adm_summary_v2"):
-            revoked = self._search_rows(
-                f'search index={index} host="{self.token}" source="adm:conversation" '
-                'client_ip="10.245.2.194" | table scope',
-                historical,
-                historical + 3600,
-            )
-            self.assertEqual(revoked, [], f"revoked viewer must lose {index} access")
+        self._assert_conversations_hidden()
 
     def test_default_meta_still_allows_viewer_collection_read(self) -> None:
         status, _ = _request(

@@ -24,10 +24,16 @@ TASK_ID = os.environ.get("ADM_LAB_TASK", "")
 )
 class InstalledConnectedScenarioExecutionTests(unittest.TestCase):
     def test_track_a_firewall_physical_readback_and_ownership(self):
-        execution_id = str(uuid.uuid4())
         # Anchor on a UTC 300-second boundary slightly in the past so all
         # scenario offsets stay within Splunk's indexed time bounds.
         anchor_epoch = ((int(time.time()) - 1800) // 300) * 300
+        # Both replays deliberately share their window and native selectors.
+        first = self._execute(anchor_epoch)
+        second = self._execute(anchor_epoch)
+        self.assertTrue(first.isdisjoint(second))
+
+    def _execute(self, anchor_epoch: int) -> set[str]:
+        execution_id = str(uuid.uuid4())
         with tempfile.TemporaryDirectory(prefix="adm-connected-auth-") as tmp:
             private_dir = Path(tmp).resolve() / "private"
             private_dir.mkdir(mode=0o700)
@@ -53,6 +59,7 @@ class InstalledConnectedScenarioExecutionTests(unittest.TestCase):
             self.assertFalse(
                 result["qualification_scope"]["live_customer_sources_qualified"]
             )
+            return set(result["receipt_fingerprints"])
 
 
 if __name__ == "__main__":

@@ -54,8 +54,9 @@ directory on that runner. It must contain:
 <ADM_TA_ROOT>/packages/
 ```
 
-The `packages/` directory must contain the three corresponding archives listed
-in `research/package-manifest.json`. The workflow verifies their SHA-256 values
+The `packages/` directory must contain the seven archives selected by
+`REQUIRED` in `tools/prepare_ci_tas.py` from `research/package-manifest.json`.
+The workflow verifies their SHA-256 values
 and safely extracts them into the checkout with `tools/prepare_ci_tas.py`; it
 does not trust pre-extracted files from the runner.
 It never stores these artifacts in GitHub or includes them in a build artifact.
@@ -63,8 +64,8 @@ It never stores these artifacts in GitHub or includes them in a build artifact.
 The runner should be disposable between runs, have Python 3.12+ and Docker available to the
 runner account, and keep its TA directory outside the checkout. One cooperative
 lock covers setup, tests, optional rehearsals, and cleanup. Cleanup runs in the
-owned lifecycle's exit trap and removes the lab container, image, volumes, and
-generated credentials. A workflow that cannot acquire ownership does not purge
+owned lifecycle's exit trap and removes the lab container, network, volumes, and
+generated credentials. It retains the shared Docker image. A workflow that cannot acquire ownership does not purge
 the lab. The workflow does not run this job for pull requests or untrusted
 branches.
 
@@ -74,13 +75,20 @@ archive. It does not rebuild a second archive for runtime qualification. The
 installed packet records its parent offline manifest hash and requires the same
 application hash, so a rebuilt or changed archive cannot inherit earlier checks.
 
+The job supplies all three loopback ports, the lab CA for HEC, and a private
+runner directory for synthetic AppDynamics and ThousandEyes audit replay files.
+The [task lab guide](TASK_LABS.md) covers separate lab identities for Catalyst
+audit replay and protected investigation captures. The ordinary CI run does
+not qualify those scenarios.
+
 The manual `run_pipeline_rehearsals` option also starts the trusted lab job and
 runs the mixed-source baseline followed by the real scheduler/downtime
 rehearsal with explicit assisted replay (`--recovery replay --timeout 2400`).
 This validates absolute-slice recovery and resumed scheduling; it does not
 certify native catch-up, which remains a separate failing qualification. They run sequentially after the integration suite, with a fresh app
-install to remove test overrides. The lab job has a 70-minute overall budget
-and purges the container on exit while it owns the lab lock. Available JSON reports are retained
+install to remove test overrides. The lab job allows 120 minutes for ordinary
+discovery and 180 minutes when rehearsals are included. It purges the container
+on exit while it owns the lab lock. Available JSON reports are retained
 as the `pipeline-rehearsal-evidence` artifact for 14 days, including failed runs.
 These slower rehearsals are opt-in;
 they do not run on pull requests. See [mixed-source load](MIXED_LOAD.md) and

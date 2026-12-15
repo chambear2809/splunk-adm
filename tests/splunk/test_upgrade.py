@@ -11,7 +11,6 @@ import io
 import json
 import os
 import re
-import ssl
 import subprocess
 import sys
 import tarfile
@@ -29,10 +28,6 @@ HERE = Path(__file__).resolve().parent
 APP = "splunk_adm"
 VIEWER_READERS = {"adm_investigate", "adm_viewer", "admin", "sc_admin"}
 CONTAINER = os.environ.get("ADM_LAB_NAME", "adm-splunk-lab")
-MGMT = f"https://127.0.0.1:{int(os.environ.get('ADM_LAB_MGMT_PORT', '8089'))}"
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
 
 
 def metadata_risk(text: str) -> list[str]:
@@ -393,9 +388,11 @@ def _request(
     data: bytes | None = None,
     content_type: str = "application/x-www-form-urlencoded",
 ) -> tuple[int, bytes]:
+    import lab
+
     auth = base64.b64encode(f"admin:{password}".encode()).decode()
     request = urllib.request.Request(
-        MGMT + path,
+        lab.MGMT + path,
         data=data,
         method=method,
         headers={"Authorization": f"Basic {auth}", "Content-Type": content_type},
@@ -403,7 +400,7 @@ def _request(
 
     def once() -> tuple[int, bytes]:
         try:
-            with urllib.request.urlopen(request, context=CTX, timeout=300) as response:
+            with lab.urlopen(request, timeout=300) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             with error:

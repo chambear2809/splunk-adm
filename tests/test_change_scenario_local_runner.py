@@ -74,6 +74,7 @@ class _FakeLocalSplunkAdapter:
                     "source": raw["source"],
                     "sourcetype": raw["sourcetype"],
                     "host": raw["host"],
+                    "adm_scenario_execution": raw["fields"]["adm_scenario_execution"],
                     "_raw": raw_text,
                 }
             )
@@ -114,6 +115,16 @@ class LocalConnectedScenarioRunnerTests(unittest.TestCase):
             self.assertTrue(adapter.kvstore_checked)
             self.assertEqual(result["sid"], "1761600123.42")
             self.assertEqual(result["row_count"], len(adapter.ingested))
+            self.assertTrue(
+                all(
+                    event["fields"]["adm_scenario_execution"] == self.EXECUTION_ID
+                    for event in adapter.ingested
+                )
+            )
+            self.assertIn(
+                f"adm_scenario_execution::{self.EXECUTION_ID} (",
+                adapter.dispatched_queries[0],
+            )
             self.assertEqual(len(result["receipt_fingerprints"]), result["row_count"])
             self.assertTrue(
                 result["qualification_scope"]["installed_local_splunk_synthetic_hec"]
@@ -224,8 +235,25 @@ class LocalConnectedScenarioRunnerTests(unittest.TestCase):
                     adapter=adapter,
                 )
 
+    def test_rejects_foreign_execution_even_if_payload_and_selectors_match(self):
+        def foreign_readback(rows):
+            rows[0]["adm_scenario_execution"] = "00000000-0000-4000-8000-000000000092"
+            return rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ReceiptContractError, "different execution"):
+                execute_local_connected_scenario(
+                    "track-a-firewall",
+                    task_id="connected-local-01",
+                    execution_id=self.EXECUTION_ID,
+                    anchor_epoch=self.ANCHOR_EPOCH,
+                    authorization_path=self._private_auth_path(Path(tmp)),
+                    adapter=_FakeLocalSplunkAdapter(mutate_rows=foreign_readback),
+                )
+
     def test_query_builder_is_deterministic_and_bounded(self):
         manifest = {
+            "execution_id": self.EXECUTION_ID,
             "entries": [
                 {
                     "index": "netflow",
@@ -234,14 +262,18 @@ class LocalConnectedScenarioRunnerTests(unittest.TestCase):
                     "host": "nf-1",
                     "source_time": 1000,
                 }
-            ]
+            ],
         }
         q = build_physical_readback_query(manifest)
+        self.assertIn(f"adm_scenario_execution::{self.EXECUTION_ID} (", q["literal"])
         self.assertEqual(q["earliest"], 940)
         self.assertEqual(q["latest"], 1060)
         self.assertEqual(
             q["sha256"], hashlib.sha256(q["literal"].encode("utf-8")).hexdigest()
         )
+        for invalid in (None, "*", self.EXECUTION_ID + " OR *"):
+            with self.subTest(invalid=invalid), self.assertRaises(LocalRunnerError):
+                build_physical_readback_query({**manifest, "execution_id": invalid})
 
 
 if __name__ == "__main__":

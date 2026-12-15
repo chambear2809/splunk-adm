@@ -6,7 +6,6 @@ import base64
 import json
 import os
 from pathlib import Path
-import ssl
 import sys
 import time
 import unittest
@@ -38,9 +37,6 @@ class RecoveryActionLiveTest(unittest.TestCase):
         )
         cls.Uncertain = Uncertain
         wait_kv_ready(timeout=180)
-        cls.ctx = ssl.create_default_context()
-        cls.ctx.check_hostname = False
-        cls.ctx.verify_mode = ssl.CERT_NONE
 
     @classmethod
     def rest(cls):
@@ -71,9 +67,7 @@ class RecoveryActionLiveTest(unittest.TestCase):
                         method=method,
                         headers=headers,
                     )
-                    with urllib.request.urlopen(
-                        request, context=cls.ctx, timeout=timeout
-                    ) as response:
+                    with cls.lab.urlopen(request, timeout=timeout) as response:
                         raw = response.read()
                 except urllib.error.HTTPError as exc:
                     exc.close()

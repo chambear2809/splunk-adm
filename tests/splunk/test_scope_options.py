@@ -142,9 +142,7 @@ class ScopeOptionsTest(unittest.TestCase):
                 **({"Content-Type": "application/json"} if payload is not None else {}),
             },
         )
-        with urllib.request.urlopen(
-            request, context=self.lab._CTX, timeout=120
-        ) as response:
+        with self.lab.urlopen(request, timeout=120) as response:
             response.read()
 
     def _batch_save_scope_rows(self, rows: list[dict]) -> None:

@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import secrets
-import ssl
 import subprocess
 import time
 import unittest
@@ -26,7 +25,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXPECTED = json.loads((HERE / "expected" / "graph.json").read_text(encoding="utf-8"))
-MGMT = f"https://127.0.0.1:{int(os.environ.get('ADM_LAB_MGMT_PORT', '8089'))}"
 CONTAINER = os.environ.get("ADM_LAB_NAME", "adm-splunk-lab")
 APP = "splunk_adm"
 ALLOWED_INDEXES = [
@@ -40,9 +38,6 @@ ALLOWED_INDEXES = [
     "adm_summary",
     "adm",
 ]
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
 
 
 class SearchRejected(RuntimeError):
@@ -62,14 +57,16 @@ def _response(
     data: bytes | None = None,
     content_type: str = "application/x-www-form-urlencoded",
 ) -> tuple[int, bytes]:
+    import lab
+
     headers = {"Authorization": _auth(username, password)}
     if data is not None:
         headers["Content-Type"] = content_type
     request = urllib.request.Request(
-        MGMT + path, data=data, method=method, headers=headers
+        lab.MGMT + path, data=data, method=method, headers=headers
     )
     try:
-        with urllib.request.urlopen(request, context=CTX, timeout=120) as result:
+        with lab.urlopen(request, timeout=120) as result:
             return result.status, result.read()
     except urllib.error.HTTPError as error:
         with error:

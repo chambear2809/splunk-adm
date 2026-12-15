@@ -250,7 +250,9 @@ jobs:
     # next to licensed TA files on a persistent, dedicated runner.
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && ((github.event_name == 'workflow_dispatch' && (inputs.run_splunk_lab || inputs.run_pipeline_rehearsals)) || (github.event_name == 'push' && vars.ADM_SPLUNK_LAB_ENABLED == 'true') || (github.event_name == 'schedule' && vars.ADM_PIPELINE_REHEARSALS_SCHEDULE_ENABLED == 'true')) }}
     runs-on: [self-hosted, linux, x64, splunk-adm-lab]
-    timeout-minutes: 70
+    # Allow for full discovery, lab restarts and cleanup. Scheduled and
+    # manual rehearsals also run the mixed baseline and a 40-minute replay.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.run_pipeline_rehearsals) && 180 || 120 }}
     env:
       ADM_TA_ROOT: ${{ vars.ADM_TA_ROOT }}
     steps:
@@ -311,12 +313,18 @@ jobs:
         env:
           ADM_LAB_TASK: ci-${{ github.run_id }}-${{ github.run_attempt }}
           ADM_LAB_NAME: adm-splunk-lab-ci
+          ADM_LAB_WEB_PORT: "8000"
+          ADM_LAB_MGMT_PORT: "8089"
+          ADM_LAB_HEC_PORT: "8088"
           ADM_LAB_LOCK_GRACE_SECONDS: "30"
           ADM_RUN_PIPELINE_REHEARSALS: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_pipeline_rehearsals) || github.event_name == 'schedule' }}
         run: |
           lab_secrets_dir="$RUNNER_TEMP/adm-lab-${{ github.run_id }}-${{ github.run_attempt }}"
           mkdir -p -m 700 "$lab_secrets_dir"
           export ADM_LAB_SECRETS="$lab_secrets_dir/credentials"
+          export ADM_LAB_HEC_CA_BUNDLE="$ADM_LAB_SECRETS.tls/ca.pem"
+          export ADM_LAB_EVIDENCE_DIRECTORY="$lab_secrets_dir/evidence"
+          mkdir -m 700 "$ADM_LAB_EVIDENCE_DIRECTORY"
           python3 tools/qualification_evidence.py run \
             --directory dist/qualification/installed --check lab_lifecycle -- \
             python3 tools/lab_lock.py --root . -- bash -euo pipefail -c '

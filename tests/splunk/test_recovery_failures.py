@@ -26,6 +26,9 @@ STATE = APP + "/storage/collections/data/adm_recovery_state"
 TARGET = "ADM - Identity builder"
 TARGET_PATH = APP + "/saved/searches/" + quote(TARGET, safe="")
 ALERT = "ADM - Recovery abandoned-lease alert"
+# Include preflight, verified lab requests and dispatch in the short budget.
+# Five seconds can expire before the required eleven live polls on a busy host.
+REDUCED_DEADLINE_SECONDS = 20
 
 
 def fixture(api, slot, settings=None, after_save=None):
@@ -297,8 +300,10 @@ class RecoveryFailureLiveTest(unittest.TestCase):
 
     def test_real_replay_reaches_reduced_pause_cap(self):
         self.stalled_replay(
-            support.RecoveryActionLiveTest.Settings(enabled=True, pause_cap_seconds=5),
-            5,
+            support.RecoveryActionLiveTest.Settings(
+                enabled=True, pause_cap_seconds=REDUCED_DEADLINE_SECONDS
+            ),
+            REDUCED_DEADLINE_SECONDS,
             {"uncertain"},
         )
 
@@ -307,9 +312,9 @@ class RecoveryFailureLiveTest(unittest.TestCase):
         # must remain supervised even if there is no time to save uncertain.
         self.stalled_replay(
             support.RecoveryActionLiveTest.Settings(
-                enabled=True, action_deadline_seconds=5
+                enabled=True, action_deadline_seconds=REDUCED_DEADLINE_SECONDS
             ),
-            5,
+            REDUCED_DEADLINE_SECONDS,
             {"paused", "running"},
         )
 
