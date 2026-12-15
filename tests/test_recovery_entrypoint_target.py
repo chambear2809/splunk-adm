@@ -128,7 +128,9 @@ class EntrypointTargetTest(unittest.TestCase):
     def invoke(self, name):
         payload = {"app": "splunk_adm", "session_key": "x", "result": {"name": name}}
         out = io.StringIO()
-        with patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
+        with patch.object(
+            sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))
+        ):
             with redirect_stdout(out):
                 code = entry.main()
         return code, json.loads(out.getvalue())
@@ -156,6 +158,30 @@ class EntrypointTargetTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(FakeRecovery.ran, ["ADM - Identity builder"])
         self.assertEqual(FakeRecovery.queries, [])
+
+    def test_oversized_action_input_is_rejected_before_parsing(self):
+        payload = json.dumps(
+            {"app": "splunk_adm", "session_key": "x", "result": {"name": "x"}}
+        ) + (" " * (1024 * 1024))
+        with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode()))):
+            with self.assertRaisesRegex(ValueError, "exceeds maximum size"):
+                entry.main()
+        self.assertEqual(FakeRecovery.ran, [])
+
+    def test_multibyte_input_budget_is_measured_in_utf8_bytes(self):
+        payload = json.dumps(
+            {
+                "app": "splunk_adm",
+                "session_key": "x",
+                "result": {"name": "é" * 600_000},
+            },
+            ensure_ascii=False,
+        )
+        self.assertLess(len(payload), 1024 * 1024)
+        self.assertGreater(len(payload.encode("utf-8")), 1024 * 1024)
+        with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode()))):
+            with self.assertRaisesRegex(ValueError, "exceeds maximum size"):
+                entry.main()
 
 
 class RecoveryConfSpecTest(unittest.TestCase):

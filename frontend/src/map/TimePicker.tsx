@@ -16,15 +16,7 @@ const presets = toolkitDefault(PresetsExport);
 const convert = toolkitDefault(convertExport);
 // Date/Date-time panels emit offset-qualified ISO. Only epoch values enter URLs/searches.
 export function pickerBound(value: string): string {
-  if (
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(
-      value,
-    )
-  ) {
-    const epoch = Date.parse(value) / 1000;
-    if (Number.isFinite(epoch)) return String(epoch);
-  }
-  return value;
+  return validPreviewIso(value) ? String(Date.parse(value) / 1000) : value;
 }
 // The toolkit runtime requires an explicit null; its TypeScript type omits it.
 const parsedTime = (time: string, iso: string): ParseTimeResult =>

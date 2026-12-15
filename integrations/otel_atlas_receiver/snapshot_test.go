@@ -67,6 +67,11 @@ func TestPaginationCompleteAndEmptyGeneration(t *testing.T) {
 			t.Fatal("missing generation/fingerprint")
 		}
 	}
+	first, _ := encoded(s.Rows[0])
+	second, _ := encoded(s.Rows[1])
+	if s.Manifest["records_sha256"] != digest(append(append(first, '\n'), second...)) {
+		t.Fatal("manifest must hash sorted rows with one separator and no trailing newline")
+	}
 	empty := func(context.Context, string, string, *Config) (page, error) { return mkPage(t, "rv2", ""), nil }
 	s, err = collect(context.Background(), "nodes", c, empty, fixedNow)
 	if err != nil || len(s.Rows) != 0 || s.Manifest["expected_count"] != 0 || s.Manifest["records_sha256"] != digest(nil) {
@@ -169,6 +174,27 @@ func TestPodHostAndAddressSemantics(t *testing.T) {
 		t.Fatal("inconsistent pod IP accepted")
 	}
 }
+func TestOutputLimitStopsPaginationBeforeRetainingMorePages(t *testing.T) {
+	c := testConfig()
+	c.MaxBytes = 1024
+	calls := 0
+	fetch := func(context.Context, string, string, *Config) (page, error) {
+		calls++
+		if calls > 1 {
+			t.Fatal("fetched another page after exceeding the normalized byte cap")
+		}
+		longName := strings.Repeat("n", 250)
+		longUID := strings.Repeat("u", 125)
+		first := strings.NewReplacer("node-a", longName+"a", "uid-1", longUID+"1").Replace(node1)
+		second := strings.NewReplacer("node-b", longName+"b", "uid-2", longUID+"2").Replace(node2)
+		return mkPage(t, "a", "next", first, second), nil
+	}
+	s, err := collect(context.Background(), "nodes", c, fetch, fixedNow)
+	if reason, _, _ := reasonOf(err); reason != "output_limit" || s.Manifest != nil || len(s.Rows) != 0 {
+		t.Fatalf("expected output_limit without a partial snapshot, got %v", err)
+	}
+}
+
 func TestCapsAndTimeout(t *testing.T) {
 	c := testConfig()
 	c.MaxRecords = 1

@@ -684,6 +684,18 @@ def _summary_identity(
     return agent_id, round_id, tuple(sorted(path_ids))
 
 
+def _detail_field(row: dict[str, Any], name: str, alias: str) -> Any:
+    if (
+        name in row
+        and alias in row
+        and _json_bytes(row[name]) != _json_bytes(row[alias])
+    ):
+        raise ThousandEyesPathExportError(
+            f"Path detail has conflicting {name} aliases."
+        )
+    return row.get(name, row.get(alias))
+
+
 def _validated_detail(
     detail: dict[str, Any],
     request: PathExportRequest,
@@ -740,7 +752,9 @@ def _validated_detail(
         raise ThousandEyesPathExportError(
             "Path detail date is outside the requested interval."
         )
-    traces = detail.get("pathTraces", detail.get("path_traces"))
+    # The frontend consumes the original detail and compares both aliases
+    # as JSON, including iteration order and every measurement.
+    traces = _detail_field(detail, "pathTraces", "path_traces")
     if not isinstance(traces, list) or not traces:
         raise ThousandEyesPathExportError("Path detail lacks measured path iterations.")
     detail_path_ids: list[str] = []
@@ -750,10 +764,11 @@ def _validated_detail(
                 "Path detail contains an invalid iteration."
             )
         path_id = _native_id(
-            trace.get("pathId", trace.get("path_id")), "detail path ID"
+            _detail_field(trace, "pathId", "path_id"), "detail path ID"
         )
-        hops = trace.get("hops")
-        if not isinstance(hops, list):
+        _detail_field(trace, "numberOfHops", "number_of_hops")
+        _detail_field(trace, "responseTime", "response_time")
+        if not isinstance(trace.get("hops"), list):
             raise ThousandEyesPathExportError(
                 "Path detail does not contain native hop rows."
             )

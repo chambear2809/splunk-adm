@@ -13,6 +13,14 @@ effective `local/` overrides afterwards.
 
 ## [Unreleased]
 
+### Fixed
+
+- The time picker accepts fractional seconds through nine digits and rejects invalid calendar dates before submitting a search. Epoch conversion retains millisecond precision.
+- Oversized recovery action input is rejected before processing, even when the first MiB contains valid JSON.
+- The HEC sender preserves corrupt checkpoints during requeue, bounds acknowledgment polling, and rotates through pending captures so repeated failures cannot block later batches. ThousandEyes path exports reject contradictory iteration and measurement fields.
+- The Kubernetes receiver stops pagination when normalized rows already exceed the snapshot size limit and computes the manifest digest incrementally.
+- Release qualification applies the reviewed AppInspect warning policy when recording evidence and checks optional bundle build inputs for changes.
+
 ## [0.10.11] - 2026-12-14
 
 ### Fixed

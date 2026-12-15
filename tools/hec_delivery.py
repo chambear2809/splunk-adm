@@ -132,7 +132,12 @@ def _literal_capture_key(value: Any) -> str:
         not isinstance(value, str)
         or not value
         or len(value) > 512
-        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+        or any(
+            ord(character) < 32
+            or ord(character) == 127
+            or 0xD800 <= ord(character) <= 0xDFFF
+            for character in value
+        )
     ):
         raise DeliveryError("Capture lacks one valid capture_id or snapshot_id.")
     return value
@@ -336,6 +341,7 @@ def _load_capture(source_path: Path, source_id: str) -> _Capture:
             UnicodeDecodeError,
             json.JSONDecodeError,
             ValueError,
+            RecursionError,
         ):
             raise DeliveryError("Capture contains invalid JSON.") from None
         if not isinstance(envelope, dict) or not isinstance(
@@ -346,8 +352,9 @@ def _load_capture(source_path: Path, source_id: str) -> _Capture:
         if (
             isinstance(timestamp, bool)
             or not isinstance(timestamp, (int, float))
-            or not math.isfinite(timestamp)
             or timestamp < 0
+            or timestamp > sys.float_info.max
+            or not math.isfinite(timestamp)
             or not isinstance(envelope.get("source"), str)
             or not envelope["source"]
             or len(envelope["source"]) > 255
@@ -537,14 +544,14 @@ def _read_checkpoint(path: Path) -> dict[str, Any] | None:
             object_pairs_hook=_unique_json_object,
             parse_constant=_reject_json_constant,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return None
-    if (
-        not isinstance(parsed, dict)
-        or isinstance(parsed.get("version"), bool)
-        or parsed.get("version") != 1
-        or parsed.get("checksum") != _checkpoint_checksum(parsed)
-    ):
+        if (
+            not isinstance(parsed, dict)
+            or isinstance(parsed.get("version"), bool)
+            or parsed.get("version") != 1
+            or parsed.get("checksum") != _checkpoint_checksum(parsed)
+        ):
+            return None
+    except (ValueError, RecursionError):
         return None
     return parsed
 
@@ -711,10 +718,10 @@ def enqueue_capture(
                         raise DeliveryError(
                             "Accepted capture has no valid terminal checkpoint; source input remains preserved."
                         )
-                    if area == "pending" and state is None:
-                        _write_checkpoint(
-                            checkpoint, _checkpoint_template(stored, existing_path)
-                        )
+                    if area == "pending" and (
+                        state is None or not _checkpoint_matches(state, stored)
+                    ):
+                        _recover_checkpoint(spool, stored, existing_path)
                     if area == "quarantine":
                         raise CaptureConflictError(
                             "Capture ID is already quarantined; conflicting input remains preserved."
@@ -1027,7 +1034,7 @@ def _successful_hec_response(response: _HTTPResponse) -> tuple[int | None, int |
             object_pairs_hook=_unique_json_object,
             parse_constant=_reject_json_constant,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         raise DeliveryError(
             "HEC returned an invalid response; capture remains pending."
         ) from None
@@ -1088,22 +1095,11 @@ def _record_batches(lines: tuple[bytes, ...]) -> list[tuple[int, int, bytes]]:
 
 def _capture_from_path(path: Path, source_id: str) -> _Capture:
     capture = _load_capture(path, source_id)
-    match = re.fullmatch(
-        rf"{re.escape(source_id)}-[0-9a-f]{{32}}-([0-9a-f]{{64}})\.ndjson",
-        path.name,
-    )
-    if match is None or match.group(1) != capture.digest:
+    if path.name != _capture_path(path.parent.parent, capture).name:
         raise DeliveryError(
             "Queued capture bytes do not match their immutable spool identity."
         )
-    return _Capture(
-        capture.capture_key,
-        capture.capture_key_field,
-        capture.source_id,
-        capture.digest,
-        capture.content,
-        capture.lines,
-    )
+    return capture
 
 
 def _recover_checkpoint(
@@ -1200,8 +1196,11 @@ def _poll_ack(
     ack_deadline = time.monotonic() + ack_wait_seconds
     if deadline is not None:
         ack_deadline = min(ack_deadline, deadline)
+    # A zero wait permits a single immediate poll. Otherwise bound the network
+    # request and the delay between polls by the acknowledgment budget.
+    request_deadline = ack_deadline if ack_wait_seconds else deadline
     while True:
-        request_timeout = _request_timeout(deadline, timeout_seconds)
+        request_timeout = _request_timeout(request_deadline, timeout_seconds)
         if request_timeout is None:
             return None
         try:
@@ -1224,6 +1223,8 @@ def _poll_ack(
                 parse_constant=_reject_json_constant,
             )
             acknowledgements = parsed["acks"]
+            if not isinstance(acknowledgements, dict):
+                return None
             result = acknowledgements.get(str(ack_id))
         except (
             KeyError,
@@ -1231,6 +1232,7 @@ def _poll_ack(
             UnicodeDecodeError,
             json.JSONDecodeError,
             ValueError,
+            RecursionError,
         ):
             return None
         if result is True:
@@ -1238,9 +1240,9 @@ def _poll_ack(
         if result is not False:
             return None
         remaining = ack_deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= poll_interval_seconds:
             return False
-        time.sleep(min(max(0.0, poll_interval_seconds), remaining))
+        time.sleep(poll_interval_seconds)
 
 
 def _send_capture(
@@ -1546,22 +1548,10 @@ def _spool_status_locked(spool: Path) -> SpoolStatus:
     now = int(time.time())
     for area in ("pending", "accepted", "quarantine"):
         for path in _checkpoint_paths(spool, area):
-            source_id = path.name.split("-", 1)[0]
-            digest = path.stem.rsplit("-", 1)[-1]
-            checkpoint_candidates = list(
-                (spool / "checkpoints").glob(f"{source_id}-*-{digest}.json")
-            )
-            state = (
-                _read_checkpoint(checkpoint_candidates[0])
-                if len(checkpoint_candidates) == 1
-                else None
-            )
-            if not state:
+            state = _read_checkpoint(spool / "checkpoints" / f"{path.stem}.json")
+            if not state or state.get("checkpoint_recovered") is True:
                 recoveries += 1
-                continue
-            if state.get("checkpoint_recovered") is True:
-                recoveries += 1
-            if area == "accepted":
+            if area == "accepted" and state:
                 if state.get("indexer_acknowledged"):
                     acknowledged += 1
                 else:
@@ -1569,7 +1559,7 @@ def _spool_status_locked(spool: Path) -> SpoolStatus:
             if area == "quarantine":
                 quarantined += 1
             if area == "pending":
-                queued_at = state.get("queued_at")
+                queued_at = state.get("queued_at") if state else None
                 if isinstance(queued_at, int) and not isinstance(queued_at, bool):
                     age = max(0, now - queued_at)
                     oldest = age if oldest is None else max(oldest, age)
@@ -1644,14 +1634,24 @@ def deliver_pending(
     with _SpoolLock(spool):
         paths = sorted(
             _checkpoint_paths(spool, "pending"),
-            key=lambda path: path.stat().st_mtime,
-        )[:max_captures]
-        for path in paths:
+            key=lambda path: path.lstat().st_mtime_ns,
+        )
+        # A permanently rejected capture must not monopolize a bounded run.
+        # The cursor is only a scheduling hint, never proof of delivery. Match
+        # it against the current listing rather than opening a path from disk.
+        cursor = spool / "checkpoints" / ".next-pending"
+        next_name = _read_bounded_file(cursor, 255)
+        if next_name:
+            for index, path in enumerate(paths):
+                if os.fsencode(path.name) == next_name:
+                    paths = paths[index:] + paths[:index]
+                    break
+        for path in paths[:max_captures]:
             if _request_timeout(deadline, timeout_seconds) is None:
                 break
             attempted += 1
             try:
-                status, _, batch_count = _send_capture(
+                status, _, _ = _send_capture(
                     spool,
                     path,
                     endpoint=event_url,
@@ -1672,10 +1672,16 @@ def deliver_pending(
                     indexed_acknowledged += 1
                 elif status not in ("pending", "acknowledgment_pending"):
                     failed += 1
-                elif batch_count:
-                    accepted += 0
             except DeliveryError:
                 failed += 1
+        if 0 < attempted < len(paths):
+            try:
+                _atomic_write(cursor, os.fsencode(paths[attempted].name))
+            except SpoolCapacityError:
+                # Preserve the hard byte cap even if rotation must wait.
+                pass
+        elif attempted == len(paths):
+            cursor.unlink(missing_ok=True)
         status = _spool_status_locked(spool)
     return DeliverySummary(
         attempted_captures=attempted,

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -110,6 +109,7 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 	seenContinue := map[string]bool{}
 	seenNodeIP := map[string]string{}
 	var rows []record
+	var retainedBytes int64
 	var rv, continuation string
 	var remaining int64
 	haveRemaining := false
@@ -146,6 +146,9 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 		}
 		rv = data.Metadata.RV
 		for _, x := range data.Items {
+			if ctx.Err() != nil {
+				return result, fail("timeout")
+			}
 			if resource == "nodes" && x.Metadata.Namespace != "" {
 				return result, fail("invalid_object")
 			}
@@ -219,10 +222,21 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 				row["pod_ips"] = ips
 				row["phase"] = x.Status.Phase
 			}
-			rows = append(rows, row)
-			if len(rows) > c.MaxRecords {
+			if len(rows) >= c.MaxRecords {
 				return result, fail("record_limit")
 			}
+			// Reject oversized normalized data before retaining another page.
+			// Timestamps, fingerprints and the manifest only increase this
+			// lower bound. The final encoding below checks the exact size.
+			partial, err := encoded(row)
+			if err != nil {
+				return result, fail("encoding")
+			}
+			retainedBytes += int64(len(partial) + 1)
+			if len(partial) >= 65536 || retainedBytes > c.MaxBytes {
+				return result, fail("output_limit")
+			}
+			rows = append(rows, row)
 		}
 		continuation = data.Metadata.Continue
 		if continuation == "" {
@@ -243,9 +257,12 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 	}
 	start, end := float64(started.UnixNano())/1e9, float64(completed.UnixNano())/1e9
 	sort.Slice(rows, func(i, j int) bool { return rows[i]["uid"].(string) < rows[j]["uid"].(string) })
-	var canonical []string
+	canonical := sha256.New()
 	var outputSize int64
-	for _, row := range rows {
+	for i, row := range rows {
+		if ctx.Err() != nil {
+			return result, fail("timeout")
+		}
 		row["observation_started_at"] = start
 		row["observation_completed_at"] = end
 		b, e := encoded(row)
@@ -264,9 +281,12 @@ func collect(ctx context.Context, resource string, c *Config, fetch fetcher, now
 		if outputSize > c.MaxBytes {
 			return result, fail("output_limit")
 		}
-		canonical = append(canonical, string(b))
+		if i > 0 {
+			canonical.Write([]byte{'\n'})
+		}
+		canonical.Write(b)
 	}
-	manifest := record{"schema": schema, "schema_version": 1, "kind": "manifest", "generation_id": id, "cluster": c.Cluster, "scope": c.Scope, "producer_id": c.ProducerID, "resource_version": rv, "observation_started_at": start, "observation_completed_at": end, "expected_count": len(rows), "records_sha256": digest([]byte(strings.Join(canonical, "\n"))), "complete": true, "validity_basis": "point_snapshot", "namespace_scope": "all"}
+	manifest := record{"schema": schema, "schema_version": 1, "kind": "manifest", "generation_id": id, "cluster": c.Cluster, "scope": c.Scope, "producer_id": c.ProducerID, "resource_version": rv, "observation_started_at": start, "observation_completed_at": end, "expected_count": len(rows), "records_sha256": hex.EncodeToString(canonical.Sum(nil)), "complete": true, "validity_basis": "point_snapshot", "namespace_scope": "all"}
 	mb, err := encoded(manifest)
 	if err != nil || len(mb) >= 65536 || outputSize+int64(len(mb)+1) > c.MaxBytes {
 		return result, fail("output_limit")

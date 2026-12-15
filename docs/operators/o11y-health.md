@@ -135,6 +135,12 @@ rows and 64 MiB; each JSONL record is at most 65,535 bytes plus newline and
 batches are at most 256 KiB. Delivery uses verified HTTPS, refuses redirects,
 and is at-least-once across a crash after HEC accepts a batch.
 
+When a run reaches its capture or time limit, the next run starts with the
+first unattempted capture and wraps around to earlier retries. The private
+`checkpoints/.next-pending` file records that position. Each capture's own
+checkpoint records delivery progress. A zero `--ack-wait-seconds` setting
+allows one immediate acknowledgment poll per send attempt.
+
 The first delivery attempt binds each pending capture to the canonical HEC URL
 and acknowledgment mode. Keep both unchanged while that capture is pending.
 If either must change after partial delivery, the sender fails closed and

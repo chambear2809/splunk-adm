@@ -293,6 +293,49 @@ class PathExportTest(unittest.TestCase):
             ):
                 export.collect_path_results(active, "token", get_json=get_json)
 
+    def test_capture_rejects_conflicting_detail_path_aliases(self):
+        active = request()
+        for conflicting in (
+            detail(path_traces=[{"path_id": "other-path", "hops": []}]),
+            detail(path_traces=[{"path_id": "path-1", "hops": []}]),
+            detail(pathTraces=[{"pathId": "path-1", "path_id": "other", "hops": []}]),
+            detail(path_traces=[*detail()["pathTraces"], None]),
+            detail(path_traces=[{**detail()["pathTraces"][0], "numberOfHops": 5}]),
+            detail(
+                pathTraces=[
+                    {
+                        "pathId": "path-1",
+                        "hops": [],
+                        "responseTime": 1,
+                        "response_time": 2,
+                    }
+                ]
+            ),
+        ):
+            with (
+                self.subTest(conflicting=conflicting),
+                self.assertRaises(export.ThousandEyesPathExportError),
+            ):
+                export._validated_detail(
+                    conflicting, active, "17", "9", active.start + 15, ("path-1",)
+                )
+
+    def test_detail_aliases_must_match_the_frontend_json_contract(self):
+        active = request()
+        row = detail(path_ids=("a", "b"))
+        row["path_traces"] = list(reversed(row["pathTraces"]))
+
+        def get_json(url, *_):
+            if "/agent/" in url:
+                return response(row)
+            return response({"results": [summary(path_ids=("a", "b"))]})
+
+        with self.assertRaisesRegex(export.ThousandEyesPathExportError, "conflicting"):
+            export.collect_path_results(active, "token", get_json=get_json)
+        row["path_traces"] = row["pathTraces"]
+        wrappers, _, _ = export.collect_path_results(active, "token", get_json=get_json)
+        self.assertEqual(wrappers[0]["result"], row)
+
     def test_capture_rejects_out_of_window_summaries_and_changed_page_scope(self):
         active = request()
 

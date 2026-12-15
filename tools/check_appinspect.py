@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 
+# Combined tags in 4.4.0 produce 251 distinct checks, including skips.
+MIN_CLOUD_CHECKS = 251
 BAD_RESULTS = frozenset(("error", "failure", "future_failure"))
 # splunk_appinspect.reporter.STATUS_TYPES for the version pinned in ci.yml (4.4.0).
 KNOWN_RESULTS = frozenset(
@@ -83,8 +85,7 @@ def _warning_failures(reports: list[dict]) -> list[str]:
                     failures.append(f"unreviewed or truncated warning: {name}")
                 else:
                     remaining.remove(text)
-    # Combined tags in 4.4.0 produce 251 distinct checks, including skips.
-    if len(seen) < 251:
+    if len(seen) < MIN_CLOUD_CHECKS:
         failures.append("incomplete AppInspect Cloud report")
     failures.extend(
         f"missing reviewed check: {name}" for name in sorted(approved.keys() - seen)

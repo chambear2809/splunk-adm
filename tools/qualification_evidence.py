@@ -21,6 +21,13 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from tools.check_appinspect import (  # noqa: E402
+    BAD_RESULTS,
+    KNOWN_RESULTS,
+    MIN_CLOUD_CHECKS,
+    check_report,
+)
+
 SCHEMA = 1
 MANIFEST = "manifest.json"
 MAX_FILE = 512 * 1024 * 1024
@@ -189,15 +196,22 @@ def _verify_packet(
     packages = manifest.get("packages")
     if not isinstance(packages, list) or not packages or len(packages) > 2:
         raise EvidenceError("invalid package records")
-    if (
-        sum(
-            package.get("role") == "main" and package.get("required") is True
-            for package in packages
-        )
-        != 1
-    ):
-        raise EvidenceError("application package role is invalid")
+    roles = set()
     for package in packages:
+        if not isinstance(package, dict):
+            raise EvidenceError("invalid package record")
+        role = package.get("role")
+        basename = package.get("basename")
+        if (
+            not isinstance(role, str)
+            or role not in PACKAGE_ROLES
+            or role in roles
+            or package.get("required") is not (role == "main")
+            or not isinstance(basename, str)
+            or not PACKAGE_ROLES[role].fullmatch(basename)
+        ):
+            raise EvidenceError("invalid or duplicate package role")
+        roles.add(role)
         snapshot_name = package.get("snapshot")
         checksum_name = package.get("snapshot_checksum")
         if not isinstance(snapshot_name, str) or not isinstance(checksum_name, str):
@@ -218,6 +232,8 @@ def _verify_packet(
         ):
             raise EvidenceError("snapshot checksum mismatch")
         _read_sidecar(checksum, f"{package['sha256']}  {snapshot.name}")
+    if "main" not in roles:
+        raise EvidenceError("application package is required")
     if actual_stage == "offline":
         summary = manifest.get("outcomes", {}).get("appinspect")
         if (
@@ -226,23 +242,13 @@ def _verify_packet(
             or not isinstance(summary.get("counts"), dict)
             or not summary.get("sha256")
             or not re.fullmatch(r"[0-9a-f]{64}", str(summary.get("sha256")))
-            or not any(
-                int(value or 0)
-                for key, value in summary["counts"].items()
-                if key
-                in {
-                    "success",
-                    "warning",
-                    "not_applicable",
-                    "skipped",
-                    "future_failure",
-                    "error",
-                    "failure",
-                }
-            )
+            or set(summary["counts"]) != KNOWN_RESULTS
             or any(
-                int(summary["counts"].get(key, 0) or 0) for key in ("error", "failure")
+                type(count) is not int or count < 0
+                for count in summary["counts"].values()
             )
+            or sum(summary["counts"].values()) < MIN_CLOUD_CHECKS
+            or any(summary["counts"][key] for key in BAD_RESULTS)
         ):
             raise EvidenceError("AppInspect summary is missing or invalid")
     if actual_stage == "installed":
@@ -306,19 +312,20 @@ def _source_fingerprint(root: Path) -> dict[str, Any]:
         "fixtures/",
         "integrations/",
         "research/",
+        "templates/",
     )
     selected = [
         n
         for n in names
         if n.startswith(prefixes)
+        or ("/" not in n and n.startswith("vite.") and n.endswith(".ts"))
         or n
         in {
             "package.json",
             "package-lock.json",
             "Makefile",
             "pyproject.toml",
-            "vite.config.ts",
-            "vite.splunk.config.ts",
+            ".npmrc",
             "tsconfig.json",
             "tsconfig.browser.json",
             ".eslintrc.json",
@@ -553,9 +560,7 @@ def run_check(args: argparse.Namespace) -> int:
 def _appinspect_summary(path: Path) -> dict[str, Any]:
     if path.stat().st_size > MAX_REPORT:
         raise EvidenceError("AppInspect report exceeds 16 MiB")
-    from tools.check_appinspect import KNOWN_RESULTS, check_report
-
-    failures = check_report(path)
+    failures = check_report(path, enforce_policy=True)
     report = json.loads(path.read_text(encoding="utf-8"))
     counts = {name: 0 for name in sorted(KNOWN_RESULTS)}
     for item in report.get("reports", []) if isinstance(report, dict) else report:

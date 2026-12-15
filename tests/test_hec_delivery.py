@@ -127,6 +127,124 @@ class HecDeliveryTest(unittest.TestCase):
             sender.enqueue_capture(self.input, self.spool, source_id="o11y_health")
         self.assertEqual(self.input.read_bytes(), original)
 
+    def test_invalid_capture_values_are_rejected_before_spooling(self):
+        for row in (
+            {**envelope({"capture_id": "overflow"}), "time": 10**400},
+            envelope({"capture_id": "\ud800"}),
+        ):
+            with self.subTest(row=row):
+                capture(self.input, row)
+                with self.assertRaises(sender.DeliveryError):
+                    sender.enqueue_capture(
+                        self.input, self.spool, source_id="o11y_health"
+                    )
+        self.assertFalse(self.spool.exists())
+
+    def test_malformed_ack_preserves_id_for_retry_without_resending(self):
+        capture(self.input, envelope({"capture_id": "malformed-ack"}))
+        sender.enqueue_capture(self.input, self.spool, source_id="o11y_health")
+        requests = []
+        replies = iter(
+            [
+                b'{"code":0,"ackId":9}',
+                b'{"acks":[]}',
+                b'{"acks":null}',
+                b'{"acks":{"9":true}}',
+            ]
+        )
+
+        def post(url, body, token, timeout, context, channel=None):
+            requests.append((url, channel))
+            return response(next(replies))
+
+        def send():
+            return sender.deliver_pending(
+                self.spool,
+                endpoint="https://hec.example.test",
+                token="test-token",
+                ack_mode="enterprise",
+                post_json=post,
+            )
+
+        for _ in range(2):
+            result = send()
+            self.assertEqual(result.failed_captures, 1)
+            self.assertEqual(result.pending_captures, 1)
+        self.assertEqual(send().indexer_acknowledged_captures, 1)
+        self.assertEqual(len(requests), 4)
+        self.assertIn("/event", requests[0][0])
+        self.assertIn("/ack?", requests[1][0])
+        self.assertEqual(requests[1:], [requests[1]] * 3)
+
+    def test_ack_poll_respects_wait_budget_and_zero_still_polls_once(self):
+        for wait in (0, 1):
+            with self.subTest(wait=wait):
+                timeouts = []
+
+                def post(url, body, token, timeout, context, channel=None):
+                    timeouts.append(timeout)
+                    return response(b'{"acks":{"9":false}}')
+
+                result = sender._poll_ack(
+                    origin="https://hec.example.test",
+                    channel="00000000-0000-0000-0000-000000000000",
+                    ack_id=9,
+                    token="test-token",
+                    timeout_seconds=30,
+                    ssl_context=sender._context(None),
+                    ack_wait_seconds=wait,
+                    poll_interval_seconds=2,
+                    post_json=post,
+                )
+                self.assertIs(result, False)
+                self.assertEqual(len(timeouts), 1)
+                self.assertGreater(timeouts[0], 0)
+                self.assertLessEqual(timeouts[0], wait or 30)
+
+    def test_duplicate_enqueue_archives_corrupt_progress_and_retains_backlog_age(self):
+        capture(self.input, envelope({"capture_id": "duplicate-corrupt"}))
+        receipt = sender.enqueue_capture(
+            self.input, self.spool, source_id="o11y_health"
+        )
+        queued = Path(receipt.queued_path)
+        checkpoint = self.spool / "checkpoints" / f"{queued.stem}.json"
+        corrupt = b'{"version":1,"capture_key":"\\ud800"}\n'
+        checkpoint.write_bytes(corrupt)
+        with patch.object(
+            sender.time, "time", return_value=queued.stat().st_mtime + 300
+        ):
+            self.assertEqual(
+                sender.spool_status(self.spool).oldest_pending_age_seconds, 300
+            )
+            self.assertTrue(
+                sender.enqueue_capture(
+                    self.input, self.spool, source_id="o11y_health"
+                ).duplicate
+            )
+        preserved = list(checkpoint.parent.glob(checkpoint.name + ".corrupt.*"))
+        self.assertEqual([path.read_bytes() for path in preserved], [corrupt])
+        self.assertEqual(sender.spool_status(self.spool).checkpoint_recoveries, 1)
+
+    def test_mismatched_capture_tag_is_not_sent(self):
+        capture(self.input, envelope({"capture_id": "renamed"}))
+        receipt = sender.enqueue_capture(
+            self.input, self.spool, source_id="o11y_health"
+        )
+        queued = Path(receipt.queued_path)
+        queued.rename(
+            queued.with_name(
+                queued.name.replace(sender._capture_tag("renamed"), "0" * 32)
+            )
+        )
+        result = sender.deliver_pending(
+            self.spool,
+            endpoint="https://hec.example.test",
+            token="test-token",
+            post_json=lambda *args: self.fail("mismatched identity was sent"),
+        )
+        self.assertEqual(result.failed_captures, 1)
+        self.assertEqual(result.pending_captures, 1)
+
     def test_hec_and_ack_responses_reject_duplicate_keys(self):
         with self.assertRaisesRegex(sender.DeliveryError, "invalid response"):
             sender._successful_hec_response(
@@ -389,6 +507,34 @@ class HecDeliveryTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(result.attempted_captures, 1)
         self.assertEqual(result.pending_captures, 1)
+
+    def test_rejected_capture_cannot_starve_the_next_bounded_run(self):
+        for index, key in enumerate(("rejected", "deliverable")):
+            capture(self.input, envelope({"capture_id": key}))
+            receipt = sender.enqueue_capture(
+                self.input, self.spool, source_id="o11y_health"
+            )
+            os.utime(receipt.queued_path, (100 + index, 100 + index))
+        sent = []
+
+        def post(url, body, *args):
+            key = json.loads(body)["event"]["capture_id"]
+            sent.append(key)
+            return response(b'{"code":1}') if key == "rejected" else response()
+
+        def send():
+            return sender.deliver_pending(
+                self.spool,
+                endpoint="https://hec.example.test",
+                token="test-token",
+                max_captures=1,
+                post_json=post,
+            )
+
+        self.assertEqual(send().failed_captures, 1)
+        self.assertEqual(send().http_accepted_captures, 1)
+        self.assertEqual(send().pending_captures, 1)
+        self.assertEqual(sent, ["rejected", "deliverable", "rejected"])
 
     def _enqueue_partial_capture(self, capture_id: str) -> Path:
         rows = [

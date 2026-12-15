@@ -141,6 +141,7 @@ class QualificationEvidenceTests(unittest.TestCase):
             encoding="utf-8",
         )
         summary = qe._appinspect_summary(report)
+        self.assertFalse(summary["valid"], "partial report must not qualify a release")
         self.assertEqual(summary["counts"]["success"], 1)
         self.assertEqual(summary["counts"]["warning"], 0)
         self.assertNotIn("message", summary)
@@ -199,25 +200,77 @@ class QualificationEvidenceTests(unittest.TestCase):
             with self.subTest(build=placeholder):
                 self.assertFalse(qe._valid_runtime({**runtime, "build": placeholder}))
 
-    def test_verify_rejects_forged_complete_packet_and_tampered_snapshot(self):
+    def complete_packet(self):
         directory = self.manifest()
-        value = json.loads((directory / "manifest.json").read_text())
-        value.update(
-            {
-                "status": "complete",
-                "outcomes": {
-                    "appinspect": {"valid": True, "counts": {}, "sha256": "report"}
-                },
-            }
-        )
+        value = qe._load(directory)
+        value["status"] = "complete"
         value["checks"] = [
-            {"name": name, "status": "passed"}
+            {"name": name, "status": "passed", "exitcode": 0}
             for name in ("release", "atlas_bundle", "appinspect")
         ]
+        counts = dict.fromkeys(qe.KNOWN_RESULTS, 0)
+        counts["success"] = qe.MIN_CLOUD_CHECKS
+        value["outcomes"]["appinspect"] = {
+            "valid": True,
+            "counts": counts,
+            "sha256": "a" * 64,
+        }
         qe._write(directory, value)
+        self.assertEqual(qe._verify_packet(directory, "offline"), value)
+        return directory, value
+
+    def test_verify_rejects_tampered_snapshot(self):
+        directory, value = self.complete_packet()
         (directory / value["packages"][0]["snapshot"]).write_bytes(b"tampered")
-        with self.assertRaises(qe.EvidenceError):
+        with self.assertRaisesRegex(qe.EvidenceError, "snapshot checksum mismatch"):
             qe._verify_packet(directory, "offline")
+
+    def test_verify_rejects_invalid_package_roles(self):
+        directory, value = self.complete_packet()
+        main = value["packages"][0]
+        for extra in (
+            None,
+            {**main, "required": False},
+            {**main, "role": "atlas_bundle", "required": False},
+        ):
+            with self.subTest(extra=extra):
+                value["packages"] = [main, extra]
+                qe._write(directory, value)
+                with self.assertRaisesRegex(qe.EvidenceError, "package"):
+                    qe._verify_packet(directory, "offline")
+
+    def test_verify_rejects_incomplete_or_failing_appinspect_counts(self):
+        directory, value = self.complete_packet()
+        summary = value["outcomes"]["appinspect"]
+        counts = summary["counts"]
+        for changes in (
+            {"success": 1},
+            {"future_failure": 1},
+            {"warning": -1},
+            {"skipped": True},
+            {"warning": "0"},
+            {"unknown": 0},
+        ):
+            with self.subTest(changes=changes):
+                summary["counts"] = {**counts, **changes}
+                qe._write(directory, value)
+                with self.assertRaisesRegex(qe.EvidenceError, "AppInspect"):
+                    qe._verify_packet(directory, "offline")
+
+    def test_optional_bundle_build_inputs_change_source_identity(self):
+        config = self.root / "vite.history.shared.ts"
+        config.write_text("one")
+        with (
+            mock.patch.object(qe, "_git", return_value="same"),
+            mock.patch.object(
+                qe.subprocess, "check_output", return_value=b"vite.history.shared.ts\0"
+            ),
+        ):
+            before = qe._source_fingerprint(self.root)
+            config.write_text("two")
+            self.assertNotEqual(
+                qe._source_fingerprint(self.root)["sha256"], before["sha256"]
+            )
 
     def test_verify_rejects_stage_mismatch_and_missing_required_checks(self):
         directory = self.manifest()

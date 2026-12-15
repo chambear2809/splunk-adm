@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseTimePreview } from "./TimePicker";
+import { parseTimePreview, pickerBound } from "./TimePicker";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("time picker previews", () => {
+  it("converts offset-qualified timestamps with sub-millisecond precision", () => {
+    expect(pickerBound("2026-11-17T02:17:00.123456789+00:00")).toBe(
+      "1794881820.123",
+    );
+    expect(pickerBound("2026-11-17T02:17:00.123+00:00")).toBe("1794881820.123");
+  });
+
   it("marks valid live previews as successful for the toolkit", async () => {
     const fetch = vi.fn<
       (
@@ -58,6 +65,11 @@ describe("time picker previews", () => {
     expect(
       (await parseTimePreview("bad time", "UTC", true, signal)).error,
     ).toBeTruthy();
+    for (const invalid of ["2026-02-30T02:17:00Z", "2026-11-17T24:00:00Z"]) {
+      expect(
+        (await parseTimePreview(invalid, "UTC", true, signal)).error,
+      ).toBeTruthy();
+    }
     expect(fetch).not.toHaveBeenCalled();
     expect(
       (await parseTimePreview("1794881820", "UTC", true, signal)).error,

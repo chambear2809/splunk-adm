@@ -30,6 +30,7 @@ DETECTOR_QUERY = (
     + ", ".join(_spl_string(name) for name in sorted(TARGET_WINDOWS))
     + ") | sort 0 scheduled_time"
 )
+MAX_INPUT_BYTES = 1024 * 1024
 MAX_DETECTOR_TIMESTAMP = 253402300799
 
 
@@ -76,7 +77,12 @@ def main(started=None):
         )
         return 1
     # Bounded input, never logged. No password or system-token fallback.
-    payload = json.loads(sys.stdin.read(1024 * 1024))
+    # Read one byte past the envelope limit so an oversized payload cannot be
+    # silently truncated into a valid JSON prefix.
+    raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("recovery action input exceeds maximum size")
+    payload = json.loads(raw.decode("utf-8"))
     if payload.get("app") != "splunk_adm":
         raise ValueError("wrong action namespace")
     target = payload.get("result", {}).get("name")
