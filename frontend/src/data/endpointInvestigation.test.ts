@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildEndpointObservationSearch,
+  buildEndpointIdentitySearch,
   buildEndpointSearch,
   endpointEvidenceSelection,
   discoverEndpointScopes,
@@ -151,6 +152,66 @@ describe("endpoint investigation contracts", () => {
     );
     expect(result.identityAvailable).toBe(true);
     expect(result.identityHistory[0]?.entity_id).toBe("pod-a");
+  });
+  it.each([
+    [
+      "missing scope publication",
+      [{ row_type: "snapshot_unavailable" }],
+      false,
+    ],
+    ["complete scope without matches", [], true],
+    [
+      "unverified default",
+      [{ row_type: "identity", scope_mapping_verified: 0 }],
+      false,
+    ],
+    [
+      "verified default",
+      [{ row_type: "identity", scope_mapping_verified: "1" }],
+      true,
+    ],
+  ] as const)("handles %s", async (_, rows, available) => {
+    const target = { ...selection, scope: "default" };
+    const query = buildEndpointIdentitySearch(target);
+    expect(query.indexOf('where scope="default"')).toBeLessThan(
+      query.indexOf("stats count"),
+    );
+    expect(query).toContain(
+      'where row_type="snapshot_unavailable" OR (address=',
+    );
+    const search = vi.fn().mockResolvedValue({
+      rows: [
+        ...rows.map((row) => ({
+          ...row,
+          scope: "default",
+          address: target.address,
+          entity_id: "a",
+          entity_kind: "pod",
+          valid_from: 50,
+        })),
+        {
+          row_type: "completion",
+          schema_version: 1,
+          input_count: rows.length,
+          output_count: rows.length,
+          input_capped: 0,
+          output_capped: 0,
+        },
+      ],
+      warnings: [],
+      errors: [],
+    });
+    const result = await runEndpointInvestigation(
+      { search },
+      {
+        read: vi.fn(),
+        readEndpoint: vi.fn().mockRejectedValue(new Error("no summary")),
+      },
+      target,
+      new AbortController().signal,
+    );
+    expect(result.identityAvailable).toBe(available);
+    expect(result.identityHistory).toHaveLength(available ? rows.length : 0);
   });
   it("preserves visible identity when summary configuration is unavailable", async () => {
     const search: SearchClient = {

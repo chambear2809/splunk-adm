@@ -94,22 +94,28 @@ export function isUnlistedScope(state: RoutingScopeState, value: string) {
 }
 
 interface MappingLister {
+  readonly mappingRevision?: number;
   list(signal?: AbortSignal): Promise<ObserverMapping[]>;
 }
 
-const sessionCache = new WeakMap<MappingLister, Promise<ObserverMapping[]>>();
+const sessionCache = new WeakMap<
+  MappingLister,
+  { revision?: number; request: Promise<ObserverMapping[]> }
+>();
 
 /** One caller-session read per page; a failure is not cached so Retry works. */
 export function loadObserverMappings(
   client: MappingLister = observerMappingClient,
 ): Promise<ObserverMapping[]> {
   const cached = sessionCache.get(client);
-  if (cached) return cached;
+  if (cached && cached.revision === client.mappingRevision)
+    return cached.request;
   const request = client.list().catch((error: unknown) => {
-    sessionCache.delete(client);
+    if (sessionCache.get(client)?.request === request)
+      sessionCache.delete(client);
     throw error;
   });
-  sessionCache.set(client, request);
+  sessionCache.set(client, { revision: client.mappingRevision, request });
   return request;
 }
 

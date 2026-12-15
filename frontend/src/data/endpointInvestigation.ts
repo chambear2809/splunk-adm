@@ -517,7 +517,9 @@ export function buildEndpointIdentitySearch(
 ): string {
   const valid = validateEndpointInput(selection);
   const address = literal(valid.address, 64);
-  return `search \`adm_identity_snapshot_read\` | where address="${address}" AND scope="${literal(valid.scope, 253)}" AND tonumber(valid_from)<${valid.end} AND (isnull(valid_end) OR tonumber(valid_end)>${valid.start}) | eval row_type="identity" | sort 0 - last_seen | eventstats count as input_count | head ${ENDPOINT_LIMITS.contexts} | appendpipe [ stats max(input_count) as input_count count as output_count | eval input_count=coalesce(input_count,0), row_type="completion", schema_version=1, input_capped=0, output_capped=if(input_count>${ENDPOINT_LIMITS.contexts},1,0) | fields row_type schema_version input_count output_count input_capped output_capped ] | fields row_type schema_version input_count output_count input_capped output_capped identity_key address scope entity_id entity_kind cluster namespace valid_from valid_end valid_to first_seen last_seen`;
+  // The macro only emits complete scopes. Check before narrowing to the IP
+  // so a missing publication cannot produce a successful empty history.
+  return `search \`adm_identity_snapshot_read\` | where scope="${literal(valid.scope, 253)}" | eval row_type="identity" | appendpipe [ stats count | where count=0 | eval row_type="snapshot_unavailable" ] | where row_type="snapshot_unavailable" OR (address="${address}" AND tonumber(valid_from)<${valid.end} AND (isnull(valid_end) OR tonumber(valid_end)>${valid.start})) | sort 0 - last_seen | eventstats count as input_count | head ${ENDPOINT_LIMITS.contexts} | appendpipe [ stats max(input_count) as input_count count as output_count | eval input_count=coalesce(input_count,0), row_type="completion", schema_version=1, input_capped=0, output_capped=if(input_count>${ENDPOINT_LIMITS.contexts},1,0) | fields row_type schema_version input_count output_count input_capped output_capped ] | fields row_type schema_version input_count output_count input_capped output_capped identity_key address scope scope_mapping_verified entity_id entity_kind cluster namespace valid_from valid_end valid_to first_seen last_seen`;
 }
 
 async function readEndpointIdentityHistory(
@@ -543,6 +545,10 @@ async function readEndpointIdentityHistory(
       budget: { serverSeconds: 20, clientMilliseconds: 25000 },
     });
     requireNoSearchErrors(result, "Endpoint identity search");
+    if (result.rows.some((row) => row.row_type === "snapshot_unavailable"))
+      throw new Error(
+        "No complete identity snapshot is visible for this scope.",
+      );
     const envelope = validateEnvelope(
       result.rows,
       "identity",
@@ -562,6 +568,7 @@ async function readEndpointIdentityHistory(
         typeof row.address !== "string" ||
         normalizeIp(row.address) !== selection.address ||
         row.scope !== selection.scope ||
+        (row.scope === "default" && Number(row.scope_mapping_verified) !== 1) ||
         typeof row.entity_id !== "string" ||
         typeof row.entity_kind !== "string" ||
         !Number.isFinite(validFrom) ||
@@ -582,7 +589,10 @@ async function readEndpointIdentityHistory(
           entity_kind: row.entity_kind,
           valid_from: validFrom,
           ...(validEnd === undefined ? {} : { valid_end: validEnd }),
-          scope_mapping_verified: 0 as const,
+          scope_mapping_verified:
+            Number(row.scope_mapping_verified) === 1
+              ? (1 as const)
+              : (0 as const),
         },
       ];
     });

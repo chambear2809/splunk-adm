@@ -11,7 +11,10 @@ import {
   type RoutingScopeOption,
   type RoutingScopeState,
 } from "./routingScopes";
-import type { ObserverMapping } from "./observerMappingClient";
+import {
+  ObserverMappingClient,
+  type ObserverMapping,
+} from "./observerMappingClient";
 
 const mappings: ObserverMapping[] = [
   {
@@ -118,6 +121,27 @@ describe("observer mapping session cache", () => {
     clearRoutingScopeCache(client);
     await loadObserverMappings(client);
     expect(client.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes cached routing scopes after an admin write", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ mappings: [] }))
+      .mockResolvedValueOnce(Response.json({ mapping: mappings[0] }))
+      .mockResolvedValueOnce(Response.json({ mappings }));
+    const client = new ObserverMappingClient(fetcher);
+    expect(await loadObserverMappings(client)).toEqual([]);
+    await client.map(mappings[0]);
+    expect(await loadObserverMappings(client)).toEqual(mappings);
+  });
+
+  it("never dispatches a previously cancelled mapping write", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const client = new ObserverMappingClient(fetcher);
+    await expect(
+      client.map(mappings[0], AbortSignal.abort()),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("does not cache a failure, so retry reaches the server again", async () => {

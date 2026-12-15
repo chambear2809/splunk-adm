@@ -596,7 +596,12 @@ export function DevicePage({
     <main className="atlas-page atlas-page-wide atlas-explore atlas-device-page">
       <ExploreTabs />
       <div className="atlas-explore-tools">
-        <DeviceLookup key={query} initial={query} suggestions={inventory} />
+        <DeviceLookup
+          key={query}
+          initial={query}
+          suggestions={inventory}
+          autoFocus={!query}
+        />
         <TimePicker
           earliest={earliest || state.earliest}
           latest={latest || state.latest}
@@ -677,7 +682,17 @@ export function DevicePage({
           )}
         </header>
         {navigation.error && <p role="alert">{navigation.error}</p>}
-        {!navigation.error && !query && <p role="status">No device selected</p>}
+        {!navigation.error && !query && (
+          <p role="status">
+            Enter a device name, management IP, serial number, or DN above to
+            inspect its observed conversations.{" "}
+            {demo && (
+              <a href={deviceURL("192.0.2.73")}>
+                Explore example device 192.0.2.73
+              </a>
+            )}
+          </p>
+        )}
         {query && load.status === "loading" && (
           <p role="status" className="muted">
             <RefreshCw size={13} className="spin" aria-hidden /> Loading…

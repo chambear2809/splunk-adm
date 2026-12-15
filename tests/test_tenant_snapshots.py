@@ -56,6 +56,18 @@ class TenantSnapshotsTest(unittest.TestCase):
             macros.get("adm_graph_from_summary(4)", "definition"),
         )
 
+    def test_default_identity_requires_verified_mapping_before_and_after_publish(self):
+        publisher = _conf("default/savedsearches.conf").get(
+            "ADM - Identity snapshot", "search"
+        )
+        reader = _conf("default/macros.conf").get(
+            "adm_identity_snapshot_read", "definition"
+        )
+        guard = 'scope!="default" OR tonumber(scope_mapping_verified)=1'
+        self.assertLess(publisher.index(guard), publisher.index("eventstats count"))
+        self.assertIn("fields address scope scope_mapping_verified", publisher)
+        self.assertIn(guard, reader)
+
     def test_overlay_restricts_derived_kv_to_administrators(self):
         self.assertTrue(OVERLAY.is_file())
         text = OVERLAY.read_text(encoding="utf-8")

@@ -122,6 +122,7 @@ export function Shell({
       );
     return () => controller.abort();
   }, [live]);
+  const showCases = casesAvailable || (!__ADM_SPLUNK_BUILD__ && !live);
   const navigationParams = (target: Page) =>
     sharedNavigationParams(search, page, target);
   const t = useSplunkTheme();
@@ -177,7 +178,7 @@ export function Shell({
     >
       <nav className="atlas-nav" aria-label="Application Atlas">
         <strong>Application Atlas</strong>
-        {NAV.filter(([, , label]) => label !== "Cases" || casesAvailable).map(
+        {NAV.filter(([, , label]) => label !== "Cases" || showCases).map(
           ([section, target, label]) => (
             <a
               key={section}
@@ -191,7 +192,7 @@ export function Shell({
         <QuickJump
           search={search}
           disabled={narrow}
-          casesAvailable={casesAvailable}
+          casesAvailable={showCases}
         />
         <span className="atlas-nav-spacer" />
         <a

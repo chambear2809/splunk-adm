@@ -417,11 +417,9 @@ export function MigrationPlannerPage({
       aria-labelledby="migration-title"
     >
       <h2 id="migration-title">Migration move groups</h2>
-      <p>
-        Group servers by who they were observed talking to, stop at shared
-        services, and see which cross-group conversations block a wave. Groups
-        and shared services are planning inferences; conversations are observed
-        summaries. Nothing here changes devices or other systems.
+      <p className="migration-intro">
+        Group observed servers into migration waves. This plan makes no
+        infrastructure changes.
       </p>
       {!live && <p role="status">Requires live data</p>}
       <form
@@ -469,13 +467,14 @@ export function MigrationPlannerPage({
           Seeds: one application or group per line
           <textarea
             aria-label="Seeds"
+            aria-describedby="migration-limits"
             rows={4}
             placeholder={"Orders = 10.0.0.1, 10.0.0.2\nBilling = 10.1.0.1"}
             value={seedText}
             onChange={(e) => setSeedText(e.target.value)}
             spellCheck={false}
           />
-          <span className="migration-hint">
+          <span id="migration-limits" className="migration-hint">
             Up to {PLANNER_LIMITS.seedGroups} lines and{" "}
             {PLANNER_LIMITS.seedAddresses} addresses. The text before = is a
             label.
@@ -488,6 +487,11 @@ export function MigrationPlannerPage({
           </summary>
           <fieldset>
             <legend>Traversal rules</legend>
+            <p>
+              Shared services stop group expansion. Review cross-group
+              conversations for potential blockers. Missing observations can
+              hide dependencies.
+            </p>
             <NumberRule
               label="Traversal depth"
               value={rules.maxDepth}

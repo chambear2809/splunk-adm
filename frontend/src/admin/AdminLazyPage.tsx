@@ -15,6 +15,7 @@ import {
   jobRunAssessment,
   jobStatus,
   loadHealth,
+  sourceAssessment,
   sourceStatus,
 } from "../health";
 import { useHealthStatus } from "../data/healthStatus";
@@ -94,6 +95,7 @@ export function loadAdminUi(): Promise<AdminUi> {
           jobRunAssessment,
           jobStatus,
           loadHealth,
+          sourceAssessment,
           sourceStatus,
         }),
         healthStatus: Object.freeze({ useHealthStatus }),

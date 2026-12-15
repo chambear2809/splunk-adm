@@ -3,7 +3,26 @@ export function HelpPage() {
   return (
     <main className="atlas-page atlas-help">
       <h1>Help</h1>
-      <h2>Views</h2>
+      <nav aria-label="Help sections">
+        <ul className="atlas-help-toc">
+          <li>
+            <a href="#views">Views</a>
+          </li>
+          <li>
+            <a href="#collectors">Collectors</a>
+          </li>
+          <li>
+            <a href="#about-evidence">Evidence</a>
+          </li>
+          <li>
+            <a href="#badges">Badges</a>
+          </li>
+          <li>
+            <a href="#keyboard">Keyboard</a>
+          </li>
+        </ul>
+      </nav>
+      <h2 id="views">Views</h2>
       <dl className="atlas-help-terms">
         <dt>Explore</dt>
         <dd>
@@ -39,7 +58,7 @@ export function HelpPage() {
           never merge.
         </dd>
       </dl>
-      <h2>Collectors Atlas reads</h2>
+      <h2 id="collectors">Collectors Atlas reads</h2>
       <p>
         Atlas ships no inputs.conf. Evidence comes from Splunk Stream
         (NetFlow/TCP), Splunk Connect for SNMP, the Splunk OTel Collector
@@ -108,12 +127,12 @@ export function HelpPage() {
           is followed both ways; blocked conversations are drawn, not followed.
         </li>
       </ul>
-      <h2>Badges</h2>
+      <h2 id="badges">Badges</h2>
       <p>
         Only exceptions are badged: <b>Unknown</b>, <b>Multiple owners</b>,{" "}
         <b>External</b>, <b>Blocked</b>, <b>Inferred</b>.
       </p>
-      <h2>Keyboard</h2>
+      <h2 id="keyboard">Keyboard</h2>
       <p>
         Tab into the map · ←/→ columns · ↑/↓ cards · Enter select · Esc clear ·
         Enter/Shift+Enter cycle highlights · Ctrl/⌘+scroll zoom.

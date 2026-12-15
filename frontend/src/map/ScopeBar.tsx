@@ -92,6 +92,7 @@ export function ScopeBar({
   const options = useScopeOptions(live, client, scenario);
   const selectedSingle = useRef(false);
   const [quickQuery, setQuickQuery] = useState("");
+  const [touched, setTouched] = useState<Set<keyof GraphArgs>>(() => new Set());
   useEffect(() => {
     if (!autoSelectSingle || !live || selectedSingle.current || options.loading)
       return;
@@ -140,7 +141,8 @@ export function ScopeBar({
         </div>
       )}
       {SCOPE_FIELDS.map((key, index) => {
-        const error = argError(key, args[key]);
+        const error =
+          args[key] || touched.has(key) ? argError(key, args[key]) : undefined;
         const disabled =
           options.loading ||
           SCOPE_FIELDS.slice(0, index).some(
@@ -163,11 +165,12 @@ export function ScopeBar({
                 error={!!error}
                 placeholder={`Choose ${key}`}
                 noOptionsMessage="No matching scope options"
-                onChange={(_e, { value }) =>
-                  demoArgs
-                    ? value === demoArgs[key] && onChange(demoArgs)
-                    : onChange(cascadeScope(args, key, value))
-                }
+                onChange={(_e, { value }) => {
+                  setTouched((current) => new Set(current).add(key));
+                  if (demoArgs) {
+                    if (value === demoArgs[key]) onChange(demoArgs);
+                  } else onChange(cascadeScope(args, key, value));
+                }}
               >
                 {scopeValues(options.rows, args, key).map((value) => {
                   const reason =
@@ -190,7 +193,7 @@ export function ScopeBar({
             )}
             <small id={`${id}-${key}-help`}>
               {error ??
-                (disabled && !options.loading
+                (touched.has(key) && disabled && !options.loading
                   ? "Choose the preceding scope first."
                   : "")}
             </small>

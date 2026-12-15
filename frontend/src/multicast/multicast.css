@@ -4,6 +4,9 @@
   max-width: 1600px;
   width: 100%;
 }
+.atlas .multicast-page a {
+  color: var(--adm-link);
+}
 .atlas .multicast-page h1,
 .atlas .multicast-page h2,
 .atlas .multicast-page h3 {

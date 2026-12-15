@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { splunkCaseClient } from "../investigations/caseClient";
+import { resolveTime } from "../data/timeBounds";
 import { JourneyLazyEvidence } from "../JourneyLazyEvidence";
 
 /** User-entered absolute UTC window; this does not claim captured evidence. */
@@ -42,15 +43,37 @@ export function utcPresetWindow(
   return { start: stamp(endMs - minutes * 60 * 1000), end: stamp(endMs) };
 }
 
-export function CasesPage() {
+export function CasesPage({
+  earliest = "-15m",
+  latest = "now",
+  timezone,
+  demo = false,
+}: {
+  earliest?: string;
+  latest?: string;
+  timezone?: string;
+  demo?: boolean;
+} = {}) {
+  const [initial] = useState(() => {
+    const now = Math.floor(Date.now() / 1000);
+    const from = resolveTime(earliest, timezone, now);
+    const to = resolveTime(latest, timezone, now);
+    if (from === undefined || to === undefined || from >= to)
+      return { start: "", end: "" };
+    const stamp = (seconds: number) =>
+      new Date(seconds * 1000).toISOString().replace(/\.000Z$/, "Z");
+    return { start: stamp(from), end: stamp(to) };
+  });
+  const [preset, setPreset] = useState("");
   const id = useId();
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+  const [start, setStart] = useState(initial.start);
+  const [end, setEnd] = useState(initial.end);
   const [window, setWindow] = useState<{ start: string; end: string }>();
   const [error, setError] = useState("");
   const client = useMemo(() => splunkCaseClient(), []);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (demo) return;
     if (!validCasesWindow(start, end)) {
       setWindow(undefined);
       setError(
@@ -67,6 +90,10 @@ export function CasesPage() {
       <p>
         Add and share notes for a time window. Notes do not include source
         evidence.
+      </p>
+      <p>
+        {demo ? "Demo preview. " : ""}Shared cases require a supported Splunk
+        deployment with case access enabled for your role.
       </p>
       <form
         className="atlas-cases-window"
@@ -86,6 +113,7 @@ export function CasesPage() {
               disabled={!!window}
               onClick={() => {
                 const w = utcPresetWindow(mins);
+                setPreset(`Selected UTC window from ${w.start} to ${w.end}`);
                 setStart(w.start);
                 setEnd(w.end);
                 setError("");
@@ -101,6 +129,9 @@ export function CasesPage() {
             </button>
           ))}
         </div>
+        <span className="atlas-visually-hidden" role="status">
+          {preset}
+        </span>
         <label htmlFor={`${id}-start`}>Case window start (UTC)</label>
         <input
           id={`${id}-start`}
@@ -121,7 +152,11 @@ export function CasesPage() {
           spellCheck={false}
           autoComplete="off"
         />
-        <button type="submit" className="atlas-btn-primary" disabled={!!window}>
+        <button
+          type="submit"
+          className="atlas-btn-primary"
+          disabled={demo || !!window}
+        >
           Open shared cases
         </button>
       </form>

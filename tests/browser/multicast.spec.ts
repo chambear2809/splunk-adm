@@ -362,3 +362,22 @@ test("editing inputs cancels the overview search", async ({ page }) => {
   await page.waitForTimeout(5500);
   await expect(page.getByRole("table")).toHaveCount(0);
 });
+
+test("All protocols carries the last submitted window after edits", async ({
+  page,
+}) => {
+  await profiles(page, configuration.profiles);
+  await page.goto(scopeLink());
+  await page
+    .getByLabel("From (UTC)")
+    .fill(new Date((earliest + 60) * 1000).toISOString().slice(0, 19));
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  const back = page.getByRole("link", { name: "All protocols" });
+  await expect(back).toHaveAttribute(
+    "href",
+    new RegExp("p_earliest=" + (earliest + 60)),
+  );
+  const url = new URL((await back.getAttribute("href"))!, page.url());
+  expect(url.searchParams.get("p_scope")).toBe("lab:media");
+  expect(url.searchParams.get("p_latest")).toBe(String(latest));
+});

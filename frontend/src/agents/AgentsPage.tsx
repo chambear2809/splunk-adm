@@ -518,7 +518,11 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         <span className="agents-status" data-status={status}>
           {STATUS_LABEL[status]}
         </span>
-        <p data-testid="agents-verdict" title={verdict}>
+        <p
+          data-testid="agents-verdict"
+          title={verdict}
+          aria-label={`Summary: ${verdict}`}
+        >
           {verdict}
         </p>
       </header>
@@ -688,55 +692,62 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
                   </button>
                 ) : null}
               </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Agent</th>
-                    <th>Status</th>
-                    <th>Calls</th>
-                    <th>Errors</th>
-                    <th>Tokens</th>
-                    <th>p95</th>
-                    <th>Cluster / Namespace</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleFleet.map((row) => (
-                    <tr
-                      key={row.id}
-                      onClick={() => setSelectedId(row.id)}
-                      className={
-                        selectedId === row.id
-                          ? "agents-fleet-selected"
-                          : undefined
-                      }
-                    >
-                      <td>
-                        <button
-                          type="button"
-                          className="agents-fleet-btn"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setSelectedId(row.id);
-                          }}
-                        >
-                          {row.agentName}
-                        </button>
-                      </td>
-                      <td>{STATUS_LABEL[row.status]}</td>
-                      <td>{row.calls}</td>
-                      <td>{row.errors}</td>
-                      <td>{row.tokens}</td>
-                      <td>{row.p95Ms} ms</td>
-                      <td>
-                        {[row.cluster, row.namespace]
-                          .filter(Boolean)
-                          .join(" / ") || "—"}
-                      </td>
+              <div
+                className="agents-fleet-table"
+                role="region"
+                aria-label="Agent fleet table"
+                tabIndex={0}
+              >
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Agent</th>
+                      <th>Status</th>
+                      <th>Calls</th>
+                      <th>Errors</th>
+                      <th>Tokens</th>
+                      <th>p95</th>
+                      <th>Cluster / Namespace</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {visibleFleet.map((row) => (
+                      <tr
+                        key={row.id}
+                        onClick={() => setSelectedId(row.id)}
+                        className={
+                          selectedId === row.id
+                            ? "agents-fleet-selected"
+                            : undefined
+                        }
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            className="agents-fleet-btn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelectedId(row.id);
+                            }}
+                          >
+                            {row.agentName}
+                          </button>
+                        </td>
+                        <td>{STATUS_LABEL[row.status]}</td>
+                        <td>{row.calls}</td>
+                        <td>{row.errors}</td>
+                        <td>{row.tokens}</td>
+                        <td>{row.p95Ms} ms</td>
+                        <td>
+                          {[row.cluster, row.namespace]
+                            .filter(Boolean)
+                            .join(" / ") || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           ) : null}
           <SessionWaterfall

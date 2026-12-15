@@ -441,6 +441,7 @@ export function ProtocolLensLayout<
             ? "Source evidence could not be read for this role."
             : verdict;
 
+  const unavailable = banner?.state === "unavailable";
   const showViewSwitch = Boolean(matrixView) && !isLoading && !hideBody;
 
   const primaryFields = useMemo(
@@ -604,7 +605,9 @@ export function ProtocolLensLayout<
               Investigate
             </button>
           )}
-          <StatusChip status={coverageStatus} label={coverageLabel} />
+          {!unavailable && (
+            <StatusChip status={coverageStatus} label={coverageLabel} />
+          )}
         </div>
       </header>
 
@@ -619,8 +622,27 @@ export function ProtocolLensLayout<
           <StatusChip status={effectiveVerdictStatus} />
         )}
         <p className="pl-verdict-text" data-pl-data="true">
-          {effectiveVerdict}
+          {unavailable ? (
+            <span data-testid="protocol-state-unavailable">
+              {banner.reason?.replace(/^Not covered\s*[—:-]\s*/i, "") ||
+                effectiveVerdict}{" "}
+              <strong>{scope || "No scope selected"}</strong> ·{" "}
+              {formatUtcWindow(earliest, latest)}. Check the scope and time
+              window or review source profiles in Setup.
+            </span>
+          ) : (
+            effectiveVerdict
+          )}
         </p>
+        {unavailable && banner.onAction && banner.actionLabel && (
+          <button
+            type="button"
+            className="pl-btn-secondary"
+            onClick={banner.onAction}
+          >
+            {banner.actionLabel}
+          </button>
+        )}
         {isCapOnlyBanner && banner?.reason ? (
           <span
             className="pl-cap-wrap"
@@ -795,7 +817,9 @@ export function ProtocolLensLayout<
         </form>
       ) : null}
 
-      {banner && !isCapOnlyBanner ? <ProtocolStateBanner {...banner} /> : null}
+      {banner && !unavailable && !isCapOnlyBanner ? (
+        <ProtocolStateBanner {...banner} />
+      ) : null}
 
       {isLoading ? (
         <div

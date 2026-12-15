@@ -68,6 +68,7 @@ export class ObserverMappingClient {
   ) {}
 
   private async request(body?: unknown, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const defaults = getDefaultFetchInit();
     const headers = new Headers(defaults.headers);
     if (body !== undefined) headers.set("Content-Type", "application/json");
@@ -113,11 +114,22 @@ export class ObserverMappingClient {
     });
   }
 
+  private revision = 0;
+  get mappingRevision() {
+    return this.revision;
+  }
+
   async map(
     document: ObserverMapping,
     signal?: AbortSignal,
   ): Promise<ObserverMapping> {
-    const content = await this.request(document, signal);
+    let content;
+    try {
+      content = await this.request(document, signal);
+    } finally {
+      // A lost response can still mean the server committed the change.
+      this.revision++;
+    }
     const confirmed = mapping(content.mapping);
     if (!confirmed) {
       throw new Error("Observer mapping response was malformed.");

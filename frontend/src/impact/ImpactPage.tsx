@@ -744,7 +744,16 @@ export function ImpactPage({
           <p role="status" className="muted">
             Pick an element: a leaf, spine, FI, ESXi host, VM, app or interface
             (<code>leaf101|eth1/21</code>, <code>if:vpc-1-22</code>). Add up to{" "}
-            {MAX_IMPACT_ELEMENTS} to fail together.
+            {MAX_IMPACT_ELEMENTS} to fail together.{" "}
+            {demo && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => setElements(["leaf-101"])}
+              >
+                Try leaf-101
+              </button>
+            )}
           </p>
         )}
         {load.status === "loading" && (
@@ -1029,15 +1038,17 @@ export function ImpactPage({
             denied={load.status === "error" && load.denied}
           />
         )}
-        <ChangeVerification
-          client={client}
-          live={!demo}
-          scope={scope}
-          editableScope={demo}
-          candidates={verifyCandidates}
-          open={verifyOpen}
-          onToggle={setVerifyOpen}
-        />
+        {elements.length > 0 && (
+          <ChangeVerification
+            client={client}
+            live={!demo}
+            scope={scope}
+            editableScope={demo}
+            candidates={verifyCandidates}
+            open={verifyOpen}
+            onToggle={setVerifyOpen}
+          />
+        )}
       </div>
     </main>
   );

@@ -28,7 +28,7 @@ import { OverviewView } from "./OverviewView";
 import { QuerierStrip } from "./QuerierStrip";
 import { investigateScope, type ScopeOverviewResult } from "./scopeOverview";
 import { SourceCoverage, sourceLabel } from "./SourceCoverage";
-import { URL_STATE_CHANGED } from "../app/urlState";
+import { pageURL, URL_STATE_CHANGED } from "../app/urlState";
 import "./multicast.css";
 
 interface Props {
@@ -385,6 +385,7 @@ export function MulticastPage({
   );
   const now = Math.floor(Date.now() / 1000);
   const start = initial.request ?? initial.window;
+  const [committedWindow, setCommittedWindow] = useState(start);
   const [scope, setScope] = useState(start?.scope ?? "");
   const [group, setGroup] = useState(initial.request?.group ?? "");
   const [sender, setSender] = useState(initial.request?.sender ?? "");
@@ -534,6 +535,7 @@ export function MulticastPage({
       setInvestigation({ status: "idle" });
       setOverview({ status: "loading" });
       writeLink(scopeLink(target, view));
+      setCommittedWindow(target);
       void searchScope(target, false);
     } catch (err) {
       setError(message(err));
@@ -557,6 +559,7 @@ export function MulticastPage({
       setDetail(true);
       setInvestigation({ status: "loading" });
       setResultRevision(revision);
+      setCommittedWindow(request);
       const params = multicastLink(request);
       params.set("mc_view", view);
       writeLink(params);
@@ -640,9 +643,18 @@ export function MulticastPage({
     configuration.status === "ready" &&
     fingerprint !== configuration.value.fingerprint;
   const connected = live && client;
+  const backParams = new URLSearchParams({ mode: live ? "live" : "demo" });
+  if (committedWindow) {
+    backParams.set("p_scope", committedWindow.scope);
+    backParams.set("p_earliest", String(committedWindow.earliest));
+    backParams.set("p_latest", String(committedWindow.latest));
+  }
   return (
     <main className="multicast-page">
       <header>
+        <a href={pageURL("protocols", backParams) + "#multicast"}>
+          ← All protocols
+        </a>
         <h1>Multicast</h1>
         <p>
           Find multicast senders, receiver interest, and gaps in forwarding
@@ -677,7 +689,10 @@ export function MulticastPage({
       )}
       {!connected ? (
         <p className="multicast-notice">
-          Multicast investigation is available with a live Splunk connection.
+          Multicast investigation is available with a live Splunk connection.{" "}
+          Ask your administrator to verify Stream IGMP, NetFlow or NX-OS
+          forwarding profiles in <a href={pageURL("setup")}>Setup</a> for your
+          routing scope.
         </p>
       ) : configuration.status === "loading" ? (
         <p role="status">Loading verified multicast profiles…</p>

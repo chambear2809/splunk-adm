@@ -1080,52 +1080,64 @@ export function ApplicationsPage({
         </p>
       )}
       {!!sorted.length && (
-        <CatalogTable
-          columns={columns}
-          sort={sort}
-          onSort={(key, descending) => setSort({ key, descending })}
-          rows={shown}
-          cell={(row, key) =>
-            key === "service" ? (
-              mapAction(
-                row,
-                <button
-                  type="button"
-                  className="link"
-                  aria-label={`Business ownership for ${row.service}`}
-                  onClick={(event) => {
-                    ownershipTrigger.current = event.currentTarget;
-                    setOwnershipKey(row._key);
-                  }}
-                >
-                  Ownership
-                </button>,
-              )
-            ) : key === "environment" ? (
-              [row.environment, row.cluster, row.namespace]
-                .map((value) => scopeLabel(String(value ?? "")))
-                .join(" · ")
-            ) : key === "window_end" ? (
-              typeof row.window_end === "number" ? (
-                <span
-                  title={
-                    typeof row.window_start === "number"
-                      ? `${utc(row.window_start)} – ${utc(row.window_end)}`
-                      : undefined
-                  }
-                >
-                  {utc(row.window_end).replace(" UTC", "")}
-                </span>
+        <>
+          <p className="catalog-scroll-hint">
+            Scroll across for traffic counts and the UTC window.
+          </p>
+          <CatalogTable
+            columns={columns}
+            sort={sort}
+            onSort={(key, descending) => setSort({ key, descending })}
+            rows={shown}
+            cell={(row, key) =>
+              key === "service" ? (
+                mapAction(
+                  row,
+                  <>
+                    {typeof row.blocked_1h === "number" && (
+                      <small className="catalog-mobile-count">
+                        {row.blocked_1h} blocked · 1h
+                      </small>
+                    )}
+                    <button
+                      type="button"
+                      className="link"
+                      aria-label={`Business ownership for ${row.service}`}
+                      onClick={(event) => {
+                        ownershipTrigger.current = event.currentTarget;
+                        setOwnershipKey(row._key);
+                      }}
+                    >
+                      Ownership
+                    </button>
+                  </>,
+                )
+              ) : key === "environment" ? (
+                [row.environment, row.cluster, row.namespace]
+                  .map((value) => scopeLabel(String(value ?? "")))
+                  .join(" · ")
+              ) : key === "window_end" ? (
+                typeof row.window_end === "number" ? (
+                  <span
+                    title={
+                      typeof row.window_start === "number"
+                        ? `${utc(row.window_start)} – ${utc(row.window_end)}`
+                        : undefined
+                    }
+                  >
+                    {utc(row.window_end).replace(" UTC", "")}
+                  </span>
+                ) : (
+                  "—"
+                )
+              ) : typeof row[key] === "string" ? (
+                scopeLabel(row[key] as string)
               ) : (
-                "—"
+                (row[key] ?? "—")
               )
-            ) : typeof row[key] === "string" ? (
-              scopeLabel(row[key] as string)
-            ) : (
-              (row[key] ?? "—")
-            )
-          }
-        />
+            }
+          />
+        </>
       )}
       {ownershipRow && (
         <section aria-label={`Ownership context for ${ownershipRow.service}`}>

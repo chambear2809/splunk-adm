@@ -15,9 +15,7 @@
   margin: 0;
   flex: 1 1 12rem;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .atlas .agents-page .atlas-page-head h1 {
   margin: 0;
@@ -111,6 +109,16 @@
   border-collapse: collapse;
   margin-bottom: 0.75rem;
 }
+.atlas .agents-fleet-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+.atlas .agents-fleet-table:focus-visible {
+  outline: 2px solid var(--adm-select-ring, #0b6e73);
+  outline-offset: 2px;
+}
 .atlas .agents-fleet th,
 .atlas .agents-fleet td {
   border-bottom: 1px solid var(--adm-line, var(--adm-card-border, #c3cbd4));
@@ -166,6 +174,19 @@
   }
   .atlas .agents-workspace {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 600px) {
+  .atlas .agents-page .atlas-page-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .atlas .agents-page .atlas-page-head h1 {
+    flex: 1 1 100%;
+  }
+  .atlas .agents-page .atlas-page-head [data-testid="agents-verdict"] {
+    flex: 1 1 100%;
+    white-space: normal;
   }
 }
 .atlas .agents-layer-toggles {

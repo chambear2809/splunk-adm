@@ -34,6 +34,28 @@ const report: HealthReport = {
 const search = vi.fn();
 const client: SearchClient = { search };
 describe("pipeline health", () => {
+  it("prioritizes active sources with missing evidence without blaming staged sources", () => {
+    const html = renderToStaticMarkup(
+      <HealthResults
+        report={{
+          ...report,
+          sources: [
+            { name: "Optional", expectation: "staged", warning: "No feed" },
+            {
+              name: "Active ACI",
+              expectation: "active",
+              status: "unavailable",
+              probeLookbackSeconds: 3600,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain("1 source needs attention");
+    expect(html).toContain("Receipt window · 1 h");
+    expect(html.indexOf("Active ACI")).toBeLessThan(html.indexOf("Optional"));
+    expect(html).toContain("Review source expectations in Setup");
+  });
   it("preserves the deployment URL prefix in endpoint navigation", () => {
     vi.stubGlobal("location", {
       pathname: "/splunk/en-US/app/splunk_adm/data_health",

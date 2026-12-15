@@ -129,7 +129,12 @@ export function AtlasApp({
             inSplunk={inSplunk}
           />
         ) : page === "cases" ? (
-          <CasesPage />
+          <CasesPage
+            earliest={state.earliest}
+            latest={state.latest}
+            timezone={timezone}
+            demo={mode === "demo"}
+          />
         ) : page === "data_health" || page === "setup" ? (
           <AdminLazyPage
             tab={page}

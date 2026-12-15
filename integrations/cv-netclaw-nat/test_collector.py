@@ -17,6 +17,21 @@ PODS = {"10.245.2.194": POD}
 
 
 class CollectorTest(unittest.TestCase):
+    def test_shipper_requires_destination_and_token_from_the_same_secret(self):
+        manifest = Path(__file__).with_name("shipper.yaml").read_text()
+        self.assertIn("https://${env:ATLAS_HEC_HOST}/services/collector", manifest)
+        for key in ("host", "token"):
+            self.assertIn(
+                f"- name: ATLAS_HEC_{key.upper()}\n"
+                "              valueFrom:\n"
+                "                secretKeyRef:\n"
+                "                  name: atlas-splunk-cloud-hec\n"
+                f"                  key: {key}\n",
+                manifest,
+            )
+        self.assertNotIn("optional: true", manifest)
+        self.assertIn("insecure_skip_verify: false", manifest)
+
     def test_translated_port_uses_reply(self):
         event = collector.envelope(LINE, PODS, now=1796831859.5)
         self.assertEqual(event["source_port"], 38024)

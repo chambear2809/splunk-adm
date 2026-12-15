@@ -90,18 +90,27 @@
     "captured_at": 1792294645,
     "reviewed_macro_compatibility": {
       "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
-      "reviewed_macro_file_sha256": "a31b49e9cfe54cee4c495a3d4194ea1c179754b9790260c1940b4bed0fd21c4e",
+      "reviewed_macro_file_sha256": "ca1cb85c8c4d7864a055c205805bdbd3cf7aa01ac90703a36a6b2a36d4be4b80",
       "method": "static review only; no recapture",
-      "reason": "Static comparison of the transitive adm_graph(4) macro definitions found no changes. The current identity snapshot reader and the new automation and preview stanzas are independent of that expansion.",
+      "reason": "Compared with bb206d0. Only adm_identity_snapshot_read changed to require verified default mappings. It is outside the transitive adm_graph(4) expansion.",
       "modified_macro_stanzas": [
-        "adm_business_service_grant(1)",
-        "adm_dependency_alert_evaluation",
-        "adm_identity_snapshot_read",
-        "adm_index_observer_inventory",
-        "adm_observer_inventory_schema_qualified",
-        "adm_observer_inventory_stale_after_seconds"
+        "adm_identity_snapshot_read"
       ],
       "prior_reviews": [
+        {
+          "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
+          "reviewed_macro_file_sha256": "a31b49e9cfe54cee4c495a3d4194ea1c179754b9790260c1940b4bed0fd21c4e",
+          "method": "static review only; no recapture",
+          "reason": "Static comparison of the transitive adm_graph(4) macro definitions found no changes. The current identity snapshot reader and the new automation and preview stanzas are independent of that expansion.",
+          "modified_macro_stanzas": [
+            "adm_business_service_grant(1)",
+            "adm_dependency_alert_evaluation",
+            "adm_identity_snapshot_read",
+            "adm_index_observer_inventory",
+            "adm_observer_inventory_schema_qualified",
+            "adm_observer_inventory_stale_after_seconds"
+          ]
+        },
         {
           "captured_macro_file_sha256": "acb24335ee60e4eacbdd2914783915e926443a4c2e036c54725d819a00150aa0",
           "reviewed_macro_file_sha256": "7ae3ccbd3188eb7a7fd14a83cff2d03210d6163213ab031b066926d49d3c0142",

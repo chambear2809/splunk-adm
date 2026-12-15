@@ -287,3 +287,12 @@ describe("Explore, Admin, trace and device links", () => {
     }
   });
 });
+
+it("explains invalid scope links without echoing the rejected input", () => {
+  const { notice, state } = recoverUrlState(
+    new URLSearchParams({ mode: "live", service: "bad|value" }),
+  );
+  expect(state.args.service).toBe("");
+  expect(notice).toContain("Service may contain");
+  expect(notice).not.toContain("bad|value");
+});

@@ -7,6 +7,7 @@ import {
   loadHealth,
   jobStatus,
   sourceStatus,
+  sourceAssessment,
   type HealthReport,
 } from "./health";
 import type { SearchClient } from "./data/searchClient";
@@ -164,6 +165,7 @@ export function HealthResults({
             unknown.
           </p>
         )}
+      <HealthAttentionSummary report={report} />
       <h3>Data sources</h3>
       <p className="muted small">
         Source receipt is evaluated against administrator expectations. Quiet
@@ -179,24 +181,30 @@ export function HealthResults({
           "Events / max delay",
           "Scope and identity",
         ]}
-        rows={report.sources.map((s) => ({
-          key: s.name,
-          cells: [
-            s.name,
-            `${sourceStatus(s, evaluatedAt(report))}${s.staleAfterSeconds ? ` (freshness ${s.staleAfterSeconds}s)` : ""}`,
-            `${time(s.latestEvent)}\n${time(s.latestIndexed)}`,
-            `${s.records ?? "Unknown"} / ${s.maxIngestLag === undefined ? "Unknown" : `${Math.round(s.maxIngestLag)}s`}`,
-            [
-              s.unmapped === undefined ? undefined : `${s.unmapped} unmapped`,
-              s.unresolved === undefined
-                ? undefined
-                : `${s.unresolved} unresolved`,
-              s.warning,
-            ]
-              .filter(Boolean)
-              .join(" · ") || "—",
-          ],
-        }))}
+        rows={[...report.sources]
+          .sort(
+            (a, b) =>
+              Number(b.expectation === "active") -
+              Number(a.expectation === "active"),
+          )
+          .map((s) => ({
+            key: s.name,
+            cells: [
+              s.name,
+              `${sourceStatus(s, evaluatedAt(report))}${s.staleAfterSeconds ? ` (freshness ${s.staleAfterSeconds}s)` : ""}${s.probeLookbackSeconds ? `\nReceipt window · ${s.probeLookbackSeconds % 3600 === 0 ? `${s.probeLookbackSeconds / 3600} h` : `${s.probeLookbackSeconds} s`}` : ""}`,
+              `${time(s.latestEvent)}\n${time(s.latestIndexed)}`,
+              `${s.records ?? "Unknown"} / ${s.maxIngestLag === undefined ? "Unknown" : `${Math.round(s.maxIngestLag)}s`}`,
+              [
+                s.unmapped === undefined ? undefined : `${s.unmapped} unmapped`,
+                s.unresolved === undefined
+                  ? undefined
+                  : `${s.unresolved} unresolved`,
+                s.warning,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "—",
+            ],
+          }))}
       />
       {report.optionalEvidence.length > 0 && (
         <section aria-labelledby="optional-source-health">
@@ -330,6 +338,39 @@ export function HealthResults({
         }))}
       />
     </>
+  );
+}
+
+function HealthAttentionSummary({ report }: { report: HealthReport }) {
+  const attention = report.sources.filter((source) => {
+    if (source.expectation !== "active") return false;
+    const { state } = sourceAssessment(source, evaluatedAt(report));
+    return state === "attention" || state === "unknown";
+  });
+  if (!report.warnings.length && !attention.length) return null;
+  return (
+    <section
+      className="health-attention-summary"
+      aria-labelledby="health-attention-title"
+    >
+      <h3 id="health-attention-title">Start here</h3>
+      <p>
+        {attention.length
+          ? `${attention.length} source${attention.length === 1 ? " needs" : "s need"} attention. Review these before investigating a map path.`
+          : "This check is incomplete. Review the warnings above. A quiet source can still have unknown collection health."}
+      </p>
+      {attention.length > 0 && (
+        <ul>
+          {attention.slice(0, 5).map((source) => (
+            <li key={source.name}>
+              <strong>{source.name}</strong> ·{" "}
+              {sourceStatus(source, evaluatedAt(report))}
+            </li>
+          ))}
+        </ul>
+      )}
+      <a href={pageURL("setup")}>Review source expectations in Setup</a>
+    </section>
   );
 }
 /** `asOf`: evaluate a past window's end instead of the shared current report. */

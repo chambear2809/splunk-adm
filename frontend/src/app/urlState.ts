@@ -428,10 +428,18 @@ export function recoverUrlState(params: URLSearchParams, inSplunk = false) {
       dropped.push(key);
     }
   }
+  // Explain rejected scope fields without reflecting the supplied values.
+  const guidance = (["service", "environment", "cluster", "namespace"] as const)
+    .filter((key) => dropped.includes(key))
+    .map((key) => argError(key, params.get(key) ?? ""))
+    .filter(Boolean);
   return {
     state: parseUrlState(clean, inSplunk),
     notice: dropped.length
-      ? `Some link parameters were invalid and were reset: ${[...new Set(dropped)].join(", ")}.`
+      ? [
+          `Some link parameters were invalid and were reset: ${[...new Set(dropped)].join(", ")}.`,
+          ...guidance,
+        ].join(" ")
       : undefined,
   };
 }

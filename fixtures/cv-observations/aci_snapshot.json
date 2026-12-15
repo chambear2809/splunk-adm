@@ -1,0 +1,24 @@
+{
+  "schema": "application_atlas.aci_fabric_snapshot.v1",
+  "classification": "inventory_snapshot",
+  "qualification": "complete_two_pass_capture",
+  "traversal": "not_observed",
+  "capture_id": "cv-sanitized-aci-001",
+  "capture_started": 1797307550,
+  "capture_completed": 1797307560,
+  "as_of": 1797307560,
+  "authority": "cv-aci-readonly",
+  "scope": "CV",
+  "provenance": {
+    "source": "atlas:aci_poll",
+    "sourcetype": "adm:aci_poll:v1"
+  },
+  "devices": [
+    {"id": "leaf-101", "name": "leaf-101", "role": "leaf"},
+    {"id": "spine-201", "name": "spine-201", "role": "spine"}
+  ],
+  "links": [
+    {"id": "link-leaf101-spine201", "a_device": "leaf-101", "b_device": "spine-201", "a_interface": "eth1/49", "b_interface": "eth1/1"}
+  ],
+  "routed_interfaces": []
+}

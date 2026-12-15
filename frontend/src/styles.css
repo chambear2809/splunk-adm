@@ -2371,6 +2371,34 @@
 .adm .atlas-map-header .actions {
   margin-left: auto;
 }
+@media (max-width: 700px) {
+  .atlas-nav {
+    gap: 4px 12px;
+    padding: 5px 12px;
+  }
+  .atlas-nav a {
+    min-height: 26px;
+    box-sizing: border-box;
+  }
+  .atlas-nav .atlas-help-link {
+    width: 26px;
+    height: 26px;
+  }
+  .atlas-nav-spacer {
+    display: none;
+  }
+  .atlas-nav .atlas-quickjump-trigger kbd {
+    display: none;
+  }
+  .adm .atlas-map-header {
+    gap: 5px 8px;
+    padding: 4px 10px;
+  }
+  .adm .atlas-map-header .scope-button {
+    min-height: 30px;
+    max-width: 100%;
+  }
+}
 .adm .popover.scope-popover {
   left: 12px;
   right: auto;
@@ -3247,6 +3275,45 @@
   gap: 6px;
   padding-left: 18px;
 }
+.atlas-help {
+  max-width: 980px;
+}
+.atlas-help-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 0;
+  list-style: none;
+}
+.atlas-help-toc a {
+  color: var(--adm-link);
+}
+.health-attention-summary {
+  margin: 12px 0 18px;
+  padding: 12px 14px;
+  border-left: 4px solid var(--adm-warn-icon, #b26b00);
+  background: var(--adm-warn-bg, #fff4db);
+}
+.health-attention-summary h3 {
+  margin-top: 0;
+}
+.health-attention-summary ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+.setup-next-step {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--adm-line, #c8d2d1);
+  border-radius: 6px;
+  background: var(--adm-surface, #fff);
+}
+.setup-next-step h3 {
+  margin: 0 0 4px;
+}
+.setup-next-step p {
+  margin: 0;
+}
 .atlas-help-terms dt {
   font-weight: 650;
 }
@@ -3619,4 +3686,53 @@
 }
 .atlas .atlas-endpoint-form .atlas-field-stack {
   min-width: 160px;
+}
+.catalog-scroll-hint,
+.atlas-application-cell .catalog-mobile-count {
+  display: none;
+}
+.atlas-prerequisite {
+  max-width: 62rem;
+  padding: 8px 10px;
+  border-left: 3px solid var(--adm-focus, #006eaa);
+  background: color-mix(in srgb, var(--adm-surface, #fff) 88%, #006eaa);
+}
+.migration-intro {
+  max-width: 70ch;
+}
+@media (max-width: 600px) {
+  table[aria-label="Application catalog"] :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    max-width: 44vw;
+    background: var(--adm-surface);
+    border-right: 1px solid var(--adm-line);
+    overflow-wrap: anywhere;
+  }
+  .atlas-application-cell > div {
+    gap: 4px 10px;
+  }
+  .atlas-application-cell button {
+    min-height: 28px;
+  }
+  .catalog-scroll-hint,
+  .atlas-application-cell .catalog-mobile-count {
+    display: block;
+    font-size: 12px;
+    color: var(--adm-ink-2);
+  }
+  .catalog-mobile-count {
+    flex-basis: 100%;
+  }
+  .atlas .atlas-endpoint-form {
+    align-items: stretch;
+  }
+  .atlas .atlas-endpoint-form .atlas-field-stack {
+    min-width: min(100%, 260px);
+    flex: 1 1 100%;
+  }
+  .migration-intro {
+    max-width: 100%;
+  }
 }

@@ -147,7 +147,7 @@ function writeProtocolParams(parsed: ParsedProtocolLink) {
     const current = new URLSearchParams(location.search);
     const next = new URLSearchParams();
     if (current.has("mode")) next.set("mode", current.get("mode")!);
-    if (parsed.lens) {
+    if (parsed.lens || parsed.scope || parsed.earliest !== undefined) {
       protocolLink(parsed).forEach((value, key) => next.set(key, value));
     }
     const qs = next.toString();
@@ -408,14 +408,18 @@ export function ProtocolsPage({
     [config.profiles],
   );
 
+  const selectedScope =
+    params.scope ?? (scopes.length === 1 ? scopes[0] : undefined);
+  const needsScope =
+    scopes.length > 0 && (!selectedScope || !scopes.includes(selectedScope));
   const configuredByLens = useMemo(() => {
     const counts = new Map<ProtocolLensId, number>();
     for (const profile of config.profiles) {
-      if (profile.scope !== (params.scope ?? scopes[0])) continue;
+      if (profile.scope !== selectedScope) continue;
       counts.set(profile.lens, (counts.get(profile.lens) ?? 0) + 1);
     }
     return counts;
-  }, [config.profiles, params.scope, scopes]);
+  }, [config.profiles, selectedScope]);
 
   const openLens = useCallback(
     (lensId: ProtocolLensId) => {
@@ -425,28 +429,31 @@ export function ProtocolsPage({
       const win = hubSearchWindow(params.earliest, params.latest);
       const next: ParsedProtocolLink = {
         lens: lensId,
-        scope: params.scope ?? scopes[0],
+        scope: selectedScope,
         ...win,
         view: "overview",
       };
       setParams(next);
       writeProtocolParams(next);
     },
-    [params.earliest, params.latest, params.scope, scopes],
+    [params.earliest, params.latest, selectedScope],
   );
 
   const backToHub = useCallback(() => {
     const next: ParsedProtocolLink = {
       view: "overview",
-      ...(params.scope ? { scope: params.scope } : {}),
+      scope: selectedScope,
+      ...(params.earliest !== undefined && params.latest !== undefined
+        ? hubSearchWindow(params.earliest, params.latest)
+        : {}),
     };
     setParams(next);
     writeProtocolParams(next);
-  }, [params.scope]);
+  }, [selectedScope, params.earliest, params.latest]);
 
   const handleLoadTrafficMix = useCallback(async () => {
     if (!client || !live || loadingMix) return;
-    const scope = params.scope ?? scopes[0];
+    const scope = selectedScope;
     if (!scope) return;
     const win = hubSearchWindow(params.earliest, params.latest);
     mixAbort.current?.abort();
@@ -475,16 +482,15 @@ export function ProtocolsPage({
     config,
     live,
     loadingMix,
-    params.scope,
+    selectedScope,
     params.earliest,
     params.latest,
-    scopes,
   ]);
 
   /** Explicit operator action: runs configured lens summaries one at a time. */
   const handleCheckAll = useCallback(async () => {
     if (!client || !live || checkingAll) return;
-    const scope = params.scope ?? scopes[0];
+    const scope = selectedScope;
     if (!scope) return;
     const win = hubSearchWindow(params.earliest, params.latest);
     const controller = new AbortController();
@@ -567,22 +573,60 @@ export function ProtocolsPage({
     config,
     configuredByLens,
     live,
-    params.scope,
+    selectedScope,
     params.earliest,
     params.latest,
-    scopes,
   ]);
 
   const cancelCheckAll = useCallback(() => {
     checkAbort.current?.abort();
   }, []);
 
+  const scopePicker = (
+    <label className="pl-scope-field">
+      <select
+        aria-label="Routing scope"
+        value={needsScope ? "" : selectedScope}
+        onChange={(event) => {
+          const next = { ...params, scope: event.target.value };
+          setParams(next);
+          writeProtocolParams(next);
+        }}
+      >
+        {needsScope && (
+          <option disabled value="">
+            Choose routing scope
+          </option>
+        )}
+        {scopes.map((scope) => (
+          <option key={scope} value={scope}>
+            {scope}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  if (needsScope && configState === "ready") {
+    return (
+      <main className="pl-page" data-testid="protocols-scope">
+        <header className="pl-header">
+          <h1 className="pl-title">Protocols</h1>
+          {scopePicker}
+        </header>
+        <p role="status">
+          {params.scope
+            ? "The requested scope has no configured profiles. Choose another routing scope."
+            : "Choose a routing scope to view its protocol profiles."}
+        </p>
+      </main>
+    );
+  }
   if (activeLens) {
     const win =
       params.earliest && params.latest
         ? { earliest: params.earliest, latest: params.latest }
         : fallbackWin;
-    const activeScope = params.scope ?? scopes[0] ?? "";
+    const activeScope = selectedScope ?? "";
     if (configState === "error") {
       return (
         <main className="pl-page" data-testid="protocol-lens-config-error">
@@ -739,6 +783,7 @@ export function ProtocolsPage({
           <h1 className="pl-title">Protocols</h1>
         </div>
         <div className="pl-header-controls">
+          {scopes.length > 1 ? scopePicker : null}
           {checkingAll ? (
             <button
               type="button"
@@ -751,7 +796,7 @@ export function ProtocolsPage({
             <button
               type="button"
               className="pl-btn-primary"
-              disabled={!live || !client}
+              disabled={!live || !client || loadingMix}
               title={
                 !live
                   ? "Connect to Splunk to run live checks."
@@ -847,7 +892,7 @@ export function ProtocolsPage({
               <button
                 type="button"
                 className="pl-btn-secondary"
-                disabled={!live || !client || loadingMix}
+                disabled={!live || !client || loadingMix || checkingAll}
                 onClick={() => void handleLoadTrafficMix()}
               >
                 {loadingMix
@@ -886,7 +931,20 @@ export function ProtocolsPage({
         {showMulticast ? (
           <a
             className="pl-hub-card"
-            href={pageURL("multicast")}
+            id="multicast"
+            ref={(link) => {
+              if (
+                link &&
+                typeof location !== "undefined" &&
+                location.hash === "#multicast" &&
+                document.activeElement === document.body
+              )
+                link.focus();
+            }}
+            href={pageURL(
+              "multicast",
+              new URLSearchParams(live ? { mode: "live" } : { mode: "demo" }),
+            )}
             data-testid="protocol-card-multicast"
           >
             <div className="pl-hub-card-head">

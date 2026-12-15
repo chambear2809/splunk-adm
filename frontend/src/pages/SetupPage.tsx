@@ -363,6 +363,21 @@ export function SetupPage({
         </p>
       ) : (
         <>
+          <section
+            className="setup-next-step"
+            aria-labelledby="setup-next-step-title"
+          >
+            <h3 id="setup-next-step-title">First check</h3>
+            <p>
+              {busy
+                ? "Checking deployment requirements…"
+                : readiness?.missingRequired[0]
+                  ? `Check ${readiness.missingRequired[0]} before enabling scheduled jobs.`
+                  : prerequisites
+                    ? "Required checks passed. Review optional sources below."
+                    : "Refresh the checklist to identify missing requirements."}
+            </p>
+          </section>
           <Button
             disabled={busy}
             onClick={() => {
@@ -523,6 +538,7 @@ export function SetupPage({
                             </Table.Cell>
                             <Table.Cell>
                               <input
+                                aria-description="Interval in seconds"
                                 aria-label={`Cadence for ${source.label}`}
                                 type="number"
                                 min={60}
@@ -538,6 +554,7 @@ export function SetupPage({
                             </Table.Cell>
                             <Table.Cell>
                               <input
+                                aria-description="Maximum receipt age in seconds"
                                 aria-label={`Freshness for ${source.label}`}
                                 type="number"
                                 min={expectation.cadenceSeconds}

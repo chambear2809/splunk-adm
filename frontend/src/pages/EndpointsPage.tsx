@@ -493,7 +493,13 @@ export function EndpointsPage({
       <h2 id="endpoints-title" className="atlas-visually-hidden">
         Endpoint investigation
       </h2>
-      {!live && <p role="status">Requires live data</p>}
+      {!live && (
+        <p role="status" className="atlas-prerequisite" id="endpoint-live-note">
+          Endpoint investigation requires a live Splunk connection. Enter an IP
+          address and time window. Leave scope blank to discover matching
+          scopes. <a href={pageURL("applications")}>Return to Explore</a>
+        </p>
+      )}
       <form
         className="atlas-endpoint-form"
         onSubmit={(event) => {
@@ -506,6 +512,7 @@ export function EndpointsPage({
             IP address
             <EndpointCombobox
               aria-label="IP address"
+              aria-describedby={!live ? "endpoint-live-note" : undefined}
               spellCheck={false}
               value={address}
               onChange={setAddress}
@@ -587,6 +594,7 @@ export function EndpointsPage({
         <button
           type="submit"
           className="atlas-btn-primary"
+          aria-describedby={!live ? "endpoint-live-note" : undefined}
           disabled={!live || loading || discovering}
         >
           {discovering

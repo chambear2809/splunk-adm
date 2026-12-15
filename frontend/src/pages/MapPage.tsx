@@ -529,12 +529,17 @@ function StandardMapPage({
     clearSelection();
     setPanel("scope");
   };
-  const argErrors = args.vmScope
-    ? [
-        argError("service", args.service),
-        argError("environment", args.environment),
-      ].filter(Boolean)
-    : ARG_FIELDS.map(([key]) => argError(key, args[key])).filter(Boolean);
+  // An untouched live map is an invitation to choose a scope. Do not present
+  // four validation failures before the operator has entered anything.
+  const scopeStarted = Object.values(args).some(Boolean);
+  const argErrors = !scopeStarted
+    ? []
+    : args.vmScope
+      ? [
+          argError("service", args.service),
+          argError("environment", args.environment),
+        ].filter(Boolean)
+      : ARG_FIELDS.map(([key]) => argError(key, args[key])).filter(Boolean);
 
   const {
     exportBusy,
@@ -699,6 +704,7 @@ function StandardMapPage({
             onClick={refresh}
             disabled={
               busy ||
+              !scopeStarted ||
               argErrors.length > 0 ||
               !!timeError(earliest, latest, timezone)
             }
@@ -1342,6 +1348,16 @@ function StandardMapPage({
                 {TABS.map(([t, name]) => (
                   <button
                     key={t}
+                    title={
+                      t === "table"
+                        ? "Keyboard-friendly relationship list"
+                        : undefined
+                    }
+                    aria-description={
+                      t === "table"
+                        ? "Browse relationships with the keyboard"
+                        : undefined
+                    }
                     aria-pressed={tab === t}
                     onClick={() => {
                       if (t === "services") clearFilters();

@@ -1,0 +1,74 @@
+{
+  "source": "cisco-validated-microk8s-readonly-metadata",
+  "node_role": "netclaw-worker",
+  "cilium": {
+    "daemonset_ready_agents": 5,
+    "config_keys": [
+      "enable-hubble",
+      "hubble-export-allowlist",
+      "hubble-export-denylist",
+      "hubble-export-fieldmask",
+      "hubble-export-file-path",
+      "hubble-export-file-max-size-mb",
+      "hubble-export-file-max-backups"
+    ],
+    "hubble_enabled": true,
+    "allowlist_mentions": [
+      "netclaw",
+      "teastore"
+    ],
+    "export_field_mask": [
+      "time",
+      "node_name",
+      "event_type",
+      "is_reply",
+      "verdict",
+      "IP",
+      "l4",
+      "source",
+      "destination",
+      "Type",
+      "traffic_direction",
+      "trace_observation_point",
+      "destination_service",
+      "l7",
+      "trace_context"
+    ],
+    "observed_flow_fields": [
+      "IP",
+      "Type",
+      "destination",
+      "event_type",
+      "is_reply",
+      "l4",
+      "node_name",
+      "source",
+      "time",
+      "trace_observation_point",
+      "traffic_direction",
+      "verdict"
+    ],
+    "sample_sizes": [
+      3000,
+      2804
+    ],
+    "matching_namespace_records": 0
+  },
+  "netclaw": {
+    "deployment_ready": true,
+    "visual_deployment_ready": true,
+    "telemetry_environment_names": [
+      "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+      "OTEL_RESOURCE_ATTRIBUTES",
+      "OTEL_SERVICE_NAME",
+      "BRIDGEIT_API_BASE_URL",
+      "BRIDGEIT_MODEL",
+      "ACI_IP",
+      "ACI_CERT_SHA256",
+      "NETCLAW_CLUSTER",
+      "NETCLAW_ENVIRONMENT"
+    ]
+  },
+  "running_matching_pods": 14,
+  "raw_records_retained": false
+}

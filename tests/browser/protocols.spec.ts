@@ -633,6 +633,68 @@ test.describe("Protocol Lens UX contract", () => {
     });
   });
 
+  test("requires a choice between scopes and keeps the lens window on return", async ({
+    page,
+  }) => {
+    await page.route(
+      "**/storage/collections/data/adm_protocol_profiles*",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              _key: "active",
+              configuration: JSON.stringify({
+                version: 1,
+                profiles: ["lab:dc1", "lab:dc2"].map((scope, i) => ({
+                  id: "qos-" + i,
+                  source: "protocol_qos_icmp",
+                  lens: "qos_icmp",
+                  scope,
+                  index: "netflow_" + i,
+                  observer: "stream-" + i,
+                  validFrom: 1700000000,
+                  validUntil: 1900000000,
+                  extra: { sourceKind: "stream_netflow" },
+                })),
+              }),
+            },
+          ],
+        }),
+    );
+    const latest = Math.floor(Date.now() / 1000) - 3600;
+    const earliest = latest - 150;
+    await page.goto(
+      "/tests/browser/protocols.html?scenario=hub_live&p_earliest=" +
+        earliest +
+        "&p_latest=" +
+        latest,
+    );
+    const picker = page.getByRole("combobox", { name: "Routing scope" });
+    await expect(picker).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Check all" })).toHaveCount(
+      0,
+    );
+    await picker.selectOption("lab:dc2");
+    await page.getByTestId("protocol-card-qos_icmp").click();
+    await expect(
+      page.getByRole("combobox", { name: "Scope", exact: true }),
+    ).toHaveValue("lab:dc2");
+    await page.getByRole("button", { name: "Back to Protocols hub" }).click();
+    await expect(picker).toHaveValue("lab:dc2");
+    const query = new URL(page.url()).searchParams;
+    expect(query.get("p_scope")).toBe("lab:dc2");
+    expect(query.get("p_earliest")).toBe(String(earliest));
+    expect(query.get("p_latest")).toBe(String(latest));
+    expect(query.has("p_lens")).toBe(false);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __protocolHarnessSearches?: string[] })
+            .__protocolHarnessSearches ?? [],
+      ),
+    ).toEqual([]);
+  });
+
   test("live hub does zero SPL searches on mount, loads traffic mix on click, and gates deep-linked lens on config state", async ({
     page,
   }) => {

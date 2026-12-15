@@ -29,7 +29,7 @@ data:
           k8s.cluster.name: K8-Fabrix-AI
     exporters:
       splunk_hec:
-        endpoint: https://http-inputs-prd-shw-328c3dced6b93f.splunkcloud.com/services/collector
+        endpoint: https://${env:ATLAS_HEC_HOST}/services/collector
         token: ${env:ATLAS_HEC_TOKEN}
         index: k8s
         source: atlas:cv:netclaw:conntrack
@@ -92,6 +92,11 @@ spec:
             capabilities:
               drop: [ALL]
           env:
+            - name: ATLAS_HEC_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-splunk-cloud-hec
+                  key: host
             - name: ATLAS_HEC_TOKEN
               valueFrom:
                 secretKeyRef:
