@@ -1,0 +1,140 @@
+{
+  "README/adm_investigations.conf.spec": {
+    "127.0.0.1": 1
+  },
+  "README/adm_recovery.conf.spec": {
+    "127.0.0.1": 1
+  },
+  "appserver/static/pages/atlas.js": {
+    "0.0.0.0": 1,
+    "255.255.255.255": 1
+  },
+  "appserver/static/pages/ecosystem.js": {
+    "0.0.0.0": 3
+  },
+  "appserver/static/pages/multicast.js": {
+    "0.0.0.0": 3,
+    "192.0.2.1": 1,
+    "224.0.0.0": 1,
+    "239.1.2.3": 1
+  },
+  "appserver/static/pages/protocol-endpoint_mobility.js": {
+    "0.0.0.0": 3
+  },
+  "appserver/static/pages/protocol-l2_control.js": {
+    "0.0.0.0": 6,
+    "255.255.255.255": 1
+  },
+  "appserver/static/pages/segmentation.js": {
+    "0.0.0.0": 1
+  },
+  "bin/adm_cases_lib/transport.py": {
+    "127.0.0.1": 1
+  },
+  "bin/adm_cases_lib/transport_worker.py": {
+    "127.0.0.1": 1
+  },
+  "bin/adm_platform_lib/version.py": {
+    "10.6.0.5": 1
+  },
+  "bin/adm_recovery_lib/rest.py": {
+    "127.0.0.1": 1
+  },
+  "bin/lib/splunklib/modularinput/validation_definition.py": {
+    "127.0.0.1": 1
+  },
+  "default/macros.conf": {
+    "0.0.0.0": 16,
+    "10.0.0.0": 1,
+    "100.64.0.0": 1,
+    "172.16.0.0": 1,
+    "192.168.0.0": 1,
+    "224.0.0.0": 1,
+    "240.0.0.0": 1,
+    "255.255.255.255": 1
+  },
+  "default/savedsearches.conf": {
+    "10.6.0.5": 1
+  },
+  "docs/CISCO_CONTRACT_MIGRATION.md": {
+    "10.6.0.5": 1
+  },
+  "docs/CISCO_NETWORKING_QUALIFICATION.md": {
+    "10.6.0.5": 4
+  },
+  "docs/DATA_LAYER.md": {
+    "0.0.0.0": 2,
+    "10.6.0.5": 8,
+    "10.6.1.1": 1
+  },
+  "docs/DEPENDENCY_BASELINES.md": {
+    "10.6.0.5": 2
+  },
+  "docs/DEPLOYMENT_HEALTH.md": {
+    "10.6.0.5": 1
+  },
+  "docs/DNS_EVIDENCE_DESIGN.md": {
+    "10.6.0.5": 1
+  },
+  "docs/DNS_EVIDENCE_QUALIFICATION.md": {
+    "10.6.0.5": 3
+  },
+  "docs/DNS_INGESTION_RESEARCH.md": {
+    "203.0.113.20": 1
+  },
+  "docs/FEATURE_SOURCE_OBSERVATIONS.md": {
+    "10.6.0.5": 2
+  },
+  "docs/INVESTIGATION_RECORDS.md": {
+    "10.6.0.5": 4,
+    "127.0.0.1": 2
+  },
+  "docs/RECOVERY.md": {
+    "10.6.0.5": 3,
+    "10.6.1.1": 1
+  },
+  "docs/TASK_LABS.md": {
+    "10.6.0.5": 1
+  },
+  "docs/THOUSANDEYES_OPERATIONS.md": {
+    "10.6.0.5": 1,
+    "14.6.202.34": 1
+  },
+  "docs/multicast-source-qualification.md": {
+    "0.0.0.0": 1,
+    "192.0.2.10": 1,
+    "192.0.2.11": 1
+  },
+  "docs/operators/multicast.md": {
+    "0.0.0.0": 1,
+    "192.0.2.1": 2,
+    "192.0.2.10": 1,
+    "239.1.2.3": 1,
+    "239.1.2.4": 2
+  },
+  "docs/operators/otel-network-collectors.md": {
+    "192.0.2.10": 2,
+    "192.0.2.11": 1
+  },
+  "docs/operators/otel-streaming-telemetry.md": {
+    "0.0.0.0": 2,
+    "192.0.2.0": 1,
+    "192.0.2.21": 2
+  },
+  "docs/operators/protocol-ai-fabric.md": {
+    "0.0.0.0": 2,
+    "192.0.2.0": 1
+  },
+  "docs/operators/protocol-evpn-overlay.md": {
+    "0.0.0.0": 1,
+    "192.0.2.0": 1
+  },
+  "docs/operators/protocol-mgmt-plane.md": {
+    "192.0.2.10": 1,
+    "192.0.2.11": 1,
+    "192.0.2.12": 1
+  },
+  "docs/operators/thousandeyes.md": {
+    "10.6.0.5": 1
+  }
+}

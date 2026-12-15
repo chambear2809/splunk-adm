@@ -23,11 +23,12 @@ npm run package
 if [ -z "${SSL_CERT_FILE:-}" ] && [ -r /opt/homebrew/etc/ca-certificates/cert.pem ]; then
   export SSL_CERT_FILE=/opt/homebrew/etc/ca-certificates/cert.pem
 fi
-for tag in cloud private_victoria private_classic; do
-  /tmp/appinspect-venv/bin/splunk-appinspect inspect dist/splunk_adm-0.10.11.tar.gz \
-    --mode precert --included-tags "$tag" --output-file "/tmp/appinspect-$tag.json"
-  python3 tools/check_appinspect.py "/tmp/appinspect-$tag.json"
-done
+python3 tools/check_release.py --dist dist
+/tmp/appinspect-venv/bin/splunk-appinspect inspect dist/splunk_adm-0.10.11.tar.gz \
+  --mode precert --max-messages=all --included-tags cloud \
+  --included-tags private_victoria --included-tags private_classic \
+  --output-file /tmp/atlas-appinspect.json
+python3 tools/check_appinspect.py /tmp/atlas-appinspect.json --enforce-policy
 ```
 
 CI runs one inspection with all three `--included-tags` options. That run
@@ -57,6 +58,50 @@ six warnings and zero errors, failures or future failures.
 - The remaining warnings cover Python compatibility, KV collections, process
   supervision and IP-like version strings. The package ID check remains skipped.
 
+## Review policy for 0.10.11
+
+The [CI workflow](../.github/workflows/ci.yml) requests every message. The
+[warning policy](../tools/appinspect-warnings.json) records the reviewed
+messages by check. CI ignores line offsets and allows resolved findings.
+It rejects incomplete tag coverage, truncated messages, extra occurrences,
+changed messages, new warnings, errors, failures and future failures.
+Review the source and the packaged file before changing either inventory.
+Never regenerate an allowlist from an unreviewed report.
+
+### Address review
+
+The unrestricted report went from 40 to 30 address matches. The remaining
+matches are Splunk and V8 versions, documentation addresses and multicast
+examples. The release check independently limits dotted IPv4 literals by
+[file and occurrence count](../tools/packaged-ipv4.json), including frontend
+bundles and network ranges AppInspect misses. Retain classification ranges,
+loopback and broadcast constants. Keep deployment addresses out of shipped
+examples. This literal check does not detect dynamically constructed addresses.
+
+### Process execution review
+
+The five AppInspect messages cover two Atlas Python worker launches, two
+cleanup operations and the vendored SDK's Windows launcher. Atlas does not
+invoke that launcher. For the Atlas workers, review the executable, isolated
+`-I` mode, restricted environment, credential transport over stdin, bounded
+I/O and deadline handling. Preserve process-group cleanup and admission limits
+when changing [request supervision](CASE_REQUEST_SUPERVISION.md).
+Five additional direct `subprocess.run` calls use fixed Splunk `btool`
+read commands with three-second timeouts.
+
+All 29 transport and supervisor tests passed in a network-disabled Linux
+Python 3.13 container, including descendant cleanup, timeout recovery, slot
+contention and credential handling. [Process policy tests](../tests/test_process_policy.py)
+check the direct launch inventory and selected arguments. Review indirect
+calls and upstream SDK changes separately.
+
+### Replication review
+
+See the [configuration replication policy](CONFIGURATION_REPLICATION.md)
+for all nine custom configuration files and 26 KV collections. Each search
+head must independently qualify for writes. The test inventory preserves
+the two existing indexer lookups and prevents silent changes to the other 24.
+
 ## Results for the 0.10.0 working tree (2026-11-26)
 
 Archive `dist/splunk_adm-0.10.0.tar.gz`, build `1795725206`, SHA-256
@@ -75,7 +120,7 @@ its own run.
 No run reported a failure, error or future failure. `tools/check_appinspect.py`
 passed for every report. Each run reported the same six warnings and one skip.
 
-## Warning dispositions
+## Historical 0.10.0 warning dispositions
 
 | Check                                  | Finding                                                                                             | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

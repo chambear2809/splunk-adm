@@ -1,0 +1,53 @@
+{
+  "check_collections_conf": [
+    "App contains collections.conf. No action required. File: default/collections.conf"
+  ],
+  "check_custom_conf_replication": [
+    "App contains one or more custom configs but does not have a `[shclustering]` stanza in server.conf. File: default/server.conf"
+  ],
+  "check_for_possible_threading": [
+    "The following line contains questionable usage `os.killpg` in loop. Use threading and multiprocessing with discretion. File: bin/adm_cases_lib/request_supervisor.py",
+    "The following line contains subprocess.Popen usage. Use threading and multiprocessing with discretion. File: bin/adm_cases_lib/request_supervisor.py",
+    "The following line contains subprocess.Popen usage. Use threading and multiprocessing with discretion. File: bin/adm_cases_lib/transport.py",
+    "The following line contains subprocess.Popen usage. Use threading and multiprocessing with discretion. File: bin/lib/splunklib/searchcommands/external_search_command.py",
+    "The following line contains subprocess.Popen.kill usage. Use threading and multiprocessing with discretion. File: bin/adm_cases_lib/transport.py"
+  ],
+  "check_for_python_script_existence": [
+    "101 Python files found. Update these Python scripts to be cross-compatible with Python 2 and 3 for Splunk Enterprise 8.0. See https://docs.splunk.com/Documentation/Splunk/latest/Python3Migration/AboutMigration for more information. If you've finished your update, please disregard this message."
+  ],
+  "check_hostnames_and_ips": [
+    "PRIVATE IP 10.6.0.5 is found in bin/adm_platform_lib/version.py File: bin/adm_platform_lib/version.py",
+    "PRIVATE IP 10.6.0.5 is found in docs/CISCO_CONTRACT_MIGRATION.md File: docs/CISCO_CONTRACT_MIGRATION.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/CISCO_NETWORKING_QUALIFICATION.md File: docs/CISCO_NETWORKING_QUALIFICATION.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/DATA_LAYER.md File: docs/DATA_LAYER.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/DEPENDENCY_BASELINES.md File: docs/DEPENDENCY_BASELINES.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/DEPLOYMENT_HEALTH.md File: docs/DEPLOYMENT_HEALTH.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/DNS_EVIDENCE_DESIGN.md File: docs/DNS_EVIDENCE_DESIGN.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/DNS_EVIDENCE_QUALIFICATION.md File: docs/DNS_EVIDENCE_QUALIFICATION.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/FEATURE_SOURCE_OBSERVATIONS.md File: docs/FEATURE_SOURCE_OBSERVATIONS.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/INVESTIGATION_RECORDS.md File: docs/INVESTIGATION_RECORDS.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/RECOVERY.md File: docs/RECOVERY.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/TASK_LABS.md File: docs/TASK_LABS.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/THOUSANDEYES_OPERATIONS.md File: docs/THOUSANDEYES_OPERATIONS.md",
+    "PRIVATE IP 10.6.0.5 is found in docs/operators/thousandeyes.md File: docs/operators/thousandeyes.md",
+    "PRIVATE IP 10.6.1.1 is found in docs/DATA_LAYER.md File: docs/DATA_LAYER.md",
+    "PRIVATE IP 10.6.1.1 is found in docs/RECOVERY.md File: docs/RECOVERY.md",
+    "PRIVATE IP 192.0.2.1 is found in docs/operators/multicast.md File: docs/operators/multicast.md",
+    "PRIVATE IP 192.0.2.10 is found in docs/multicast-source-qualification.md File: docs/multicast-source-qualification.md",
+    "PRIVATE IP 192.0.2.10 is found in docs/operators/multicast.md File: docs/operators/multicast.md",
+    "PRIVATE IP 192.0.2.10 is found in docs/operators/otel-network-collectors.md File: docs/operators/otel-network-collectors.md",
+    "PRIVATE IP 192.0.2.10 is found in docs/operators/protocol-mgmt-plane.md File: docs/operators/protocol-mgmt-plane.md",
+    "PRIVATE IP 192.0.2.11 is found in docs/multicast-source-qualification.md File: docs/multicast-source-qualification.md",
+    "PRIVATE IP 192.0.2.11 is found in docs/operators/otel-network-collectors.md File: docs/operators/otel-network-collectors.md",
+    "PRIVATE IP 192.0.2.11 is found in docs/operators/protocol-mgmt-plane.md File: docs/operators/protocol-mgmt-plane.md",
+    "PRIVATE IP 192.0.2.12 is found in docs/operators/protocol-mgmt-plane.md File: docs/operators/protocol-mgmt-plane.md",
+    "PRIVATE IP 192.0.2.21 is found in docs/operators/otel-streaming-telemetry.md File: docs/operators/otel-streaming-telemetry.md",
+    "PRIVATE IP 203.0.113.20 is found in docs/DNS_INGESTION_RESEARCH.md File: docs/DNS_INGESTION_RESEARCH.md",
+    "PUBLIC IP 14.6.202.34 is found in docs/THOUSANDEYES_OPERATIONS.md File: docs/THOUSANDEYES_OPERATIONS.md",
+    "PUBLIC IP 239.1.2.3 is found in docs/operators/multicast.md File: docs/operators/multicast.md",
+    "PUBLIC IP 239.1.2.4 is found in docs/operators/multicast.md File: docs/operators/multicast.md"
+  ],
+  "check_python_sdk_version": [
+    "Splunk SDK for Python detected (version 3.0.2). No action required at this time. File: bin/lib/splunk_sdk-3.0.2.dist-info/METADATA"
+  ]
+}

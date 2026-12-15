@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import aciTopologyRows from "../../../fixtures/demo-topology-aci.json";
 import vsphereRows from "../../../fixtures/demo-topology-aci-vsphere.json";
 import vdsFiVpc from "../../../fixtures/path-trace-vds-fi-vpc.json";
@@ -116,6 +116,21 @@ const w = {
 };
 
 describe("trace without a built map", () => {
+  it.each(["", "UNMAPPED:test", "a,b", "a".repeat(129)])(
+    "rejects invalid scope %s before resolving names",
+    async (scope) => {
+      const search = vi.fn();
+      await expect(
+        loadStandaloneTrace(
+          { search },
+          { src: "agent", dst: "controller" },
+          { ...w, scope },
+        ),
+      ).rejects.toThrow(/verified routing scope/);
+      expect(search).not.toHaveBeenCalled();
+    },
+  );
+
   it("surfaces main-search warnings in the operator trace notes", async () => {
     const client = fakeClient([]);
     const warningClient: SearchClient = {

@@ -32,7 +32,7 @@ receivers:
       client_ca_file: /etc/otelcol/certs/router-ca.crt
       min_version: "1.2"
     allowed_clients:
-      - 10.255.0.0/16 # AI POD / spine loopback management subnet only
+      - 192.0.2.0/24 # Replace with the AI POD / spine loopback management subnet only
     rate_limiting:
       max_streams_per_client: 16
       max_messages_per_second: 5000
@@ -145,5 +145,5 @@ service:
 
 - **Scope:** `se_demo_readonly`, `pseudoco-dc1`.
 - **Expected:** No GPU RDMA exporter, UFM, SONiC gNMI, or Hyperfabric tenant. Hub card and lens must load without searching until Investigate. SC4S `cisco:ios` / `cisco:dc:nexus9k:syslog` may contain QOS/PFCWD text; record hits. Absent domains stay **Not covered**.
-- **Attempted (2026-12-01):** Search head `198.18.133.50:8089` was reachable. Available skill credentials target heavy forwarder `10.110.253.20:8089` (connection refused). Live Hyperfabric / PFCWD / `mcatalog` greps as `se_demo_readonly` remain deferred.
+- **Attempted (2026-12-01):** The lab search head was reachable. The configured heavy forwarder refused the management connection. Live Hyperfabric / PFCWD / `mcatalog` greps as `se_demo_readonly` remain deferred.
 - **Notes:** See `docs/research/ai-fabric-telemetry.md` §8.

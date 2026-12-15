@@ -29,7 +29,7 @@ receivers:
       client_ca_file: /etc/otelcol/certs/router-ca.crt
       min_version: "1.2"
     allowed_clients:
-      - 10.255.0.0/16 # VTEP / spine loopback management subnet only
+      - 192.0.2.0/24 # Replace with the VTEP / spine loopback management subnet only
     rate_limiting:
       max_streams_per_client: 16
       max_messages_per_second: 5000

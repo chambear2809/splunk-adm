@@ -94,10 +94,10 @@ jobs:
           python3 tools/qualification_evidence.py run \
             --directory dist/qualification/offline --check appinspect -- \
             splunk-appinspect inspect "${archives[0]}" \
-            --mode precert "${tag_args[@]}" --output-file "$report"
+            --mode precert "${tag_args[@]}" --max-messages=all --output-file "$report"
           appinspect_status=$?
           set -e
-          python3 tools/check_appinspect.py "$report"
+          python3 tools/check_appinspect.py "$report" --enforce-policy
           test "$appinspect_status" -eq 0
       - name: Finalize offline qualification evidence
         if: ${{ always() && steps.offline_evidence.outcome == 'success' }}

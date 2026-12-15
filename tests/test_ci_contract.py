@@ -41,7 +41,10 @@ class CIChecks(unittest.TestCase):
 
     def test_cloud_gate_remains_single_archive_and_report_driven(self):
         self.assertIn('test "${#archives[@]}" -eq 1', self.text)
-        self.assertIn('python3 tools/check_appinspect.py "$report"', self.text)
+        self.assertIn(
+            'python3 tools/check_appinspect.py "$report" --enforce-policy', self.text
+        )
+        self.assertIn("--max-messages=all", self.text)
 
     def test_appinspect_version_is_pinned(self):
         self.assertRegex(self.text, r"'splunk-appinspect==\d+\.\d+\.\d+'")

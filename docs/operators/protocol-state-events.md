@@ -109,5 +109,5 @@ Unknown keys or out-of-range values fail closed during profile validation.
 ## PseudoCo Live Validation
 
 - **Verdict:** **Live verified** (NX-OS DME `faultInst` + SC4S `cisco:ios` & `udp://5514` syslog)
-- **Observed (as `se_demo_readonly`, scope `pseudoco-dc1`):** `3` deduplicated NX-OS DME `faultInst` records (`F1680` across `198.18.131.3` and `198.18.131.4`, deduplicated server-side by `(device, dn, code, lifecycle)` while keeping ACI `faultInst`/`eventRecord` distinct via `_cd|splunk_server|index`). SC4S 3.49.0 (`atlas-sc4s.service`, UDP/TCP `5515` → HEC `atlas-sc4s-syslog`) verified end-to-end routing NX-OS syslog into `index=cisco_dc` with `sourcetype="cisco:ios"` alongside existing `udp://5514` (`cisco:dc:nexus9k:syslog`).
+- **Observed (as `se_demo_readonly`, scope `pseudoco-dc1`):** `3` deduplicated NX-OS DME `faultInst` records (`F1680` across two Nexus switches, deduplicated server-side by `(device, dn, code, lifecycle)` while keeping ACI `faultInst`/`eventRecord` distinct via `_cd|splunk_server|index`). SC4S 3.49.0 (`atlas-sc4s.service`, UDP/TCP `5515` → HEC `atlas-sc4s-syslog`) verified end-to-end routing NX-OS syslog into `index=cisco_dc` with `sourcetype="cisco:ios"` alongside existing `udp://5514` (`cisco:dc:nexus9k:syslog`).
 

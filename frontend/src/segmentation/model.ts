@@ -83,12 +83,12 @@ export function parseCidr(value: string): Cidr | string {
   if (extra !== undefined || length === undefined || !/^\d{1,2}$/.test(length))
     return value.includes(":")
       ? "IPv6 CIDR selectors are not supported."
-      : "CIDR must be an IPv4 network such as 10.20.0.0/16.";
+      : "CIDR must be an IPv4 network with a prefix, such as a /16 network.";
   if (address?.includes(":")) return "IPv6 CIDR selectors are not supported.";
   const network = ipv4(address ?? "");
   const prefix = Number(length);
   if (network === undefined || prefix > 32)
-    return "CIDR must be an IPv4 network such as 10.20.0.0/16.";
+    return "CIDR must be an IPv4 network with a prefix, such as a /16 network.";
   const size = 2 ** (32 - prefix);
   if (network % size !== 0)
     return `CIDR ${value} has host bits set; use the network address.`;

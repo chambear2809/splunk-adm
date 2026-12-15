@@ -502,6 +502,28 @@ def _check_scope_transform(data: bytes, source: str, *, require_kv=False) -> Non
             )
 
 
+# Include addresses in minified JavaScript and ranges followed by punctuation,
+# while ignoring longer dotted sequences such as SNMP object identifiers.
+_IPV4 = re.compile(rb"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
+
+
+def _check_address_literals(files: dict[str, bytes]) -> None:
+    policy = Path(__file__).with_name("packaged-ipv4.json")
+    reviewed = json.loads(policy.read_text(encoding="utf-8"))
+    for path, data in files.items():
+        allowed = reviewed.get(path.removeprefix("splunk_adm/"), {})
+        counts: dict[str, int] = {}
+        for match in _IPV4.finditer(data):
+            value = match[0].decode("ascii")
+            if any(int(octet) > 255 for octet in value.split(".")):
+                continue
+            counts[value] = counts.get(value, 0) + 1
+            if counts[value] > allowed.get(value, 0):
+                raise ValueError(
+                    f"unreviewed IPv4 literal in {path} at byte {match.start()}"
+                )
+
+
 def _assert_safe_files(files: dict[str, bytes]) -> None:
     for name in files:
         if name.casefold() == "splunk_adm/local/transforms.conf":
@@ -2380,6 +2402,7 @@ def check_release(
             "multi-tenant overlay must not grant adm_viewer KV collection read"
         )
     _required_files(archive.files, version, registry)
+    _check_address_literals(archive.files)
 
 
 def main() -> None:

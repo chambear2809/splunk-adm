@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 
-BAD_RESULTS = frozenset(("error", "failure"))
+BAD_RESULTS = frozenset(("error", "failure", "future_failure"))
 # splunk_appinspect.reporter.STATUS_TYPES for the version pinned in ci.yml (4.4.0).
 KNOWN_RESULTS = frozenset(
-    ("success", "warning", "not_applicable", "skipped", "future_failure", *BAD_RESULTS)
+    ("success", "warning", "not_applicable", "skipped", *BAD_RESULTS)
 )
 
 
@@ -35,7 +36,63 @@ def _bad_results(value: Any, location: str = "report") -> list[str]:
     return found
 
 
-def check_report(path: Path) -> list[str]:
+def _warning_failures(reports: list[dict]) -> list[str]:
+    """Reject partial Cloud scans and changes to reviewed warning details."""
+    if len(reports) != 1 or not isinstance(reports[0], dict):
+        return ["expected one Atlas inspection"]
+    app = reports[0]
+    params = app.get("run_parameters", {})
+    if (
+        app.get("app_package_id") != "splunk_adm"
+        or params.get("appinspect_version") != "4.4.0"
+        or set(params.get("included_tags", []))
+        != {"cloud", "private_victoria", "private_classic"}
+        or params.get("excluded_tags") != []
+        or params.get("checks") != []
+    ):
+        return ["expected full Atlas Cloud precert tag selection and pinned AppInspect"]
+    policy = Path(__file__).with_name("appinspect-warnings.json")
+    approved = json.loads(policy.read_text(encoding="utf-8"))
+    seen = set()
+    failures = []
+    for group in app["groups"]:
+        for check in group["checks"]:
+            name = check.get("name")
+            result = check.get("result")
+            messages = check.get("messages", [])
+            if not name or result not in KNOWN_RESULTS:
+                raise ValueError("missing AppInspect check name or valid result")
+            if name in seen:
+                failures.append(f"duplicate AppInspect check: {name}")
+            seen.add(name)
+            if name in approved and result == "skipped":
+                failures.append(f"reviewed check skipped: {name}")
+            warnings = [
+                message for message in messages if message.get("result") == "warning"
+            ]
+            if result == "warning" and not warnings:
+                failures.append(f"missing warning details: {name}")
+            remaining = list(approved.get(name, []))
+            for message in warnings:
+                # Line offsets move with documentation and formatting. The path,
+                # literal, SDK version, operation and occurrence count must match.
+                text = re.sub(
+                    r" Line Number: [0-9]+$|:[0-9]+(?= File:)", "", message["message"]
+                )
+                if text not in remaining:
+                    failures.append(f"unreviewed or truncated warning: {name}")
+                else:
+                    remaining.remove(text)
+    # Combined tags in 4.4.0 produce 251 distinct checks, including skips.
+    if len(seen) < 251:
+        failures.append("incomplete AppInspect Cloud report")
+    failures.extend(
+        f"missing reviewed check: {name}" for name in sorted(approved.keys() - seen)
+    )
+    return failures
+
+
+def check_report(path: Path, *, enforce_policy: bool = False) -> list[str]:
     """Validate *path* and return human-readable failing result locations."""
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
@@ -78,21 +135,22 @@ def check_report(path: Path) -> list[str]:
     if not any(isinstance(result, str) for result in results):
         raise ValueError("AppInspect JSON report contains no check results")
     failures = _bad_results(report)
-    if failures:
-        return failures
-    return []
+    if enforce_policy:
+        failures.extend(_warning_failures(reports))
+    return failures
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--enforce-policy", action="store_true")
     args = parser.parse_args()
     try:
-        failures = check_report(args.report)
+        failures = check_report(args.report, enforce_policy=args.enforce_policy)
     except ValueError as exc:
         parser.error(str(exc))
     if failures:
-        print("AppInspect report contains failures or errors:")
+        print("AppInspect report failed validation:")
         print("\n".join(f"- {failure}" for failure in failures))
         return 1
     print(f"AppInspect report passed: {args.report}")

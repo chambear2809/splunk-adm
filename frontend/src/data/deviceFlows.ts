@@ -231,6 +231,19 @@ export function aciDeviceFlowsSearch(
   )
     return `| \`adm_device_flows(${node},${apic},${start.toFixed(6)},${end.toFixed(6)})\``;
 }
+const VERIFIED_SCOPE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
+
+export function assertVerifiedScope(
+  scope: string | undefined,
+): asserts scope is string {
+  if (
+    !scope ||
+    !VERIFIED_SCOPE.test(scope) ||
+    scope.toLowerCase().startsWith("unmapped:")
+  )
+    throw new Error("Select a verified routing scope before tracing.");
+}
+
 /** The SPL for one address pair; names must be resolved to IPs first. */
 export function pathTraceSearch(
   src: string,
@@ -239,12 +252,7 @@ export function pathTraceSearch(
 ): string {
   if (!strictIp(src) || !strictIp(dst))
     throw new Error("Path trace search expects two IP literals.");
-  if (
-    !scope ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(scope) ||
-    scope.toLowerCase().startsWith("unmapped:")
-  )
-    throw new Error("Select a verified routing scope before tracing.");
+  assertVerifiedScope(scope);
   return `| \`adm_path_trace(${src},${dst},${scope})\``;
 }
 

@@ -1,5 +1,5 @@
 import { strictIp as isIpLiteral } from "../ip";
-import { pathTraceSearch } from "../data/deviceFlows";
+import { assertVerifiedScope, pathTraceSearch } from "../data/deviceFlows";
 import {
   requireNoSearchErrors,
   SearchAccessDeniedError,
@@ -29,12 +29,7 @@ const all = (v: unknown): string[] =>
 export function pathTraceResolveSearch(value: string, scope?: string): string {
   if (!isSafeIdentifier(value) || /[,"`$]/.test(value))
     throw new Error("Invalid endpoint name.");
-  if (
-    !scope ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/.test(scope) ||
-    scope.toLowerCase().startsWith("unmapped:")
-  )
-    throw new Error("Select a verified routing scope before tracing.");
+  assertVerifiedScope(scope);
   return `| \`adm_path_trace_resolve(${value},${scope})\``;
 }
 
@@ -352,7 +347,7 @@ export async function loadStandaloneTrace(
 ) {
   const { start, end } = traceWindow(w.earliest, w.latest);
   // Validate scope before issuing name, topology or observation searches.
-  pathTraceSearch("1.1.1.1", "2.2.2.2", w.scope);
+  assertVerifiedScope(w.scope);
   const [src, dst] = await Promise.all([
     resolveTraceAddress(client, request.src, "Source", w),
     resolveTraceAddress(client, request.dst, "Destination", w),

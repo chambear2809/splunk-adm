@@ -469,7 +469,9 @@ export function MigrationPlannerPage({
             aria-label="Seeds"
             aria-describedby="migration-limits"
             rows={4}
-            placeholder={"Orders = 10.0.0.1, 10.0.0.2\nBilling = 10.1.0.1"}
+            placeholder={
+              "Orders = <address-1>, <address-2>\nBilling = <address-3>"
+            }
             value={seedText}
             onChange={(e) => setSeedText(e.target.value)}
             spellCheck={false}
