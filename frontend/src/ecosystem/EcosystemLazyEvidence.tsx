@@ -7,6 +7,7 @@ import {
   literal,
   normalizeIp,
   routingScope,
+  splQuoted,
   validateSelection,
 } from "../data/evidence";
 import { evidenceConfigClient } from "../data/evidenceConfig";
@@ -81,6 +82,7 @@ export function loadEcosystemUi(): Promise<EcosystemUi> {
           literal,
           normalizeIp,
           routingScope,
+          splQuoted,
           validateSelection,
         }),
         evidenceConfig: Object.freeze({ evidenceConfigClient }),

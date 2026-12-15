@@ -149,3 +149,23 @@ Atlas never runs `itsiimportobjects`. `adm_itsi_import_objects` stays inert (`| 
 - Only traffic contract v1 conversation summaries are read. Traffic contract v2 observations are not yet included.
 - Business parents require the qualified catalog identity contract. Legacy catalog rows never act as native identities.
 - Collection coverage defines what can be observed. Short windows miss periodic jobs; choose a window longer than the dependency's cadence.
+
+### Shared indexed business-service snapshots
+
+An installation can delegate one ownership feed per scope. Atlas reads the feed with the investigating user's Splunk permissions when live ownership context opens or CMDB reconciliation runs. Existing browser imports remain available when the installation has no shared grant. A stale, conflicting or inaccessible shared feed makes ownership unavailable for that scope.
+
+Configure the app-local `adm_business_service_grant(1)` macro to return a single row visible to the caller for the requested scope. Use an access-controlled grant index and the tenant role's scope filter. Only the grant administrator may write grants. For example, the definition below reads the most recent grant revision for a scope, retaining conflicts for the reader to reject.
+
+```spl
+search index=atlas_ownership_grants sourcetype="atlas:ownership:grant" scope="$scope$"
+| eval rev=tonumber(grant_revision)
+| eventstats max(rev) AS latest
+| where rev=latest
+| dedup scope feed_state index_name source_name authority max_age_seconds
+| head 2
+| fields scope feed_state index_name source_name authority max_age_seconds
+```
+
+Set `feed_state=enabled`, a literal producer-controlled `index_name` and `source_name`, the allowed `authority`, and `max_age_seconds` between 1 and 2678400. Revoking a grant requires publishing a newer disabled revision. Use a new revision for each change and retain the current grant through feed outages. Restrict index ingestion to the assigned producer. Scope labels alone cannot authenticate a producer.
+
+Publish one complete scoped batch per event, with event time equal to publication time, a monotonically increasing numeric `snapshot_revision`, `scope`, `authority`, `adm_record=business_service_snapshot`, and `snapshot_json`. The latter is the validated business-service import document. Every claim and both ends of every binding must belong to the granted scope. A reread of the same revision must carry the same document. The reader checks the snapshot timestamp inside the document as well as publication time. Producer retention must cover the grant's freshness interval. Keep large batches within the source's installed event-size limit.

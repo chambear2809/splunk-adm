@@ -393,6 +393,26 @@ export async function loadProtocolTrafficMix(
       onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, "protocol_traffic_mix");
+    // A successful job can still report warnings for dropped events or an
+    // incomplete result. Do not turn that into a healthy traffic summary.
+    if (result.warnings.length) {
+      const detail = `Traffic mix search returned a warning: ${result.warnings[0]}`;
+      return {
+        status: "unknown",
+        summary: detail,
+        statusReason: detail,
+        totalBytes: 0,
+        totalFlows: 0,
+        ipv4Bytes: 0,
+        ipv6Bytes: 0,
+        ipv4Pct: 0,
+        ipv6Pct: 0,
+        topProtocols: [],
+        capped: false,
+        index,
+        checkedAt,
+      };
+    }
     const capped =
       Boolean(result.truncated) || result.rows.length > MAX_MIX_ROWS;
     const rows =

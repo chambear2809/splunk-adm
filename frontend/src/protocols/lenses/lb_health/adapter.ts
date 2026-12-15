@@ -3720,7 +3720,10 @@ export function buildLbHealthAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No load-balancer observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const highlights: string[] = [];
     if (totalLbFailed > 0) {
       highlights.push(`${totalLbFailed} F5 LB_FAILED`);
@@ -3915,6 +3918,7 @@ export async function investigateLbHealth(
     const chosenThresholds = resolveLbHealthThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const sk = resolveLbHealthThresholds(profile).sourceKind;
       if (sk === "f5_icontrol") {
@@ -3948,8 +3952,8 @@ export async function investigateLbHealth(
           lens: "lb_health",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: target,
         });

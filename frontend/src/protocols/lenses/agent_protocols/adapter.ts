@@ -328,6 +328,26 @@ export async function investigateAgentProtocols(
     request.latest,
   );
   if (!profiles.length) return emptyAgentProtocolsResult(request.scope, true);
+  if (profiles.some((profile) => profile.rotationPolicyConflict)) {
+    return {
+      ...emptyAgentProtocolsResult(request.scope, true),
+      verdict:
+        "Agent protocol policy changed during this window; narrow the time range or requalify the profiles.",
+      verdictStatus: "unknown",
+      coverageStatus: "unknown",
+      coverageLabel: "Incompatible policy",
+      bannerState: "unavailable",
+      bannerReason:
+        "Adjacent agent_protocols profiles have different source or attention thresholds.",
+      outcomes: profiles.map((profile) => ({
+        source: profile.source,
+        profile: profile.id,
+        state: "unavailable" as const,
+        detail:
+          "Incompatible agent_protocols policy across the selected window.",
+      })),
+    };
+  }
   if (!client || !signal) {
     return {
       ...emptyAgentProtocolsResult(request.scope, true),
@@ -344,7 +364,7 @@ export async function investigateAgentProtocols(
         value: "—",
       })),
       outcomes: profiles.map((profile) => ({
-        source: profile.index,
+        source: profile.source,
         profile: profile.id,
         state: "unavailable" as const,
         detail: "Investigation has not run for this window.",
@@ -396,6 +416,7 @@ export async function investigateAgentProtocols(
     >();
     let capped = false;
     for (const profile of profiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       abortSignal.throwIfAborted();
       const profileThresholds = resolveAgentProtocolsThresholds(profile.extra);
       const sourceKind = profileThresholds.sourceKind;
@@ -427,8 +448,8 @@ export async function investigateAgentProtocols(
           lens: "agent_protocols",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal: abortSignal,
           keySuffix: sourcetype,
         });

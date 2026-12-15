@@ -7,9 +7,16 @@ import {
   validText,
 } from "./evidence";
 import type { EvidenceSelection, TrafficContext } from "./evidence";
-import type { EvidenceConfigClient } from "./evidenceConfig";
+import type {
+  EvidenceConfigClient,
+  EvidenceConfiguration,
+} from "./evidenceConfig";
 import type { IdentityRecord } from "./dnsAdapters";
-import { requireNoSearchErrors, type SearchClient } from "./searchClient";
+import {
+  requireNoSearchErrors,
+  type RunResult,
+  type SearchClient,
+} from "./searchClient";
 
 export const ENDPOINT_SCHEMA_VERSION = 1 as const;
 export const ENDPOINT_LIMITS = {
@@ -79,12 +86,26 @@ export interface EndpointResult {
   peerCapped: boolean;
   relationshipCapped: boolean;
   warnings: string[];
+  conversationState?: "complete" | "incomplete";
+  configurationState?: "available" | "unavailable";
 }
 export interface EndpointInput {
   address: string;
   scope: string;
   start: number;
   end: number;
+}
+export interface EndpointScopeCandidate {
+  scope: string;
+  cluster?: string;
+  lastSeen?: number;
+  source: "identity" | "conversation";
+}
+
+export interface EndpointDiscoveryResult {
+  candidates: EndpointScopeCandidate[];
+  truncated: boolean;
+  warnings: string[];
 }
 
 function envelopeInteger(value: unknown): number | undefined {
@@ -276,6 +297,109 @@ export function validateEndpointInput(input: EndpointInput): EndpointInput {
   return { address, scope, start: input.start, end: input.end };
 }
 
+/**
+ * Discover visible scopes before an analyst has selected one. This deliberately
+ * searches the caller-visible summary index and never reads observer KV data.
+ */
+export async function discoverEndpointScopes(
+  client: SearchClient,
+  configClient: EvidenceConfigClient,
+  input: Pick<EndpointInput, "address" | "start" | "end">,
+  signal: AbortSignal,
+): Promise<EndpointDiscoveryResult> {
+  const { address, start, end } = validateEndpointInput({
+    ...input,
+    scope: "discovery",
+  });
+  const options = {
+    maxRows: 101,
+    overflow: "truncate" as const,
+    allowEmpty: true,
+    signal,
+    budget: { serverSeconds: 20, clientMilliseconds: 25000 },
+  };
+  const summarize =
+    '| stats max(last_seen) AS last_seen latest(cluster) AS cluster by scope | sort 101 scope | eval row_type="candidate"';
+  const identitySearch = client.search({
+    ...options,
+    earliest: "-24h",
+    latest: "now",
+    search: `search \`adm_identity_snapshot_read\` | where address="${literal(address)}" AND tonumber(valid_from)<${end} AND (isnull(valid_end) OR tonumber(valid_end)>${start}) ${summarize}`,
+  });
+  const conversationSearch = async () => {
+    const config = configClient.readEndpoint
+      ? await configClient.readEndpoint(signal)
+      : await configClient.read(signal, [address]);
+    if (
+      !config.summaryIndexes.length ||
+      config.summaryIndexes.some(
+        (name) => !/^[a-z][a-z0-9_-]{0,79}$/.test(name),
+      )
+    )
+      throw new Error("Active summary selector unavailable.");
+    const selector = config.summaryIndexes
+      .map((name) => `index=${name}`)
+      .join(" OR ");
+    const predicate = ["client_ip", "server_ip"]
+      .map((field) => scopedAddressPredicate(field, [address]))
+      .join(" OR ");
+    return client.search({
+      ...options,
+      earliest: String(Math.floor(start / 300) * 300),
+      latest: String(endpointSummaryLatest(end)),
+      search: `search (${selector}) source="adm:conversation" adm_record="conversation" | where coalesce(tonumber(contract_version),1)=${config.trafficContract} AND (${predicate}) AND tonumber(first_seen)<${end} AND tonumber(last_seen)>=${start} AND (scope!="default" OR tostring(scope_mapping_verified)="1") ${summarize}`,
+    });
+  };
+  const results = await Promise.allSettled([
+    identitySearch,
+    conversationSearch(),
+  ]);
+  signal.throwIfAborted();
+  const candidates = new Map<string, EndpointScopeCandidate>();
+  const warnings: string[] = [];
+  let truncated = false;
+  for (const [i, outcome] of results.entries()) {
+    const source = i === 0 ? "identity" : "conversation";
+    if (outcome.status === "rejected" || outcome.value.errors.length) {
+      warnings.push(`The ${source} scope search is incomplete.`);
+      continue;
+    }
+    const result = outcome.value;
+    truncated ||= Boolean(result.truncated || result.rows.length >= 101);
+    if (result.warnings.length)
+      warnings.push(`The ${source} scope search returned a warning.`);
+    for (const row of result.rows.slice(0, 100)) {
+      if (row.row_type !== "candidate" || typeof row.scope !== "string") {
+        warnings.push("A scope candidate could not be validated.");
+        continue;
+      }
+      if (/^(unmapped|unknown|reserved)(:|$)/i.test(row.scope)) continue;
+      const scope = routingScope(row.scope);
+      const previous = candidates.get(scope);
+      const lastSeen = Math.max(
+        Number(row.last_seen) || 0,
+        previous?.lastSeen ?? 0,
+      );
+      candidates.set(scope, {
+        ...previous,
+        scope,
+        source: previous?.source ?? source,
+        ...(typeof row.cluster === "string" && row.cluster && !previous?.cluster
+          ? { cluster: row.cluster }
+          : {}),
+        ...(lastSeen > 0 ? { lastSeen } : {}),
+      });
+    }
+  }
+  return {
+    candidates: [...candidates.values()].sort((a, b) =>
+      a.scope.localeCompare(b.scope),
+    ),
+    truncated,
+    warnings: [...new Set(warnings)],
+  };
+}
+
 export function endpointUrl(
   input: EndpointInput,
   pathname = pageURL("endpoints"),
@@ -388,6 +512,97 @@ export function buildEndpointObservationSearch(
   return `search (${summarySelector}) source="adm:traffic_observation" adm_record="traffic_observation" contract_version=2 | where ${addressPredicate} AND _time>=${summaryStart} AND _time<${endpointSummaryLatest(valid.end)} AND scope="${scope}" AND adm_profile_status="mapped" AND records=1 AND metrics_authoritative=0 AND adm_quality_status IN ("accepted","accepted_with_warning") | eval traffic_observation_id=coalesce(rollup_id,traffic_observation_id) | streamstats count AS adm_observation_row | eval adm_observation_dedup_key=if(isnotnull(traffic_observation_id),traffic_observation_id,"unprotected:".tostring(adm_observation_row)) | dedup adm_observation_dedup_key | eval source=adm_scope_source, row_type="traffic_observation", adm_first=tonumber(first_seen), adm_last=tonumber(last_seen) | where isnotnull(adm_first) AND isnotnull(adm_last) AND adm_last>=${valid.start} AND adm_first<${valid.end} | eventstats count as input_count | head 100 | appendpipe [ stats max(input_count) as input_count count as output_count | eval input_count=coalesce(input_count,0), row_type="completion", schema_version=1, input_capped=0, output_capped=if(input_count>100,1,0) | fields row_type schema_version input_count output_count input_capped output_capped ] | fields row_type schema_version input_count output_count input_capped output_capped scope source adm_scope_authority source_ip destination_ip source_port destination_port transport adm_first adm_last records counter_semantics metrics_authoritative adm_quality_status`;
 }
 
+export function buildEndpointIdentitySearch(
+  selection: EndpointSelection,
+): string {
+  const valid = validateEndpointInput(selection);
+  const address = literal(valid.address, 64);
+  return `search \`adm_identity_snapshot_read\` | where address="${address}" AND scope="${literal(valid.scope, 253)}" AND tonumber(valid_from)<${valid.end} AND (isnull(valid_end) OR tonumber(valid_end)>${valid.start}) | eval row_type="identity" | sort 0 - last_seen | eventstats count as input_count | head ${ENDPOINT_LIMITS.contexts} | appendpipe [ stats max(input_count) as input_count count as output_count | eval input_count=coalesce(input_count,0), row_type="completion", schema_version=1, input_capped=0, output_capped=if(input_count>${ENDPOINT_LIMITS.contexts},1,0) | fields row_type schema_version input_count output_count input_capped output_capped ] | fields row_type schema_version input_count output_count input_capped output_capped identity_key address scope entity_id entity_kind cluster namespace valid_from valid_end valid_to first_seen last_seen`;
+}
+
+async function readEndpointIdentityHistory(
+  client: SearchClient,
+  selection: EndpointSelection,
+  signal: AbortSignal,
+): Promise<{
+  identities: IdentityRecord[];
+  capped: boolean;
+  warning?: string;
+}> {
+  try {
+    const result = await client.search({
+      search: buildEndpointIdentitySearch(selection),
+      // Identity snapshots are published at dispatch time. The identity's
+      // validity interval is filtered in SPL, so the search window must cover
+      // the current publication rather than the event-time investigation.
+      earliest: "-24h",
+      latest: "now",
+      maxRows: ENDPOINT_LIMITS.contexts + 2,
+      allowEmpty: true,
+      signal,
+      budget: { serverSeconds: 20, clientMilliseconds: 25000 },
+    });
+    requireNoSearchErrors(result, "Endpoint identity search");
+    const envelope = validateEnvelope(
+      result.rows,
+      "identity",
+      ENDPOINT_LIMITS.contexts,
+      false,
+    );
+    const identities = result.rows.flatMap((row) => {
+      if (row.row_type !== "identity") return [];
+      const validFrom = Number(row.valid_from);
+      const validEnd =
+        row.valid_end === undefined ||
+        row.valid_end === null ||
+        row.valid_end === ""
+          ? undefined
+          : Number(row.valid_end);
+      if (
+        typeof row.address !== "string" ||
+        normalizeIp(row.address) !== selection.address ||
+        row.scope !== selection.scope ||
+        typeof row.entity_id !== "string" ||
+        typeof row.entity_kind !== "string" ||
+        !Number.isFinite(validFrom) ||
+        validFrom < 0 ||
+        validFrom >= selection.end ||
+        (validEnd !== undefined && validEnd <= selection.start) ||
+        (validEnd !== undefined &&
+          (!Number.isFinite(validEnd) || validEnd <= validFrom))
+      )
+        throw new Error(
+          "Endpoint identity search returned an invalid interval.",
+        );
+      return [
+        {
+          ip: selection.address,
+          scope: selection.scope,
+          entity_id: row.entity_id,
+          entity_kind: row.entity_kind,
+          valid_from: validFrom,
+          ...(validEnd === undefined ? {} : { valid_end: validEnd }),
+          scope_mapping_verified: 0 as const,
+        },
+      ];
+    });
+    return {
+      identities,
+      capped: envelope.outputCapped,
+      ...(result.warnings.length ? { warning: result.warnings[0] } : {}),
+    };
+  } catch (reason) {
+    return {
+      identities: [],
+      capped: false,
+      warning:
+        reason instanceof Error
+          ? reason.message
+          : "Endpoint identity history is unavailable.",
+    };
+  }
+}
+
 export function endpointEvidenceSelection(
   result: EndpointResult,
 ): EvidenceSelection {
@@ -425,23 +640,66 @@ export function endpointEvidenceSelection(
   };
 }
 
-export async function runEndpointInvestigation(
+async function identityOnlyEndpointResult(
+  client: SearchClient,
+  input: EndpointInput,
+  reason: unknown,
+  signal: AbortSignal,
+): Promise<EndpointResult> {
+  const valid = validateEndpointInput(input);
+  const selection: EndpointSelection = {
+    schemaVersion: 1,
+    id: `${valid.scope}:${valid.address}:${valid.start}:${valid.end}`,
+    ...valid,
+    configurationFingerprint: "0".repeat(64),
+    trafficContract: 1,
+  };
+  const identity = await readEndpointIdentityHistory(client, selection, signal);
+  if (signal.aborted) throw new Error("Search cancelled.");
+  return validateEndpointResult({
+    schemaVersion: 1,
+    selection,
+    capturedAt: Date.now() / 1000,
+    conversations: [],
+    observations: [],
+    observationState: "not_applicable",
+    observationCapped: false,
+    identityAvailable: !identity.warning,
+    identityHistory: identity.identities,
+    identityHistoryCapped: identity.capped,
+    peerCapped: false,
+    relationshipCapped: false,
+    conversationState: "incomplete",
+    configurationState: "unavailable",
+    warnings: [
+      reason instanceof Error
+        ? `Endpoint summary configuration is unavailable: ${reason.message}`
+        : "Endpoint summary configuration is unavailable.",
+      ...(identity.warning ? ["Endpoint identity history is incomplete."] : []),
+    ],
+  });
+}
+
+async function investigate(
   client: SearchClient,
   configClient: EvidenceConfigClient,
   input: EndpointInput,
   signal: AbortSignal,
 ): Promise<EndpointResult> {
   const valid = validateEndpointInput(input);
-  const config = await configClient.read(signal, [valid.address], valid.scope);
+  const endpointReader = configClient.readEndpoint?.bind(configClient);
+  const endpointSafeConfig = !!endpointReader;
+  let config: EvidenceConfiguration;
+  try {
+    config = endpointReader
+      ? await endpointReader(signal)
+      : await configClient.read(signal, [valid.address], valid.scope);
+  } catch (reason) {
+    if (signal.aborted) throw new Error("Search cancelled.", { cause: reason });
+    return identityOnlyEndpointResult(client, valid, reason, signal);
+  }
   if (!config.summaryIndexes.length)
     throw new Error("No active summary index is configured.");
-  if (
-    !config.mappings.some(
-      (mapping) =>
-        mapping.scope === valid.scope && mapping.mapping_status === "verified",
-    )
-  )
-    throw new Error("Choose a verified routing scope.");
   // Selectors are validated as literal values before interpolating SPL.
   const selection: EndpointSelection = {
     schemaVersion: 1,
@@ -457,256 +715,357 @@ export async function runEndpointInvestigation(
       return `index=${name}`;
     })
     .join(" OR ");
-  const result = await client.search({
-    search: buildEndpointSearch(selection, activeIndex),
-    earliest: String(Math.floor(valid.start / 300) * 300),
-    latest: String(endpointSummaryLatest(valid.end)),
-    maxRows: ENDPOINT_LIMITS.relationships + 2,
-    allowEmpty: true,
-    signal,
-    budget: { serverSeconds: 30, clientMilliseconds: 35000 },
-  });
-  if (signal.aborted) throw new Error("Search cancelled.");
-  requireNoSearchErrors(result, "Endpoint conversation search");
-  if (result.warnings.length)
-    throw new Error(
-      `Endpoint conversation search was incomplete: ${result.warnings[0]}`,
-    );
-  const envelope = validateEnvelope(
-    result.rows,
-    "conversation",
-    ENDPOINT_LIMITS.relationships,
-    true,
-  );
-  const outputCapped = envelope.outputCapped;
-  const unprotectedCount = envelope.unprotectedCount;
-  const conversations = result.rows.flatMap((row) => {
-    if (row.row_type !== "conversation") return [];
-    const client = normalizeIp(String(row.adm_client ?? ""));
-    const server = normalizeIp(String(row.adm_server ?? ""));
-    const peer = normalizeIp(String(row.adm_peer ?? ""));
-    if (
-      row.scope !== valid.scope ||
-      row.adm_root !== valid.address ||
-      (client !== valid.address && server !== valid.address) ||
-      peer !== (client === valid.address ? server : client)
-    )
-      throw new Error("Endpoint search returned an invalid conversation row.");
-    const port =
-        row.adm_port === null ||
-        row.adm_port === undefined ||
-        row.adm_port === ""
-          ? undefined
-          : Number(row.adm_port),
-      transport = String(row.adm_transport ?? "unknown").toLowerCase(),
-      first = Number(row.adm_first),
-      last = Number(row.adm_last);
-    if (
-      (port !== undefined &&
-        (!Number.isInteger(port) || port < 0 || port > 65535)) ||
-      (port === undefined && !["icmp", "ipv6-icmp", "ipip"].includes(transport))
-    )
-      throw new Error("Endpoint search returned an invalid conversation port.");
-    // Rollup buckets are 300s wide, so a bucket inside the window may hold flows outside it.
-    if (
-      !Number.isFinite(first) ||
-      !Number.isFinite(last) ||
-      first < 0 ||
-      last < valid.start ||
-      first >= valid.end ||
-      last < first
-    )
-      throw new Error(
-        "Endpoint search returned an invalid conversation interval.",
-      );
-    const records = Number(row.adm_records);
-    if (!Number.isFinite(records) || records < 0)
-      throw new Error("Endpoint search returned an invalid record counter.");
-    const conns = String(row.adm_conns ?? "");
-    const tuples = conns ? conns.split("|") : [];
-    if (tuples.some((item) => !/^\d+@\d+(?:\.\d+)?@\d+(?:\.\d+)?$/.test(item)))
-      throw new Error("Endpoint search returned invalid tuple history.");
-    const optionalCounter = (value: unknown, name: string) => {
-      if (value === undefined || value === null || value === "")
-        return undefined;
-      const numeric = Number(value);
-      if (!Number.isFinite(numeric) || numeric < 0)
-        throw new Error(`Endpoint search returned an invalid ${name} counter.`);
-      return numeric;
-    };
-    const sampled =
-      row.adm_sampled === 1 || row.adm_sampled === "1"
-        ? true
-        : row.adm_sampled === 0 || row.adm_sampled === "0"
-          ? false
-          : undefined;
-    return [
-      {
-        scope: valid.scope,
-        root: valid.address,
-        client,
-        server,
-        peer,
-        ...(port === undefined ? {} : { port }),
-        transport,
-        directionBasis: String(row.adm_direction ?? "unknown"),
-        source: String(row.adm_source ?? "unknown"),
-        observer: String(row.adm_observer ?? "unknown"),
-        first,
-        last,
-        records,
-        bytesClientToServer: optionalCounter(
-          row.adm_bcs,
-          "bytes client-to-server",
-        ),
-        bytesServerToClient: optionalCounter(
-          row.adm_bsc,
-          "bytes server-to-client",
-        ),
-        packets: optionalCounter(row.adm_packets, "packet"),
-        conversations: tuples.length,
-        ...(sampled === undefined ? {} : { sampled }),
-        contextCapped:
-          row.adm_context_capped === 1 || row.adm_context_capped === "1",
-      },
-    ];
-  });
-  const observations: EndpointTrafficObservation[] = [];
-  let observationCapped = false;
-  let observationState: EndpointResult["observationState"] =
-    config.trafficContract === 2 ? "complete" : "not_applicable";
-  let observationError: string | undefined;
-  if (config.trafficContract === 2) {
+  const identityPromise = endpointSafeConfig
+    ? readEndpointIdentityHistory(client, selection, signal)
+    : Promise.resolve({
+        identities: config.identities,
+        capped: false,
+        warning: undefined,
+      });
+  try {
+    let result: RunResult;
     try {
-      const traffic = await client.search({
-        search: buildEndpointObservationSearch(selection, activeIndex),
+      result = await client.search({
+        search: buildEndpointSearch(selection, activeIndex),
         earliest: String(Math.floor(valid.start / 300) * 300),
         latest: String(endpointSummaryLatest(valid.end)),
-        maxRows: 101,
+        maxRows: ENDPOINT_LIMITS.relationships + 2,
         allowEmpty: true,
         signal,
         budget: { serverSeconds: 30, clientMilliseconds: 35000 },
       });
-      requireNoSearchErrors(traffic, "Endpoint V2 observation search");
-      if (traffic.warnings.length)
-        throw new Error(
-          `Endpoint V2 observation search was incomplete: ${traffic.warnings[0]}`,
-        );
-      const trafficEnvelope = validateEnvelope(
-        traffic.rows,
-        "traffic_observation",
-        100,
-        false,
-      );
-      observationCapped = trafficEnvelope.outputCapped;
-      for (const row of traffic.rows.filter(
-        (row) => row.row_type === "traffic_observation",
-      )) {
-        const sourceIp = normalizeIp(String(row.source_ip)),
-          destinationIp = normalizeIp(String(row.destination_ip));
-        const sourcePort = observationPort(row.source_port),
-          destinationPort = observationPort(row.destination_port),
-          transport = String(row.transport ?? "unknown"),
-          first = Number(row.adm_first),
-          last = Number(row.adm_last);
-        const observation: EndpointTrafficObservation = {
-          scope: valid.scope,
-          source: String(row.source ?? "unknown"),
-          observer: String(row.adm_scope_authority ?? "unknown"),
-          sourceIp,
-          destinationIp,
-          sourcePort,
-          destinationPort,
-          transport,
-          first,
-          last,
-          records: 1,
-          counterSemantics: String(row.counter_semantics ?? "unknown"),
-          metricsAuthoritative: false,
-        };
-        if (
-          row.scope !== valid.scope ||
-          !validObservation(observation, valid) ||
-          !["accepted", "accepted_with_warning"].includes(
-            String(row.adm_quality_status),
-          ) ||
-          last < valid.start ||
-          first >= valid.end
-        )
-          throw new Error("Traffic observations could not be validated.");
-        observations.push(observation);
-      }
+      if (signal.aborted) throw new Error("Search cancelled.");
+      requireNoSearchErrors(result, "Endpoint conversation search");
     } catch (reason) {
       if (signal.aborted)
         throw new Error("Search cancelled.", { cause: reason });
-      observations.length = 0;
-      observationState = "unavailable";
-      observationError =
-        reason instanceof Error
-          ? reason.message
-          : "V2 traffic observations are unavailable.";
+      const identityRead = await identityPromise;
+      return validateEndpointResult({
+        schemaVersion: 1,
+        selection,
+        capturedAt: Date.now() / 1000,
+        conversations: [],
+        observations: [],
+        observationState:
+          config.trafficContract === 2 ? "unavailable" : "not_applicable",
+        observationCapped: false,
+        identityAvailable: !identityRead.warning,
+        identityHistory: identityRead.identities,
+        identityHistoryCapped: identityRead.capped,
+        peerCapped: false,
+        relationshipCapped: false,
+        conversationState: "incomplete",
+        warnings: [
+          reason instanceof Error
+            ? `Endpoint conversation search unavailable: ${reason.message}`
+            : "Endpoint conversation search unavailable.",
+          ...(identityRead.warning
+            ? [`Identity history unavailable: ${identityRead.warning}`]
+            : []),
+        ],
+      });
     }
-  }
-  const after = await configClient.read(signal, [valid.address], valid.scope);
-  if (after.fingerprint !== config.fingerprint)
-    throw new Error(
-      "Endpoint configuration changed during the search; reload the investigation.",
+    const envelope = validateEnvelope(
+      result.rows,
+      "conversation",
+      ENDPOINT_LIMITS.relationships,
+      true,
     );
-  const peerOrder = [...new Set(conversations.map((c) => c.peer))].slice(
-    0,
-    ENDPOINT_LIMITS.peers,
-  );
-  const boundedConversations = conversations
-    .filter((c) => peerOrder.includes(c.peer))
-    .slice(0, ENDPOINT_LIMITS.relationships);
-  const peerCapped =
-    new Set(conversations.map((c) => c.peer)).size > ENDPOINT_LIMITS.peers;
-  const allIdentityHistory = config.identities.filter(
-    (identity) =>
-      identity.ip === valid.address &&
-      identity.scope === valid.scope &&
-      identity.valid_from < valid.end &&
-      (identity.valid_end === undefined || identity.valid_end > valid.start),
-  );
-  return validateEndpointResult({
-    schemaVersion: 1,
-    selection,
-    capturedAt: Date.now() / 1000,
-    conversations: boundedConversations,
-    observations,
-    observationState,
-    observationCapped,
-    ...(observationError ? { observationError } : {}),
-    identityAvailable: config.identityAvailable,
-    identityHistory: allIdentityHistory.slice(0, 256),
-    identityHistoryCapped: allIdentityHistory.length > 256,
-    peerCapped,
-    relationshipCapped:
-      outputCapped ||
-      peerCapped ||
-      conversations.length > ENDPOINT_LIMITS.relationships,
-    warnings: [
-      ...result.warnings,
-      ...(boundedConversations.some(
-        (c) => c.first < valid.start || c.last >= valid.end,
+    const outputCapped = envelope.outputCapped;
+    const unprotectedCount = envelope.unprotectedCount;
+    const conversations = result.rows.flatMap((row) => {
+      if (row.row_type !== "conversation") return [];
+      const client = normalizeIp(String(row.adm_client ?? ""));
+      const server = normalizeIp(String(row.adm_server ?? ""));
+      const peer = normalizeIp(String(row.adm_peer ?? ""));
+      if (
+        row.scope !== valid.scope ||
+        row.adm_root !== valid.address ||
+        (client !== valid.address && server !== valid.address) ||
+        peer !== (client === valid.address ? server : client)
       )
-        ? [
-            "Some summary intervals straddle the requested window. Their counters cover the full retained interval and are not prorated to this window.",
-          ]
-        : []),
-      ...(unprotectedCount
-        ? [
-            `${unprotectedCount} legacy summary rows had no replay identifier and could not be deduplicated safely.`,
-          ]
-        : []),
-      ...(config.trafficContract === 2
-        ? [
-            "V2 traffic observations are nonauthoritative and are displayed separately from conversation totals.",
-            ...(observationError
-              ? [`V2 observations unavailable: ${observationError}`]
-              : []),
-          ]
-        : []),
-    ],
-  });
+        throw new Error(
+          "Endpoint search returned an invalid conversation row.",
+        );
+      const port =
+          row.adm_port === null ||
+          row.adm_port === undefined ||
+          row.adm_port === ""
+            ? undefined
+            : Number(row.adm_port),
+        transport = String(row.adm_transport ?? "unknown").toLowerCase(),
+        first = Number(row.adm_first),
+        last = Number(row.adm_last);
+      if (
+        (port !== undefined &&
+          (!Number.isInteger(port) || port < 0 || port > 65535)) ||
+        (port === undefined &&
+          !["icmp", "ipv6-icmp", "ipip"].includes(transport))
+      )
+        throw new Error(
+          "Endpoint search returned an invalid conversation port.",
+        );
+      // Rollup buckets are 300s wide, so a bucket inside the window may hold flows outside it.
+      if (
+        !Number.isFinite(first) ||
+        !Number.isFinite(last) ||
+        first < 0 ||
+        last < valid.start ||
+        first >= valid.end ||
+        last < first
+      )
+        throw new Error(
+          "Endpoint search returned an invalid conversation interval.",
+        );
+      const records = Number(row.adm_records);
+      if (!Number.isFinite(records) || records < 0)
+        throw new Error("Endpoint search returned an invalid record counter.");
+      const conns = String(row.adm_conns ?? "");
+      const tuples = conns ? conns.split("|") : [];
+      if (
+        tuples.some((item) => !/^\d+@\d+(?:\.\d+)?@\d+(?:\.\d+)?$/.test(item))
+      )
+        throw new Error("Endpoint search returned invalid tuple history.");
+      const optionalCounter = (value: unknown, name: string) => {
+        if (value === undefined || value === null || value === "")
+          return undefined;
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric) || numeric < 0)
+          throw new Error(
+            `Endpoint search returned an invalid ${name} counter.`,
+          );
+        return numeric;
+      };
+      const sampled =
+        row.adm_sampled === 1 || row.adm_sampled === "1"
+          ? true
+          : row.adm_sampled === 0 || row.adm_sampled === "0"
+            ? false
+            : undefined;
+      return [
+        {
+          scope: valid.scope,
+          root: valid.address,
+          client,
+          server,
+          peer,
+          ...(port === undefined ? {} : { port }),
+          transport,
+          directionBasis: String(row.adm_direction ?? "unknown"),
+          source: String(row.adm_source ?? "unknown"),
+          observer: String(row.adm_observer ?? "unknown"),
+          first,
+          last,
+          records,
+          bytesClientToServer: optionalCounter(
+            row.adm_bcs,
+            "bytes client-to-server",
+          ),
+          bytesServerToClient: optionalCounter(
+            row.adm_bsc,
+            "bytes server-to-client",
+          ),
+          packets: optionalCounter(row.adm_packets, "packet"),
+          conversations: tuples.length,
+          ...(sampled === undefined ? {} : { sampled }),
+          contextCapped:
+            row.adm_context_capped === 1 || row.adm_context_capped === "1",
+        },
+      ];
+    });
+    const observations: EndpointTrafficObservation[] = [];
+    let observationCapped = false;
+    let observationState: EndpointResult["observationState"] =
+      config.trafficContract === 2 ? "complete" : "not_applicable";
+    let observationError: string | undefined;
+    if (config.trafficContract === 2) {
+      try {
+        const traffic = await client.search({
+          search: buildEndpointObservationSearch(selection, activeIndex),
+          earliest: String(Math.floor(valid.start / 300) * 300),
+          latest: String(endpointSummaryLatest(valid.end)),
+          maxRows: 101,
+          allowEmpty: true,
+          signal,
+          budget: { serverSeconds: 30, clientMilliseconds: 35000 },
+        });
+        requireNoSearchErrors(traffic, "Endpoint V2 observation search");
+        if (traffic.warnings.length)
+          throw new Error(
+            `Endpoint V2 observation search was incomplete: ${traffic.warnings[0]}`,
+          );
+        const trafficEnvelope = validateEnvelope(
+          traffic.rows,
+          "traffic_observation",
+          100,
+          false,
+        );
+        observationCapped = trafficEnvelope.outputCapped;
+        for (const row of traffic.rows.filter(
+          (row) => row.row_type === "traffic_observation",
+        )) {
+          const sourceIp = normalizeIp(String(row.source_ip)),
+            destinationIp = normalizeIp(String(row.destination_ip));
+          const sourcePort = observationPort(row.source_port),
+            destinationPort = observationPort(row.destination_port),
+            transport = String(row.transport ?? "unknown"),
+            first = Number(row.adm_first),
+            last = Number(row.adm_last);
+          const observation: EndpointTrafficObservation = {
+            scope: valid.scope,
+            source: String(row.source ?? "unknown"),
+            observer: String(row.adm_scope_authority ?? "unknown"),
+            sourceIp,
+            destinationIp,
+            sourcePort,
+            destinationPort,
+            transport,
+            first,
+            last,
+            records: 1,
+            counterSemantics: String(row.counter_semantics ?? "unknown"),
+            metricsAuthoritative: false,
+          };
+          if (
+            row.scope !== valid.scope ||
+            !validObservation(observation, valid) ||
+            !["accepted", "accepted_with_warning"].includes(
+              String(row.adm_quality_status),
+            ) ||
+            last < valid.start ||
+            first >= valid.end
+          )
+            throw new Error("Traffic observations could not be validated.");
+          observations.push(observation);
+        }
+      } catch (reason) {
+        if (signal.aborted)
+          throw new Error("Search cancelled.", { cause: reason });
+        observations.length = 0;
+        observationState = "unavailable";
+        observationError =
+          reason instanceof Error
+            ? reason.message
+            : "V2 traffic observations are unavailable.";
+      }
+    }
+    const peerOrder = [...new Set(conversations.map((c) => c.peer))].slice(
+      0,
+      ENDPOINT_LIMITS.peers,
+    );
+    const boundedConversations = conversations
+      .filter((c) => peerOrder.includes(c.peer))
+      .slice(0, ENDPOINT_LIMITS.relationships);
+    const peerCapped =
+      new Set(conversations.map((c) => c.peer)).size > ENDPOINT_LIMITS.peers;
+    const identityRead = await identityPromise;
+    if (!endpointSafeConfig) {
+      const after = await configClient.read(
+        signal,
+        [valid.address],
+        valid.scope,
+      );
+      if (after.fingerprint !== config.fingerprint)
+        throw new Error(
+          "Endpoint configuration changed during the search; reload the investigation.",
+        );
+    }
+    const allIdentityHistory = identityRead.identities.filter(
+      (identity) =>
+        identity.ip === valid.address &&
+        identity.scope === valid.scope &&
+        identity.valid_from < valid.end &&
+        (identity.valid_end === undefined || identity.valid_end > valid.start),
+    );
+    return validateEndpointResult({
+      schemaVersion: 1,
+      selection,
+      capturedAt: Date.now() / 1000,
+      conversations: boundedConversations,
+      observations,
+      observationState,
+      observationCapped,
+      ...(observationError ? { observationError } : {}),
+      identityAvailable: endpointSafeConfig
+        ? !identityRead.warning
+        : config.identityAvailable,
+      identityHistory: allIdentityHistory.slice(0, 256),
+      identityHistoryCapped:
+        identityRead.capped || allIdentityHistory.length > 256,
+      peerCapped,
+      relationshipCapped:
+        outputCapped ||
+        peerCapped ||
+        conversations.length > ENDPOINT_LIMITS.relationships,
+      warnings: [
+        ...result.warnings,
+        ...(identityRead.warning
+          ? ["Endpoint identity history is incomplete."]
+          : []),
+        ...(boundedConversations.some(
+          (c) => c.first < valid.start || c.last >= valid.end,
+        )
+          ? [
+              "Some summary intervals straddle the requested window. Their counters cover the full retained interval and are not prorated to this window.",
+            ]
+          : []),
+        ...(unprotectedCount
+          ? [
+              `${unprotectedCount} legacy summary rows had no replay identifier and could not be deduplicated safely.`,
+            ]
+          : []),
+        ...(config.trafficContract === 2
+          ? [
+              "V2 traffic observations are nonauthoritative and are displayed separately from conversation totals.",
+              ...(observationError
+                ? [`V2 observations unavailable: ${observationError}`]
+                : []),
+            ]
+          : []),
+      ],
+      // A successful Splunk job is not a source-completeness receipt. The
+      // scheduler proof layer may promote this state after it verifies coverage.
+      conversationState: "incomplete",
+      configurationState: "available",
+    });
+  } catch (reason) {
+    if (!endpointSafeConfig || signal.aborted) throw reason;
+    const identity = await identityPromise;
+    return validateEndpointResult({
+      schemaVersion: 1,
+      selection,
+      capturedAt: Date.now() / 1000,
+      conversations: [],
+      observations: [],
+      observationState:
+        config.trafficContract === 2 ? "unavailable" : "not_applicable",
+      observationCapped: false,
+      identityAvailable: !identity.warning,
+      identityHistory: identity.identities,
+      identityHistoryCapped: identity.capped,
+      peerCapped: false,
+      relationshipCapped: false,
+      conversationState: "incomplete",
+      configurationState: "available",
+      warnings: [
+        reason instanceof Error
+          ? `Endpoint conversation evidence was incomplete: ${reason.message}`
+          : "Endpoint conversation evidence was incomplete.",
+        ...(identity.warning
+          ? [`Identity history unavailable: ${identity.warning}`]
+          : []),
+      ],
+    });
+  }
+}
+
+export async function runEndpointInvestigation(
+  client: SearchClient,
+  configClient: EvidenceConfigClient,
+  input: EndpointInput,
+  signal: AbortSignal,
+): Promise<EndpointResult> {
+  const result = await investigate(client, configClient, input, signal);
+  signal.throwIfAborted();
+  return result;
 }

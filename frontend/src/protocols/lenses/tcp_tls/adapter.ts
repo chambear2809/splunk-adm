@@ -2237,6 +2237,7 @@ export async function investigateTcpTls(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2288,6 +2289,7 @@ export async function investigateTcpTls(
     );
 
     for (const profile of tcpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveTcpTlsThresholds(profile);
       chosenThresholds = thresholds;
@@ -2301,14 +2303,18 @@ export async function investigateTcpTls(
         lens: "tcp_tls",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
       });
       outcomes.push(res.outcome);
       if (res.capped) capped = true;
       for (const row of res.rows) {
-        const norm = normalizeTcpTlsRow(row, "stream:tcp", request.latest);
+        const norm = normalizeTcpTlsRow(
+          row,
+          "stream:tcp",
+          profileRequest.latest,
+        );
         if (norm) collected.push({ event: norm, indexName: profile.index });
       }
     }
@@ -2339,6 +2345,7 @@ export async function investigateTcpTls(
       allowNetflowFallback
     ) {
       for (const profile of netflowProfiles) {
+        const profileRequest = { ...request, ...profile.selectionWindow };
         signal.throwIfAborted();
         if (!tcpProfiles.length) {
           chosenThresholds = resolveTcpTlsThresholds(profile);
@@ -2353,8 +2360,8 @@ export async function investigateTcpTls(
           lens: "tcp_tls",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
         });
         outcomes.push(res.outcome);
@@ -2363,7 +2370,7 @@ export async function investigateTcpTls(
           const norm = normalizeTcpTlsRow(
             row,
             "stream:netflow",
-            request.latest,
+            profileRequest.latest,
           );
           if (norm) collected.push({ event: norm, indexName: profile.index });
         }
@@ -2373,6 +2380,7 @@ export async function investigateTcpTls(
     // Opt-in OTel Synthetic Probes (never auto-run on tap profiles).
     if (!request.filter?.vni) {
       for (const profile of tcpCheckProfiles) {
+        const profileRequest = { ...request, ...profile.selectionWindow };
         signal.throwIfAborted();
         if (!tcpProfiles.length) {
           chosenThresholds = resolveTcpTlsThresholds(profile);
@@ -2380,8 +2388,8 @@ export async function investigateTcpTls(
         const summaryOpts = buildTcpTlsMetricsSummaryOptions({
           profile,
           sourceKind: "tcp_check",
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           filter: request.filter,
           maxRows: 256,
         });
@@ -2406,6 +2414,7 @@ export async function investigateTcpTls(
       }
 
       for (const profile of tlsCheckProfiles) {
+        const profileRequest = { ...request, ...profile.selectionWindow };
         signal.throwIfAborted();
         if (!tcpProfiles.length && !tcpCheckProfiles.length) {
           chosenThresholds = resolveTcpTlsThresholds(profile);
@@ -2413,8 +2422,8 @@ export async function investigateTcpTls(
         const summaryOpts = buildTcpTlsMetricsSummaryOptions({
           profile,
           sourceKind: "tls_check",
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           filter: request.filter,
           maxRows: 256,
         });

@@ -154,6 +154,13 @@ const client = (): SearchClient => ({
       : undefined;
     if (impactRows)
       return Promise.resolve({ rows: impactRows, warnings: [], errors: [] });
+    // This fixture exercises browser-local imports without a shared feed.
+    if (request.search.startsWith("| `adm_business_service_grant("))
+      return Promise.resolve({
+        rows: [{ feed_state: "unconfigured" }],
+        warnings: [],
+        errors: [],
+      });
     if (request.search.startsWith("| `adm_application_catalog_read`"))
       return Promise.resolve({
         rows: [

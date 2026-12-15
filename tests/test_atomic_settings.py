@@ -43,6 +43,15 @@ def operation(request_id="request_a", expected=None, state="active"):
 
 
 class FakeKV:
+    def preparation_grant(self):
+        return {
+            "enabled": False,
+            "indexes": [],
+            "jobs": [],
+            "serverSeconds": 15,
+            "maxJobs": 1,
+        }
+
     def __init__(self):
         self.rows = {}
         self.lock = threading.Lock()

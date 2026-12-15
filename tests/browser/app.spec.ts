@@ -1137,17 +1137,25 @@ for (const outcome of ["fail", "hold"] as const) {
     }, outcome);
     await investigate.click();
     if (outcome === "fail") {
-      await expect(page.getByRole("alert")).toContainText(
-        "Endpoint rerun failed",
+      // Identity history is still available when the conversation read fails.
+      await expect(page.getByText(/Endpoint rerun failed/)).toBeVisible();
+      const downloading = page.waitForEvent("download");
+      await exportCsv.click();
+      const csv = await readFile(await (await downloading).path(), "utf8");
+      expect(csv).toContain("Endpoint rerun failed");
+      expect(csv).toContain("\r\nidentity_history,");
+      expect(csv).not.toMatch(
+        /^(conversation|non_authoritative_observation),/m,
       );
     } else {
       await expect(exportCsv).toHaveCount(0);
       await page.getByRole("button", { name: "Cancel search" }).click();
+      await expect(exportCsv).toHaveCount(0);
     }
     await expect(investigate).toBeEnabled();
-    await expect(exportCsv).toHaveCount(0);
     await investigate.click();
     await expect(exportCsv).toBeVisible();
+    await expect(page.getByText(/Endpoint rerun failed/)).toHaveCount(0);
   });
 }
 

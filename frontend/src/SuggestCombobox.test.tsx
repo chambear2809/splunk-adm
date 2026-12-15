@@ -114,7 +114,7 @@ describe("SuggestCombobox", () => {
   it("explains when scope suggestions start and when to keep typing", () => {
     const idle = { status: "idle" } as const;
     expect(endpointStatus(idle, "10.4", "fabric-a", false)).toBeUndefined();
-    expect(endpointStatus(idle, "10.4", "", true)).toMatch(/routing scope/);
+    expect(endpointStatus(idle, "10.4", "", true)).toMatch(/visible identit/);
     expect(endpointStatus(idle, "10", "fabric-a", true)).toMatch(/3\+/);
     expect(
       endpointStatus({ status: "loading" }, "10.4", "fabric-a", true),

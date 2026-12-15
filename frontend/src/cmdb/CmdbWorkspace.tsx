@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { readIndexedImport } from "../businessServices/indexedImport";
 import type { CatalogRow } from "../data/catalog";
 import type { SupplementalSourceConfiguration } from "../data/evidenceConfig";
 import {
@@ -223,10 +224,11 @@ export function CmdbWorkspace({
             message(reason, "CMDB relationship lookup failed."),
           ),
         }));
-      const [observedRows, assets, relationships] = await Promise.all([
+      const [observedRows, assets, relationships, shared] = await Promise.all([
         observedSearch,
         assetsSearch,
         relationshipsSearch,
+        readIndexedImport(client, scope, signal, now()),
       ]);
       if (signal.aborted) return;
       const observed = parseObservedRelationships(observedRows.rows, scope);
@@ -239,7 +241,10 @@ export function CmdbWorkspace({
         assets,
         relationships,
       });
-      const local = readLocalImport(browserLocalStorage());
+      const local =
+        shared.status === "unconfigured"
+          ? readLocalImport(browserLocalStorage())
+          : shared;
       const business = businessServiceParents(
         catalog,
         local.status === "ready" ? local.preview : undefined,
@@ -259,10 +264,12 @@ export function CmdbWorkspace({
         observed,
         businessStatus:
           local.status === "ready"
-            ? `${business.parents.length} business services from this browser's local import resolved to qualified Atlas services.`
-            : local.status === "empty"
-              ? "No business-service import is saved in this browser."
-              : "The browser-local business-service import is unavailable or uncertain; no business services were exported.",
+            ? `${business.parents.length} business services from ${shared.status === "ready" ? "the shared indexed inventory" : "this browser's local import"} resolved to qualified Atlas services.`
+            : shared.status === "unavailable"
+              ? "The shared business-service inventory is incomplete or inaccessible. Business services are excluded from this export."
+              : local.status === "empty"
+                ? "No business-service import is saved in this browser."
+                : "The browser-local business-service import is unavailable or uncertain; no business services were exported.",
       });
     } catch (reason) {
       if (!signal.aborted)

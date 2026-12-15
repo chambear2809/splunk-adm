@@ -1828,6 +1828,7 @@ export async function investigateEvpnOverlay(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -1867,6 +1868,7 @@ export async function investigateEvpnOverlay(
     );
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveEvpnOverlayThresholds(profile);
       const kinds = resolveEvpnSourcesForProfile(thresholds);
@@ -1890,8 +1892,8 @@ export async function investigateEvpnOverlay(
                     profile,
                     sourceKind: "yang_grpc",
                     vendor: "iosxe",
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     filter: request.filter,
                     maxRows: 256,
                   }),
@@ -1907,8 +1909,8 @@ export async function investigateEvpnOverlay(
                       profile,
                       sourceKind: "yang_grpc",
                       vendor: "iosxe",
-                      earliest: request.earliest,
-                      latest: request.latest,
+                      earliest: profileRequest.earliest,
+                      latest: profileRequest.latest,
                       filter: request.filter,
                       maxRows: 256,
                     }),
@@ -1924,8 +1926,8 @@ export async function investigateEvpnOverlay(
                     profile,
                     sourceKind: "yang_grpc",
                     vendor: "nxos",
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     filter: request.filter,
                     maxRows: 256,
                   }),
@@ -1941,8 +1943,8 @@ export async function investigateEvpnOverlay(
                       profile,
                       sourceKind: "yang_grpc",
                       vendor: "nxos",
-                      earliest: request.earliest,
-                      latest: request.latest,
+                      earliest: profileRequest.earliest,
+                      latest: profileRequest.latest,
                       filter: request.filter,
                       maxRows: 256,
                     }),
@@ -1957,8 +1959,8 @@ export async function investigateEvpnOverlay(
                   ...buildEvpnNveSummaryOptions({
                     profile,
                     sourceKind: "openconfig_evpn",
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     filter: request.filter,
                     maxRows: 256,
                   }),
@@ -1972,8 +1974,8 @@ export async function investigateEvpnOverlay(
                     ...buildEvpnBgpSummaryOptions({
                       profile,
                       sourceKind: "openconfig_evpn",
-                      earliest: request.earliest,
-                      latest: request.latest,
+                      earliest: profileRequest.earliest,
+                      latest: profileRequest.latest,
                       filter: request.filter,
                       maxRows: 256,
                     }),
@@ -2051,8 +2053,8 @@ export async function investigateEvpnOverlay(
                         vendor: "iosxe",
                         entityValues: iosxeHosts,
                         filter: request.filter,
-                        earliest: request.earliest,
-                        latest: request.latest,
+                        earliest: profileRequest.earliest,
+                        latest: profileRequest.latest,
                         maxRows: 256,
                       }),
                       signal,
@@ -2070,8 +2072,8 @@ export async function investigateEvpnOverlay(
                         vendor: "nxos",
                         entityValues: nxosHosts,
                         filter: request.filter,
-                        earliest: request.earliest,
-                        latest: request.latest,
+                        earliest: profileRequest.earliest,
+                        latest: profileRequest.latest,
                         maxRows: 256,
                       }),
                       signal,
@@ -2113,8 +2115,8 @@ export async function investigateEvpnOverlay(
                       sourceKind: kind,
                       entityValues: topHosts,
                       filter: request.filter,
-                      earliest: request.earliest,
-                      latest: request.latest,
+                      earliest: profileRequest.earliest,
+                      latest: profileRequest.latest,
                       maxRows: 256,
                     }),
                     signal,

@@ -2610,7 +2610,10 @@ export function buildQosIcmpAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No QoS or ICMP observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     const allSynth = rows.every((r) => r.isSyntheticProbe);
     const allOc = rows.every((r) => r.hasOcQosData);
@@ -2798,6 +2801,7 @@ export async function investigateQosIcmp(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2868,6 +2872,7 @@ export async function investigateQosIcmp(
       : baseThresholds;
 
     for (const profile of netflowProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildQosIcmpSearch({
         index: profile.index,
@@ -2879,8 +2884,8 @@ export async function investigateQosIcmp(
         lens: "qos_icmp",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "netflow",
       });
@@ -2900,6 +2905,7 @@ export async function investigateQosIcmp(
       !request.filter?.src &&
       !request.filter?.dst;
     for (const profile of icmpPortOnly ? [] : icmpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildQosIcmpSearch({
         index: profile.index,
@@ -2911,8 +2917,8 @@ export async function investigateQosIcmp(
         lens: "qos_icmp",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "icmp",
       });
@@ -2925,6 +2931,7 @@ export async function investigateQosIcmp(
     }
 
     for (const profile of ndProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildQosIcmpSearch({
         index: profile.index,
@@ -2936,8 +2943,8 @@ export async function investigateQosIcmp(
         lens: "qos_icmp",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "nd",
       });
@@ -2950,11 +2957,12 @@ export async function investigateQosIcmp(
     }
 
     for (const profile of ocQosProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const ocOpts = buildQosOcQueueSummaryOptions({
         profile,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         filter: request.filter,
         maxRows: 256,
       });
@@ -2972,11 +2980,12 @@ export async function investigateQosIcmp(
     }
 
     for (const profile of icmpPortOnly ? [] : icmpCheckProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const checkOpts = buildQosIcmpCheckSummaryOptions({
         profile,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         filter: request.filter,
         maxRows: 256,
       });

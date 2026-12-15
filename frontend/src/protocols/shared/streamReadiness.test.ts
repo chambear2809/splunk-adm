@@ -92,4 +92,20 @@ describe("Stream Estimate-mode readiness check", () => {
     );
     expect(entries.every((e) => e.state === "unknown")).toBe(true);
   });
+
+  it("returns unknown for every stream when the search has warnings", async () => {
+    const entries = await checkStreamEstimateMode(
+      {
+        search: vi.fn().mockResolvedValue({
+          rows: [{ host: "fwd-1", stream_id: "tcp", stats_only: "false" }],
+          warnings: ["some forwarder rows were dropped"],
+          errors: [],
+        }),
+      },
+      ["tcp", "dns"],
+      new AbortController().signal,
+    );
+    expect(entries.map((entry) => entry.state)).toEqual(["unknown", "unknown"]);
+    expect(entries[0].detail).toContain("some forwarder rows were dropped");
+  });
 });

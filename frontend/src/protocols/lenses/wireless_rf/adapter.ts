@@ -2425,6 +2425,7 @@ export async function investigateWirelessRf(
     const primaryThresholds = resolveWirelessRfThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveWirelessRfThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
@@ -2443,8 +2444,8 @@ export async function investigateWirelessRf(
             lens: "wireless_rf",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: kind,
           });

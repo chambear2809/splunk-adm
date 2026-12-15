@@ -2935,6 +2935,7 @@ export async function investigateWanTunnels(
     const primaryThresholds = resolveWanTunnelsThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveWanTunnelsThresholds(profile);
       const families = resolveSourcesForProfile(thresholds);
@@ -2968,8 +2969,8 @@ export async function investigateWanTunnels(
           lens: "wan_tunnels",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: family,
         });

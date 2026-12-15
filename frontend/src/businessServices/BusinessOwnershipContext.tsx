@@ -10,6 +10,7 @@ import {
   readLocalImport,
   type LocalImportResult,
 } from "./localImport";
+import type { ImportPreview } from "./import";
 import type { ObservationTime } from "./ownership";
 
 const MAX_REFERENCES = 100;
@@ -108,13 +109,19 @@ export function BusinessOwnershipContext({
   time,
   unavailableReason,
   compact = false,
+  shared,
 }: {
   nativeIdentities: NativeServiceIdentity[];
   time: ObservationTime;
   unavailableReason?: string;
   compact?: boolean;
+  shared?: ImportPreview;
 }) {
-  const [local, setLocal] = useState<LocalImportResult>();
+  const [draft, setLocal] = useState<LocalImportResult>();
+  const local: LocalImportResult | undefined = useMemo(
+    () => (shared ? { status: "ready", preview: shared } : draft),
+    [shared, draft],
+  );
   const [consentReference, setConsentReference] = useState<string>();
   const [downloadError, setDownloadError] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -254,9 +261,13 @@ export function BusinessOwnershipContext({
           {unavailableReason ? `: ${unavailableReason}` : "."}
         </p>
       )}
-      <button type="button" onClick={load}>
-        {local ? "Refresh local assertions" : "Load local assertions"}
-      </button>
+      {shared ? (
+        <p>Source: shared indexed inventory</p>
+      ) : (
+        <button type="button" onClick={load}>
+          {local ? "Refresh local assertions" : "Load local assertions"}
+        </button>
+      )}
       {!local && !compact && (
         <p>
           Load a validated browser-local import to review any matching

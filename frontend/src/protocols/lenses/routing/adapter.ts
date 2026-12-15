@@ -2057,7 +2057,10 @@ export function buildRoutingAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No routing observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     const leadSummary = lead.isDown
       ? `${lead.protocol} ${lead.currentState} to ${lead.peerIp} on ${lead.device}`
@@ -2149,6 +2152,7 @@ export async function investigateRouting(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2181,6 +2185,7 @@ export async function investigateRouting(
     const primaryThresholds = resolveRoutingThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveRoutingThresholds(profile);
       if (thresholds.sourceKind === "gnmi_bgp" && !GNMI_BGP_SCHEMA_QUALIFIED) {
@@ -2231,8 +2236,8 @@ export async function investigateRouting(
           lens: "routing",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "syslog",
         });
@@ -2248,22 +2253,22 @@ export async function investigateRouting(
         signal.throwIfAborted();
         const dispatchBounds = buildDmeDispatchBounds(
           profile,
-          request.earliest,
-          request.latest,
+          profileRequest.earliest,
+          profileRequest.latest,
         );
         const spl = buildRoutingDmeSearch({
           index: profile.index,
           filter: request.filter,
           maxRows: 256,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
         });
         const res = await runBoundedProtocolSearch(client, {
           lens: "routing",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           preDedupLimit: dmePreDedupLimit(256),
           ...dispatchBounds,
           signal,
@@ -2290,16 +2295,16 @@ export async function investigateRouting(
             index: profile.index,
             filter: request.filter,
             maxRows: 256,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             componentFilter: "ospf",
           });
           const ospfRes = await runBoundedProtocolSearch(client, {
             lens: "routing",
             profile,
             spl: ospfSpl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             preDedupLimit: dmePreDedupLimit(256),
             ...dispatchBounds,
             signal,
@@ -2329,8 +2334,8 @@ export async function investigateRouting(
           signal.throwIfAborted();
           const bgpOpts = buildRoutingSc4snmpBgpSummaryOptions({
             profile,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             filter: request.filter,
             maxRows: 256,
           });
@@ -2354,8 +2359,8 @@ export async function investigateRouting(
           signal.throwIfAborted();
           const ospfOpts = buildRoutingSc4snmpOspfSummaryOptions({
             profile,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             filter: request.filter,
             maxRows: 256,
           });
@@ -2393,8 +2398,8 @@ export async function investigateRouting(
           lens: "routing",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "sc4snmp_traps",
         });
@@ -2418,8 +2423,8 @@ export async function investigateRouting(
             lens: "routing",
             profile,
             spl: item.spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: `mv_${item.family}`,
           });
@@ -2443,8 +2448,8 @@ export async function investigateRouting(
           lens: "routing",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "sflow_bgp",
         });

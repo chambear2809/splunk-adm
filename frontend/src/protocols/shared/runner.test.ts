@@ -4,7 +4,11 @@ import {
   type RunResult,
   type SearchClient,
 } from "../../data/searchClient";
-import type { BaseProtocolProfile } from "./contract";
+import {
+  PROTOCOL_LENS_IDS,
+  sourceForLens,
+  type BaseProtocolProfile,
+} from "./contract";
 import {
   buildDmeDispatchBounds,
   buildDmeWindowPredicate,
@@ -156,7 +160,24 @@ describe("queuedSearchSignal", () => {
 });
 
 describe("qualifyVerdictForDegradedSources", () => {
-  it("downgrades only healthy verdicts when a source is degraded", () => {
+  it("distinguishes no observations from incomplete evidence", () => {
+    expect(
+      qualifyVerdictForDegradedSources(
+        "No observations.",
+        "none_observed",
+        true,
+      ).verdictStatus,
+    ).toBe("unknown");
+    expect(
+      qualifyVerdictForDegradedSources(
+        "No observations.",
+        "none_observed",
+        false,
+      ).verdictStatus,
+    ).toBe("none_observed");
+  });
+
+  it("downgrades healthy verdicts when a source is degraded", () => {
     expect(
       qualifyVerdictForDegradedSources(
         "2 of 2 pairs within bounds.",
@@ -221,7 +242,100 @@ const PROFILE: BaseProtocolProfile = {
   validUntil: NOW + 3600,
 };
 
+describe("protocol rotation bounds", () => {
+  it.each(PROTOCOL_LENS_IDS)(
+    "partitions %s without duplicate coverage",
+    (lens) => {
+      const base = { ...PROFILE, lens, source: sourceForLens(lens) };
+      const before = { ...base, id: "old", validUntil: NOW + 60 };
+      const after = { ...base, id: "new", validFrom: NOW };
+      const slices = selectActiveProfiles(
+        [after, before],
+        lens,
+        base.scope,
+        NOW - 120,
+        NOW + 120,
+      );
+      expect(slices.map((p) => p.selectionWindow)).toEqual([
+        { earliest: NOW - 120, latest: NOW },
+        { earliest: NOW, latest: NOW + 120 },
+      ]);
+    },
+  );
+  it("supports longer metrics rotations without extending event authority", async () => {
+    const profiles = [
+      { ...PROFILE, validUntil: NOW },
+      { ...PROFILE, id: "next", validFrom: NOW },
+    ];
+    const select = (mode: "events" | "metrics") =>
+      selectActiveProfiles(
+        profiles,
+        "tcp_tls",
+        PROFILE.scope,
+        NOW - 3600,
+        NOW + 3600,
+        mode,
+      );
+    expect(select("events").every((p) => !p.selectionWindow)).toBe(true);
+    const slices = select("metrics");
+    expect(slices.map((p) => p.selectionWindow)).toEqual([
+      { earliest: NOW - 3600, latest: NOW },
+      { earliest: NOW, latest: NOW + 3600 },
+    ]);
+    const search = vi.fn();
+    await expect(
+      runBoundedProtocolSearch(
+        { search },
+        {
+          lens: "tcp_tls",
+          profile: slices[0],
+          spl: "search index=netflow sourcetype=stream:tcp | fields _time src_ip",
+          ...slices[0].selectionWindow!,
+          signal: new AbortController().signal,
+        },
+      ),
+    ).rejects.toThrow(/metrics rotation/);
+    expect(search).not.toHaveBeenCalled();
+  });
+});
+
 describe("runBoundedProtocolSearch", () => {
+  it("rejects a changed rotation policy only across the affected boundary", async () => {
+    const old = { ...PROFILE, validUntil: NOW, extra: { latencyWarnMs: 1000 } };
+    const next = {
+      ...PROFILE,
+      id: "next",
+      validFrom: NOW,
+      extra: { latencyWarnMs: 100 },
+    };
+    const select = (start: number) =>
+      selectActiveProfiles(
+        [old, next],
+        "tcp_tls",
+        PROFILE.scope,
+        start,
+        NOW + 60,
+      );
+    expect(select(NOW)).toEqual([next]);
+    const slices = select(NOW - 60);
+    expect(slices).toHaveLength(2);
+    const search = vi.fn();
+    for (const profile of slices) {
+      const result = await runBoundedProtocolSearch(
+        { search },
+        {
+          lens: "tcp_tls",
+          profile,
+          spl: "search index=netflow sourcetype=stream:tcp | fields _time src_ip",
+          ...profile.selectionWindow!,
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result.outcome.state).toBe("unavailable");
+      expect(result.outcome.detail).toMatch(/settings changed/);
+    }
+    expect(search).not.toHaveBeenCalled();
+  });
   it("passes allowEmpty and truncate overflow and handles zero rows as complete", async () => {
     const search = vi.fn().mockResolvedValue({
       rows: [],
@@ -273,6 +387,40 @@ describe("runBoundedProtocolSearch", () => {
     expect(result.outcome.detail).toMatch(/not visible to your role/);
   });
 
+  it("withholds warning-only observations and isolates visibility by search client", async () => {
+    const run = (client: SearchClient) =>
+      runBoundedProtocolSearch(client, {
+        lens: "tcp_tls",
+        profile: PROFILE,
+        spl: "search index=netflow | fields _time src_ip",
+        earliest: NOW - 60,
+        latest: NOW,
+        signal: new AbortController().signal,
+      });
+    const warned = await run({
+      search: async () => ({
+        rows: [{ src_ip: "192.0.2.1" }],
+        warnings: ["incomplete"],
+        errors: [],
+      }),
+    });
+    expect(warned.rows).toEqual([]);
+    expect(warned.outcome.state).toBe("unavailable");
+    for (const visible of [true, false]) {
+      const result = await run({
+        verifiesIndexVisibility: true,
+        search: async (req) => ({
+          rows:
+            visible && req.search.startsWith("| eventcount")
+              ? [{ index: "netflow" }]
+              : [],
+          warnings: [],
+          errors: [],
+        }),
+      });
+      expect(result.outcome.state).toBe(visible ? "complete" : "blocked");
+    }
+  });
   it("keeps zero rows complete for a visible empty index and probes it once", async () => {
     resetIndexVisibilityCache();
     const search = vi.fn(async (request: { search: string }) => ({
@@ -555,7 +703,7 @@ describe("runBoundedProtocolSearch", () => {
       await vi.advanceTimersByTimeAsync(60_005);
       expect(probeSignal?.aborted).toBe(true);
       const res = await pending;
-      expect(res.outcome.state).toBe("complete");
+      expect(res.outcome.state).toBe("unavailable");
     } finally {
       controller.abort();
       resetIndexVisibilityCache();

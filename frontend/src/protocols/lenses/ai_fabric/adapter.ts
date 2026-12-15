@@ -1461,7 +1461,10 @@ export function buildAiFabricAnalysis(options: {
 
   let verdict: string;
   let verdictStatus: ProtocolStatus;
-  if (attentionRows.length) {
+  if (rows.length === 0) {
+    verdict = "No AI fabric observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (attentionRows.length) {
     const named = attentionRows
       .slice(0, 3)
       .map((r) => r.device)
@@ -1683,6 +1686,7 @@ export async function investigateAiFabric(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -1734,6 +1738,7 @@ export async function investigateAiFabric(
     };
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveAiFabricThresholds(profile);
       const kinds = resolveAiFabricSourcesForProfile(thresholds);
@@ -1764,8 +1769,8 @@ export async function investigateAiFabric(
               ...buildAiFabricMetricsSummaryOptions({
                 profile,
                 sourceKind: "cisco_ai_fabric",
-                earliest: request.earliest,
-                latest: request.latest,
+                earliest: profileRequest.earliest,
+                latest: profileRequest.latest,
                 filter: request.filter,
               }),
               signal,
@@ -1784,8 +1789,8 @@ export async function investigateAiFabric(
               lens: "ai_fabric",
               profile,
               spl: job.spl,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               signal,
               keySuffix: job.keySuffix,
             });
@@ -1804,8 +1809,8 @@ export async function investigateAiFabric(
           ...buildAiFabricMetricsSummaryOptions({
             profile,
             sourceKind: kind,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             filter: request.filter,
           }),
           signal,

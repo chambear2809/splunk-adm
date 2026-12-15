@@ -13,6 +13,26 @@ effective `local/` overrides afterwards.
 
 ## [Unreleased]
 
+## [0.10.11] - 2026-12-14
+
+### Fixed
+
+- Agents loads the trace identifier validator and carries the investigation window into Map. Routing scope discovery retries transient failures and rejects incomplete evidence.
+- Endpoint discovery uses caller-visible evidence. Partial conversation results retain identity history and exclude stale conversations from export.
+- Protocol investigations split compatible rotations into bounded time ranges. A change in policy prevents the combined period from receiving a misleading verdict.
+- Protocol views invalidate stale results when the investigation changes. Incomplete checks and empty results no longer imply healthy coverage.
+
+### Added
+
+- [First-use preparation](docs/operators/first-use-preparation.md) with explicit grants, source checks and resumable activation.
+- [Observer inventory preview](docs/operators/observer-inventory.md), shared business ownership imports and [dependency alert previews](docs/operators/dependency-alert-grants.md). Incomplete inventory snapshots cannot verify assignments.
+
+### Upgrade actions
+
+- Review preparation grants before enabling jobs. Leave inventory publication and alert delivery disabled until separately qualified. Existing deployments can continue without these opt-in features.
+
+### Earlier changes since 0.10.0
+
 ### Fixed
 
 - Map's **Blocked** badge opens drop evidence when a forwarded route overlaps it.

@@ -15,7 +15,7 @@ describe("EndpointsPage", () => {
     );
     expect(html).toContain("Endpoint investigation");
     expect(html).toContain('aria-label="IP address"');
-    expect(html).toContain('aria-label="Verified routing scope"');
+    expect(html).toContain('aria-label="Routing scope (optional)"');
     expect(html).toContain('aria-label="Start time"');
     expect(html).toContain('aria-label="End time"');
     expect(html).not.toContain("Requires live data");
@@ -38,7 +38,7 @@ describe("EndpointsPage", () => {
     expect(html).toContain('aria-label="Start time"');
     expect(html).toContain('aria-label="End time"');
     expect(html).toContain('aria-label="IP address"');
-    expect(html).toContain('aria-label="Verified routing scope"');
+    expect(html).toContain('aria-label="Routing scope (optional)"');
   });
   it("returns only to a validated same-origin application map and protects CSV formulas", () => {
     const map = returnApplicationURL(

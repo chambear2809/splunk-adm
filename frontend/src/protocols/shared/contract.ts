@@ -105,6 +105,12 @@ export interface BaseProtocolProfile {
   observer: string;
   validFrom: number;
   validUntil: number;
+  /** Derived by the reader for a request spanning a profile rotation. */
+  selectionWindow?: { earliest: number; latest: number };
+  /** Reader-only flag when one aggregate would combine incompatible settings. */
+  rotationPolicyConflict?: true;
+  /** Prevent event searches from bypassing their window cap through slicing. */
+  metricsOnlyRotation?: true;
   /**
    * Days of `_time` history DME snapshot searches scan for objects whose
    * `modTs` predates the window (1-365, default 180). Lower trims bucket

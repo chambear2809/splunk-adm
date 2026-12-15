@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { optionalJobs } from "../../data/optionalJobs";
 import type { ProtocolConfiguration } from "./contract";
 import {
   buildTrafficMixSearch,
   selectTrafficMixIndex,
   summarizeTrafficMixRows,
+  loadProtocolTrafficMix,
 } from "./trafficMix";
 
 describe("Hub NetFlow traffic mix", () => {
@@ -121,5 +123,27 @@ describe("Hub NetFlow traffic mix", () => {
     );
     expect(clean.status).toBe("ok");
     expect(clean.topProtocols[0].label).toBe("ICMP");
+  });
+
+  it("withholds a healthy summary when Splunk returns warnings", async () => {
+    const run = vi.spyOn(optionalJobs, "run").mockResolvedValue({
+      rows: [{ proto_num: 6, service_port: 443, total_bytes: 10, flows: 1 }],
+      warnings: ["events were dropped"],
+      errors: [],
+    });
+    const result = await loadProtocolTrafficMix(
+      { search: vi.fn() },
+      {
+        configuration: config,
+        scope: "prod:dc1",
+        earliest: 1800000000,
+        latest: 1800000300,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(result.status).toBe("unknown");
+    expect(result.totalFlows).toBe(0);
+    expect(result.statusReason).toContain("events were dropped");
+    run.mockRestore();
   });
 });

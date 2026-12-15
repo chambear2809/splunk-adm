@@ -12,6 +12,7 @@ import {
   type DeploymentClient,
   type DeploymentExpectations,
   type DeploymentSnapshot,
+  type PreparationGrant,
 } from "./deploymentHealth";
 
 const ENDPOINT = "adm/deployment-settings";
@@ -21,6 +22,29 @@ const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const validCapacity = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
+const preparationGrant = (value: unknown): PreparationGrant | undefined => {
+  if (!object(value)) return undefined;
+  const indexes = value.indexes;
+  const jobs = value.jobs;
+  const serverSeconds =
+    typeof value.serverSeconds === "number" ? value.serverSeconds : NaN;
+  const maxJobs = typeof value.maxJobs === "number" ? value.maxJobs : NaN;
+  if (
+    typeof value.enabled !== "boolean" ||
+    !Array.isArray(indexes) ||
+    !Array.isArray(jobs) ||
+    !indexes.every((item) => typeof item === "string") ||
+    !jobs.every((item) => typeof item === "string") ||
+    !Number.isInteger(serverSeconds) ||
+    serverSeconds < 1 ||
+    serverSeconds > 30 ||
+    !Number.isInteger(maxJobs) ||
+    maxJobs < 1 ||
+    maxJobs > 16
+  )
+    return undefined;
+  return { enabled: value.enabled, indexes, jobs, serverSeconds, maxJobs };
+};
 export class DeploymentWriteError extends Error {
   constructor(
     readonly code: string,
@@ -220,6 +244,7 @@ export class ToolkitDeploymentClient implements DeploymentClient {
       )
         throw new Error("Malformed deployment settings response.");
       const backend = record.value;
+      const grant = preparationGrant(backend.preparationGrant);
       const recordCount = backend.recordCount;
       const maxRecords = backend.maxRecords;
       const remainingRecords = backend.remainingRecords;
@@ -276,6 +301,7 @@ export class ToolkitDeploymentClient implements DeploymentClient {
           state: "absent",
           activeContract,
           canWrite,
+          preparationGrant: grant,
           ...persistence,
           error: "Deployment expectations have not been configured.",
         };
@@ -291,6 +317,7 @@ export class ToolkitDeploymentClient implements DeploymentClient {
         settings,
         activeContract,
         canWrite,
+        preparationGrant: grant,
       };
       const selected = SOURCE_DEFINITIONS.filter(
         (source) => expectationFor(preliminary, source.id) === "active",
@@ -352,6 +379,7 @@ export class ToolkitDeploymentClient implements DeploymentClient {
         canWrite,
         ...persistence,
         sourceConfiguration,
+        preparationGrant: grant,
         ...(activeContract === undefined
           ? {
               error:

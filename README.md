@@ -149,7 +149,9 @@ A subsequent lookup shows the outcome. The tool span records **HTTP 200 in 111 m
 <a id="which-esxi-uplink-carried-the-apic-reply"></a>
 <a id="automatic-netclaw-nat-correlation-on-the-network-map"></a>
 
-**How far into the fabric can Atlas follow it?** In a separate run, ESXi recorded the reply on VDS port 7 (**vmnic7**) and ACI leaf102 recorded the outbound socket on VLAN 341. This pilot used a **custom Linux conntrack collector** to establish the pod-to-node NAT translation. Atlas marked the exporter associations **inferred** because their timestamps required a clock allowance. The outbound ESXi uplink and selected spine remain unresolved. [Replay this connection in Splunk Cloud](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796834223&latest=1796834250)
+**What can Atlas confirm without an extra collector?** On December 14, Cisco Validated recorded the BridgeIT selection and ACI tool call. The Network map showed **five forward and three reverse Hubble records**. NAT collection is disabled. Nine NetFlow records showed the node-side connection, but Atlas cannot prove the translation from the pod socket. [Validation details](docs/validation/AGENT_OBSERVABILITY.md#december-14-2026--cisco-validated-without-nat-collection)
+
+**Earlier pilot with NAT collection.** In a separate run, ESXi recorded the reply on VDS port 7 (**vmnic7**) and ACI leaf102 recorded the outbound socket on VLAN 341. This pilot used a **custom Linux conntrack collector** to establish the pod-to-node NAT translation. Atlas marked the exporter associations **inferred** because their timestamps required a clock allowance. The outbound ESXi uplink and selected spine remain unresolved. [Replay this connection in Splunk Cloud](https://prd-shw-328c3dced6b93f.splunkcloud.com/en-US/app/splunk_adm/map?trace_src=10.245.2.194&trace_dst=10.110.7.110&trace_scope=CV&earliest=1796834223&latest=1796834250)
 
 ![Live Atlas Network trace for NetClaw showing the pod request and reply, source NAT, ESXi reply ports and ACI leaf102](docs/screenshots/readme/24-netclaw-automatic-nat.png)
 

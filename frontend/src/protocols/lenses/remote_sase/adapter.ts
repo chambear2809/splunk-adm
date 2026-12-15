@@ -2204,6 +2204,7 @@ export async function investigateRemoteSase(
     const primaryThresholds = resolveRemoteSaseThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveRemoteSaseThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
@@ -2231,8 +2232,8 @@ export async function investigateRemoteSase(
             lens: "remote_sase",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: kind,
           });

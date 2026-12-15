@@ -66,6 +66,7 @@ describe("ecosystem optional asset loader", () => {
       "literal",
       "normalizeIp",
       "routingScope",
+      "splQuoted",
       "validateSelection",
     ])
       expect(evidence[name]).toBeDefined();

@@ -1641,7 +1641,11 @@ export function buildAppTransactionsAnalysis(options: {
   // Single-sentence plain-language verdict above the fold
   let verdict: string;
   let verdictStatus: ProtocolStatus;
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict =
+      "No application transaction observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     const leadReason = lead.reasons[0] ?? "threshold exceeded";
     verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "service needs" : "services need"} attention: ${leadReason} on ${lead.protocolLabel} ${lead.serverMatrixLabel}.`;
@@ -1806,6 +1810,7 @@ export async function investigateAppTransactions(
     );
 
     for (const profile of httpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildAppTransactionsSearch({
         index: profile.index,
@@ -1817,8 +1822,8 @@ export async function investigateAppTransactions(
         lens: "app_transactions",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         maxRows: MAX_INPUT_ROWS,
         signal,
         keySuffix: "http",
@@ -1836,6 +1841,7 @@ export async function investigateAppTransactions(
     }
 
     for (const profile of dbProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildAppTransactionsSearch({
         index: profile.index,
@@ -1847,8 +1853,8 @@ export async function investigateAppTransactions(
         lens: "app_transactions",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         maxRows: MAX_INPUT_ROWS,
         signal,
         keySuffix: "db",
@@ -1866,6 +1872,7 @@ export async function investigateAppTransactions(
     }
 
     for (const profile of otelProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildOtelTransactionsSearch({
         index: profile.index,
@@ -1876,8 +1883,8 @@ export async function investigateAppTransactions(
         lens: "app_transactions",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         maxRows: MAX_INPUT_ROWS,
         signal,
         keySuffix: "otel",

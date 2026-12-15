@@ -95,6 +95,16 @@ export async function checkStreamEstimateMode(
       },
     );
     requireNoSearchErrors(result, "Stream Estimate-mode check");
+    // Warning-only jobs may have dropped forwarder rows. Treat readiness as
+    // unknown so a partial response cannot be presented as Enabled.
+    if (result.warnings.length) {
+      const detail = `Stream mode check returned a warning: ${result.warnings[0]}`;
+      return validIds.map((streamId) => ({
+        streamId,
+        state: "unknown",
+        detail,
+      }));
+    }
     const truncated =
       Boolean(result.truncated) || result.rows.length > MAX_READINESS_ROWS;
     const byStream = new Map<

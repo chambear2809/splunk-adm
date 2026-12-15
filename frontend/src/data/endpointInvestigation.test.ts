@@ -3,6 +3,7 @@ import {
   buildEndpointObservationSearch,
   buildEndpointSearch,
   endpointEvidenceSelection,
+  discoverEndpointScopes,
   endpointUrl,
   parseEndpointUrl,
   runEndpointInvestigation,
@@ -43,6 +44,157 @@ const config = {
 };
 
 describe("endpoint investigation contracts", () => {
+  it("discovers an identity-only scope from the caller-visible snapshot", async () => {
+    const search: SearchClient = {
+      search: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            row_type: "candidate",
+            scope: "CV",
+            candidate_source: "identity",
+            cluster: "cv-cluster",
+            last_seen: 200,
+          },
+        ],
+        warnings: [],
+        errors: [],
+      }),
+    };
+    const result = await discoverEndpointScopes(
+      search,
+      {
+        read: vi
+          .fn()
+          .mockResolvedValue({ ...config, summaryIndexes: ["adm_summary"] }),
+      },
+      { address: "10.245.2.194", start: 100, end: 200 },
+      new AbortController().signal,
+    );
+    expect(result.candidates).toEqual([
+      {
+        scope: "CV",
+        source: "identity",
+        cluster: "cv-cluster",
+        lastSeen: 200,
+      },
+    ]);
+    expect(String(vi.mocked(search.search).mock.calls[0][0].search)).toContain(
+      "adm_identity_snapshot_read",
+    );
+  });
+  it("reads endpoint identities from the caller-visible snapshot job", async () => {
+    const completion = {
+      row_type: "completion",
+      schema_version: 1,
+      input_count: 0,
+      output_count: 0,
+      input_capped: 0,
+      output_capped: 0,
+      unprotected_count: 0,
+    };
+    const identityCompletion = {
+      ...completion,
+      input_count: 1,
+      output_count: 1,
+    };
+    const search: SearchClient = {
+      search: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              row_type: "identity",
+              address: "10.0.0.1",
+              scope: "prod",
+              entity_id: "pod-a",
+              entity_kind: "pod",
+              valid_from: 50,
+              valid_end: 250,
+            },
+            identityCompletion,
+          ],
+          warnings: [],
+          errors: [],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              row_type: "completion",
+              schema_version: 1,
+              input_count: 0,
+              output_count: 0,
+              input_capped: 0,
+              output_capped: 0,
+              unprotected_count: 0,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        }),
+    };
+    const endpointConfig = {
+      ...config,
+      read: vi.fn(),
+      trafficContract: 1 as const,
+      readEndpoint: vi.fn().mockResolvedValue({
+        ...config,
+        trafficContract: 1 as const,
+        identities: [],
+        identityAvailable: false,
+      }),
+    };
+    const result = await runEndpointInvestigation(
+      search,
+      endpointConfig,
+      selection,
+      new AbortController().signal,
+    );
+    expect(result.identityAvailable).toBe(true);
+    expect(result.identityHistory[0]?.entity_id).toBe("pod-a");
+  });
+  it("preserves visible identity when summary configuration is unavailable", async () => {
+    const search: SearchClient = {
+      search: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            row_type: "identity",
+            address: "10.0.0.1",
+            scope: "prod",
+            entity_id: "pod-a",
+            entity_kind: "pod",
+            valid_from: 50,
+            valid_end: 250,
+          },
+          {
+            row_type: "completion",
+            schema_version: 1,
+            input_count: 1,
+            output_count: 1,
+            input_capped: 0,
+            output_capped: 0,
+            unprotected_count: 0,
+          },
+        ],
+        warnings: [],
+        errors: [],
+      }),
+    };
+    const readEndpoint = vi
+      .fn()
+      .mockRejectedValue(new Error("summary selector unavailable"));
+    const result = await runEndpointInvestigation(
+      search,
+      { read: vi.fn(), readEndpoint },
+      selection,
+      new AbortController().signal,
+    );
+    expect(readEndpoint).toHaveBeenCalledTimes(1);
+    expect(search.search).toHaveBeenCalledTimes(1);
+    expect(result.identityHistory[0]?.entity_id).toBe("pod-a");
+    expect(result.conversationState).toBe("incomplete");
+    expect(result.configurationState).toBe("unavailable");
+    expect(result.warnings[0]).toContain("configuration is unavailable");
+  });
   it("preserves proxy and locale prefixes when opening an endpoint", () => {
     vi.stubGlobal("location", {
       pathname: "/splunk/en-US/app/splunk_adm/map",

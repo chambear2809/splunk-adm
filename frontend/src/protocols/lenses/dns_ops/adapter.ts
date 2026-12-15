@@ -2046,7 +2046,10 @@ export function buildDnsOpsAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No DNS observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     const leadSummary = lead.isSynthetic
       ? lead.probeStatus === "fail"
@@ -2199,6 +2202,7 @@ export async function investigateDnsOps(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2256,6 +2260,7 @@ export async function investigateDnsOps(
     );
 
     for (const profile of streamProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveDnsOpsThresholds(profile);
       chosenThresholds = thresholds;
@@ -2269,8 +2274,8 @@ export async function investigateDnsOps(
         lens: "dns_ops",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
       });
       outcomes.push(res.outcome);
@@ -2287,6 +2292,7 @@ export async function investigateDnsOps(
     // Fallback to cilium:hubble:flow only when stream:dns collected 0 events.
     if (streamCollectedCount === 0 && hubbleProfiles.length > 0) {
       for (const profile of hubbleProfiles) {
+        const profileRequest = { ...request, ...profile.selectionWindow };
         signal.throwIfAborted();
         if (!streamProfiles.length) {
           chosenThresholds = resolveDnsOpsThresholds(profile);
@@ -2301,8 +2307,8 @@ export async function investigateDnsOps(
           lens: "dns_ops",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
         });
         outcomes.push(res.outcome);
@@ -2317,6 +2323,7 @@ export async function investigateDnsOps(
     }
 
     for (const profile of infobloxProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildInfobloxDnsSearch({
         index: profile.index,
@@ -2327,8 +2334,8 @@ export async function investigateDnsOps(
         lens: "dns_ops",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "infoblox_dns",
       });
@@ -2343,6 +2350,7 @@ export async function investigateDnsOps(
     }
 
     for (const profile of route53Profiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildRoute53DnsSearch({
         index: profile.index,
@@ -2353,8 +2361,8 @@ export async function investigateDnsOps(
         lens: "dns_ops",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "route53",
       });
@@ -2381,11 +2389,12 @@ export async function investigateDnsOps(
     }
 
     for (const profile of dnsCheckProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const summaryOpts = buildDnsCheckSummaryOptions({
         profile,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         filter: request.filter,
         maxRows: 256,
       });

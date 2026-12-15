@@ -24,6 +24,7 @@ export function RoutingScopeSelect({
   commitOnBlur = false,
   onRetry,
   className,
+  autoSelectSingle = true,
 }: {
   value: string;
   onChange: (scope: string) => void;
@@ -38,6 +39,7 @@ export function RoutingScopeSelect({
   onRetry?: () => void;
   /** Extra class for the control itself, for toolbar grid placement. */
   className?: string;
+  autoSelectSingle?: boolean;
 }) {
   const id = useId();
   const controlId = `${id}-scope`;
@@ -46,10 +48,11 @@ export function RoutingScopeSelect({
   const autoSelected = useRef(false);
   const preselect = singleScope(state, value);
   useEffect(() => {
-    if (preselect === undefined || autoSelected.current) return;
+    if (!autoSelectSingle || preselect === undefined || autoSelected.current)
+      return;
     autoSelected.current = true;
     onChange(preselect);
-  }, [preselect, onChange]);
+  }, [autoSelectSingle, preselect, onChange]);
 
   const options = state.status === "ready" ? state.options : [];
   const listed = state.status === "loading" || state.status === "ready";

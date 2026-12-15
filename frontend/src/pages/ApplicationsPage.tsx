@@ -1133,6 +1133,7 @@ export function ApplicationsPage({
           <JourneyLazyEvidence
             key={ownershipRow._key}
             kind="ownership"
+            client={state.mode === "live" ? client : undefined}
             catalogRow={ownershipRow}
             onClose={() => {
               setOwnershipKey(undefined);

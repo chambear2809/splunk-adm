@@ -434,7 +434,7 @@ const SOURCE_SELECTOR_KEYS = [
 ] as const;
 
 /** Stable key for the event selection a profile adds on top of its index. */
-function profileSourceSelector(profile: BaseProtocolProfile): string {
+export function profileSourceSelector(profile: BaseProtocolProfile): string {
   const extra = profile.extra ?? {};
   return JSON.stringify(
     SOURCE_SELECTOR_KEYS.map((key) => {
@@ -535,7 +535,7 @@ function profileConflicts(
   )
     return true;
   if (!validityOverlaps(left, right)) return false;
-  // The runner keeps only the newest of a rotation pair, so it never searches twice.
+  // The runner assigns overlapping time to the successor to avoid double counting.
   if (isRotationPair(left, right)) return false;
   if (
     left.lens === right.lens &&

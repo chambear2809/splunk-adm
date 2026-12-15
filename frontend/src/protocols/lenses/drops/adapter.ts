@@ -3195,7 +3195,10 @@ export function buildDropsAnalysis(options: {
   let verdictStatus: ProtocolStatus;
   const flowNoun = rows.length === 1 ? "blocked flow" : "blocked flows";
 
-  if (flaggedRows.length === 0) {
+  if (rows.length === 0) {
+    verdict = "No drop observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length === 0) {
     verdict = `${rows.length} low-volume ${flowNoun} observed below alert threshold (${thresholds.dropWarnCount}).`;
     verdictStatus = "ok";
   } else if (attributedRows.length > 0) {
@@ -3386,6 +3389,7 @@ export async function investigateDrops(
     const dispatchedKinds = new Set<DropsEnforcerKind>();
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveDropsThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
@@ -3399,15 +3403,15 @@ export async function investigateDrops(
           sourcetype: thresholds.sourcetype,
           filter: request.filter,
           maxRows: 256,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
         });
         const res = await runBoundedProtocolSearch(client, {
           lens: "drops",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: kind,
         });

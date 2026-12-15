@@ -145,6 +145,8 @@ export interface EvidenceConfigClient {
     addresses?: string[],
     scope?: string,
   ): Promise<EvidenceConfiguration>;
+  /** Caller-safe configuration needed by endpoint investigation. */
+  readEndpoint?(signal?: AbortSignal): Promise<EvidenceConfiguration>;
 }
 export interface AppDynamicsInventoryConfiguration {
   fingerprint: string;
@@ -632,6 +634,49 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
       signal,
       optionalError,
     );
+  }
+
+  async readEndpoint(signal?: AbortSignal): Promise<EvidenceConfiguration> {
+    const contractDefinition = await this.definition(
+      "adm_data_contract_version",
+      signal,
+    );
+    if (contractDefinition !== "1" && contractDefinition !== "2")
+      throw new Error("The active traffic contract is unavailable.");
+    const activeContract = Number(contractDefinition) as 1 | 2;
+    const sharedName =
+      activeContract === 2 ? "adm_index_summary_v2" : "adm_index_summary";
+    const summaryIndexes = indexNames({
+      name: sharedName,
+      definition: await this.definition(sharedName, signal),
+    });
+    const writer = await this.definition(
+      activeContract === 2
+        ? "adm_summary_index_v2_name"
+        : "adm_summary_index_name",
+      signal,
+    );
+    if (
+      summaryIndexes.length !== 1 ||
+      !/^[a-z][a-z0-9_-]{0,79}$/.test(writer) ||
+      summaryIndexes[0] !== writer
+    )
+      throw new Error(
+        "The active summary reader and writer selectors disagree.",
+      );
+    const config = {
+      trafficContract: activeContract,
+      summaryIndexes,
+      mappings: [],
+      identities: [],
+      identityAvailable: false,
+      dns: [],
+      maxAgeSeconds: 3600,
+    };
+    return {
+      ...config,
+      fingerprint: await fingerprint([config, contractDefinition]),
+    };
   }
   private async finish(
     deployment: Awaited<ReturnType<DeploymentClient["read"]>>,

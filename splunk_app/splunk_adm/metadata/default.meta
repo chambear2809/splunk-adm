@@ -21,6 +21,12 @@ export = none
 [collections/adm_observer_scope]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
 
+[collections/adm_inventory_decisions]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_inventory_authorities]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
 [collections/adm_saved_views]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
 
@@ -43,6 +49,12 @@ access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admi
 
 [transforms/adm_observer_scope]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_inventory_decisions]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_inventory_authorities]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
 
 [transforms/adm_network_source_scope]
 access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
@@ -144,4 +156,28 @@ access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admi
 # Unfiltered identity maintenance inventory; public identity readers quarantine
 # legacy default-scope rows without explicit-mapping provenance.
 [transforms/adm_ip_identity_all]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_identity_snapshot_head]
+access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_identity_snapshot_head]
+access = read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_dependency_alert_grant]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_dependency_alert_grant]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[collections/adm_preparation_claims]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[transforms/adm_preparation_claims]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[alert_actions/adm_inventory_renewal]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+
+[alert_actions/adm_prepare_sources]
 access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]

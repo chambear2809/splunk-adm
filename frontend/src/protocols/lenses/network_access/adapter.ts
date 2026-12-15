@@ -1871,6 +1871,7 @@ export async function investigateNetworkAccess(
     const primaryThresholds = resolveNetworkAccessThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveNetworkAccessThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
@@ -1894,8 +1895,8 @@ export async function investigateNetworkAccess(
             lens: "network_access",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: `${kind}_${outcomeFilter}`,
           });

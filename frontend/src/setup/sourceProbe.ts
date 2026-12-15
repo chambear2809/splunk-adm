@@ -32,6 +32,21 @@ export interface SourceProbeRow {
   sourcetype?: string;
   count?: string | number;
 }
+export interface SourceProbeResult {
+  index: string;
+  sourcetype: string;
+  count?: string | number;
+}
+
+export type SourcePreparationState =
+  "unavailable" | "no_data" | "preparing" | "ready";
+
+export interface SourcePreparation {
+  state: SourcePreparationState;
+  sourceIds: string[];
+  jobs: string[];
+  message: string;
+}
 
 export function detectedSourceIds(
   indexes: readonly string[],
@@ -49,6 +64,37 @@ export function detectedSourceIds(
   }).map((source) => source.id);
 }
 
+/** Match a source only when the bounded probe observed its index/type pair. */
+export function detectedSourceIdsFromProbe(
+  rows: readonly SourceProbeRow[],
+): string[] {
+  const matches = new Set<string>();
+  for (const row of rows) {
+    const { index, sourcetype, count } = row;
+    if (
+      typeof index !== "string" ||
+      !/^[a-z][a-z0-9_-]{0,79}$/.test(index) ||
+      typeof sourcetype !== "string" ||
+      (typeof count !== "number" && typeof count !== "string") ||
+      !/^[1-9]\d*$/.test(String(count)) ||
+      !Number.isSafeInteger(Number(count))
+    )
+      continue;
+    for (const source of SOURCE_DEFINITIONS) {
+      const sourcetypes = SOURCE_SOURCETYPE_HINTS[source.id] ?? [];
+      if (
+        sourcetypes.some(
+          (type) => type.toLowerCase() === sourcetype.toLowerCase(),
+        )
+      )
+        matches.add(source.id);
+    }
+  }
+  return SOURCE_DEFINITIONS.filter((source) => matches.has(source.id)).map(
+    (source) => source.id,
+  );
+}
+
 export function jobsForSources(sourceIds: readonly string[]): string[] {
   const selected = new Set(sourceIds);
   return JOB_DEFINITIONS.filter(
@@ -57,6 +103,62 @@ export function jobsForSources(sourceIds: readonly string[]): string[] {
       job.stage === "active" &&
       job.sourceIds.some((id) => selected.has(id)),
   ).map((job) => job.name);
+}
+
+/**
+ * Describes what first-use setup can do from the caller-visible index list.
+ * This is deliberately read-only. The setup writer decides whether a job may
+ * be enabled after its installation grant and deployment expectations pass.
+ */
+export function preparationForIndexes(
+  indexes: readonly string[] | undefined,
+  sourcetypes: readonly string[] = [],
+  activeJobs: readonly string[] = [],
+  coveredJobs: readonly string[] = [],
+  probeRows?: readonly SourceProbeRow[],
+  grantedJobs?: readonly string[],
+): SourcePreparation {
+  if (!indexes) {
+    return {
+      state: "unavailable",
+      sourceIds: [],
+      jobs: [],
+      message:
+        "Source readiness is unavailable until Atlas can inspect indexes.",
+    };
+  }
+  void sourcetypes;
+  // Index names and an unpaired sourcetype list are hints only. Readiness
+  // requires rows from the bounded probe so a source cannot be activated by a
+  // coincidental index name.
+  const sourceIds = probeRows
+    ? detectedSourceIdsFromProbe(
+        probeRows.filter((row) => row.index && indexes.includes(row.index)),
+      )
+    : [];
+  if (sourceIds.length === 0) {
+    return {
+      state: "no_data",
+      sourceIds,
+      jobs: [],
+      message: "No supported Atlas telemetry is visible yet.",
+    };
+  }
+  const jobs = grantedJobs ? [...grantedJobs] : jobsForSources(sourceIds);
+  const active = new Set(activeJobs);
+  const covered = new Set(coveredJobs);
+  const ready =
+    jobs.length > 0 && jobs.every((job) => active.has(job) && covered.has(job));
+  return {
+    state: ready ? "ready" : "preparing",
+    sourceIds,
+    jobs,
+    message: ready
+      ? "Atlas found supported telemetry and the required summaries have current coverage."
+      : jobs.length && jobs.every((job) => active.has(job))
+        ? "Granted jobs are scheduled. Summary coverage is unverified."
+        : "Atlas found supported telemetry. The required summaries are awaiting activation or coverage.",
+  };
 }
 
 export function unlocksWith(sourceIds: readonly string[]): string[] {
@@ -83,4 +185,15 @@ export function sourcetypesFromProbe(rows: readonly SourceProbeRow[]): {
 }
 
 export const SOURCE_PROBE_SEARCH =
-  "| tstats count where index=* earliest=-24h by index, sourcetype | sort 0 - count | head 200";
+  "| tstats count where index=* earliest=-24h by index, sourcetype | sort 0 - count | head 201";
+
+export function sourceProbeSearch(
+  indexes: readonly string[],
+): string | undefined {
+  const allowed = indexes.filter((index) =>
+    /^[a-z][a-z0-9_-]{0,79}$/.test(index),
+  );
+  if (!allowed.length) return undefined;
+  const selector = allowed.map((index) => `index=${index}`).join(" OR ");
+  return `| tstats count where (${selector}) earliest=-24h by index, sourcetype | sort 0 - count | head 201`;
+}

@@ -6,9 +6,14 @@ import {
   requireNoSearchErrors,
   type SearchClient,
 } from "../../data/searchClient";
-import { isRotationPair, parseProtocolProfiles } from "../inputs";
+import {
+  isRotationPair,
+  parseProtocolProfiles,
+  profileSourceSelector,
+} from "../inputs";
 import {
   MAX_INPUT_ROWS,
+  MAX_METRICS_WINDOW_SECONDS,
   MAX_WINDOW_SECONDS,
   PROTOCOL_VERSION,
   sourceForLens,
@@ -80,38 +85,93 @@ export interface BoundedSearchOptions {
   keySuffix?: string;
 }
 
-/**
- * Selects profiles for `(lens, scope)` that cover `[earliest, latest]`.
- * If one or more profiles cover the window, expired or future rotated profiles
- * are excluded so they do not inject spurious `unavailable` outcomes. If no
- * profile covers the window, all scoped profiles are returned so the runner
- * surfaces the validity-window gap explicitly.
- */
+/** Partition each independent event selection at authorized rotation boundaries. */
 export function selectActiveProfiles(
   profiles: readonly BaseProtocolProfile[],
   lens: ProtocolLensId,
   scope: string,
   earliest: number,
   latest: number,
+  windowMode: "events" | "metrics" = "events",
 ): BaseProtocolProfile[] {
+  const maxWindow =
+    windowMode === "metrics" ? MAX_METRICS_WINDOW_SECONDS : MAX_WINDOW_SECONDS;
   const scoped = profiles.filter((p) => p.lens === lens && p.scope === scope);
-  if (scoped.length <= 1) return scoped;
-  const covering = scoped.filter(
-    (p) => earliest >= p.validFrom && latest <= p.validUntil,
-  );
-  if (covering.length === 0) return scoped;
-  return covering.filter(
-    (p) =>
-      !covering.some(
-        (newer) =>
-          newer !== p &&
-          newer.validFrom > p.validFrom &&
-          isRotationPair(p, newer),
+  const groups = new Map<string, BaseProtocolProfile[]>();
+  for (const profile of scoped) {
+    const key = JSON.stringify([profile.index, profileSourceSelector(profile)]);
+    const group = groups.get(key);
+    if (group) group.push(profile);
+    else groups.set(key, [profile]);
+  }
+
+  const selected: BaseProtocolProfile[] = [];
+  for (const group of groups.values()) {
+    const active = group
+      .filter((p) => p.validFrom < latest && p.validUntil > earliest)
+      .sort((a, b) => a.validFrom - b.validFrom);
+    // A missing interval must reach the existing unavailable outcome. A single
+    // profile cannot authorize data outside its original validity period.
+    if (active.length < 2 || latest - earliest > maxWindow) {
+      selected.push(...(active.length ? active : group));
+      continue;
+    }
+    const contiguous =
+      active[0].validFrom <= earliest &&
+      active[active.length - 1].validUntil >= latest &&
+      active
+        .slice(1)
+        .every(
+          (next, i) =>
+            next.validFrom <= active[i].validUntil &&
+            isRotationPair(active[i], next),
+        );
+    if (!contiguous) {
+      selected.push(...active);
+      continue;
+    }
+    // Only compare profiles that contribute data. A superseded profile
+    // overlapping the start of the request must not veto its replacement.
+    const slices: BaseProtocolProfile[] = [];
+    for (const [i, profile] of active.entries()) {
+      const start = Math.max(earliest, profile.validFrom);
+      const end = Math.min(
+        latest,
+        active[i + 1]?.validFrom ?? profile.validUntil,
+      );
+      if (start < end) {
+        slices.push(
+          start === earliest && end === latest
+            ? profile
+            : {
+                ...profile,
+                selectionWindow: { earliest: start, latest: end },
+                ...(latest - earliest > MAX_WINDOW_SECONDS
+                  ? { metricsOnlyRotation: true as const }
+                  : {}),
+              },
+        );
+      }
+    }
+    const policies = new Set(
+      slices.map((p) =>
+        JSON.stringify(
+          Object.entries(p.extra ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+        ),
       ),
-  );
+    );
+    for (const slice of slices)
+      selected.push(
+        policies.size > 1 ? { ...slice, rotationPolicyConflict: true } : slice,
+      );
+  }
+  return selected;
 }
 
-const indexVisibility = new Map<string, Promise<boolean>>();
+let indexVisibilityByClient = new WeakMap<
+  SearchClient,
+  Map<string, Promise<boolean>>
+>();
 
 /** Builds the `| eventcount` index visibility probe SPL for event indexes. */
 export function buildIndexVisibilityProbeSpl(index: string): string {
@@ -155,7 +215,7 @@ function awaitWithAbort<T>(
  * Splunk returns zero events, not an error, for indexes outside the caller's
  * searchable set. `eventcount` lists only indexes the role can search (with
  * `count=0` for empty ones), so an absent row means the index is not visible.
- * Cached per page session; a failed probe is treated as visible and retried.
+ * Cache by search client. A failed probe cannot confirm index visibility.
  */
 async function isIndexVisible(
   client: SearchClient,
@@ -163,6 +223,11 @@ async function isIndexVisible(
   index: string,
   signal: AbortSignal,
 ): Promise<boolean> {
+  let indexVisibility = indexVisibilityByClient.get(client);
+  if (!indexVisibility) {
+    indexVisibility = new Map<string, Promise<boolean>>();
+    indexVisibilityByClient.set(client, indexVisibility);
+  }
   let probe = indexVisibility.get(index);
   if (!probe) {
     // Run the shared probe on its own controller so an abort by one caller
@@ -180,7 +245,12 @@ async function isIndexVisible(
         signal: probeQueued.signal,
         onLifecycle: probeQueued.onLifecycle,
       })
-      .then((result) => result.rows.length > 0)
+      .then((result) => {
+        requireNoSearchErrors(result, "Index visibility");
+        if (result.warnings.length || result.truncated)
+          throw new Error("Index visibility is incomplete.");
+        return result.rows.length > 0;
+      })
       .catch((error) => {
         if (indexVisibility.get(index) === created) {
           indexVisibility.delete(index);
@@ -199,13 +269,15 @@ async function isIndexVisible(
     return await awaitWithAbort(probe, signal);
   } catch (error) {
     if (signal.aborted) throw error;
-    return true;
+    throw new Error("Index visibility could not be confirmed.", {
+      cause: error,
+    });
   }
 }
 
 /** Test hook: forget cached index visibility between cases. */
 export function resetIndexVisibilityCache(): void {
-  indexVisibility.clear();
+  indexVisibilityByClient = new WeakMap();
 }
 
 /**
@@ -223,6 +295,12 @@ export function qualifyVerdictForDegradedSources(
   const sharedScopes = [
     ...new Set(outcomes.flatMap((o) => o.sharedIndexScopes ?? [])),
   ].sort((a, b) => a.localeCompare(b, "en"));
+  if (verdictStatus === "none_observed" && degraded)
+    return {
+      verdict:
+        "Incomplete source coverage prevents a conclusion about missing observations.",
+      verdictStatus: "unknown",
+    };
   if (verdictStatus !== "ok" || (!degraded && !sharedScopes.length))
     return { verdict, verdictStatus };
   const notes: string[] = [];
@@ -367,6 +445,22 @@ export async function runBoundedProtocolSearch(
       ? { sharedIndexScopes: profile.sharedIndexScopes }
       : {}),
   };
+  if (profile.metricsOnlyRotation) {
+    throw new Error(
+      "A metrics rotation cannot extend the event search window.",
+    );
+  }
+  if (profile.rotationPolicyConflict) {
+    return {
+      rows: [],
+      capped: false,
+      outcome: {
+        ...outcomeBase,
+        detail:
+          "Profile settings changed during the selected window. Narrow the time range to one policy.",
+      },
+    };
+  }
   if (earliest < profile.validFrom || latest > profile.validUntil) {
     return {
       rows: [],
@@ -393,6 +487,17 @@ export async function runBoundedProtocolSearch(
       onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, `${lens} (${profile.id})`);
+    if (result.warnings.length) {
+      return {
+        rows: [],
+        capped: false,
+        outcome: {
+          ...outcomeBase,
+          detail:
+            "Splunk returned a search warning. Coverage cannot be confirmed.",
+        },
+      };
+    }
     const preDedupCapped =
       options.preDedupLimit !== undefined &&
       result.rows.some((row) => {

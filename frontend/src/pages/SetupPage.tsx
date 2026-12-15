@@ -1,5 +1,12 @@
 import { DeploymentWriteError } from "../data/deploymentClient";
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import ButtonExport from "@splunk/react-ui/Button";
 import Table from "../SimpleTable";
 import { toolkitDefault } from "../app/interop";
@@ -22,6 +29,7 @@ import {
 import { ModifiedVendorTaCallout } from "../components/ModifiedVendorTaCallout";
 import { CloudRbacBanner } from "../app/CloudRbacBanner";
 import { QuickStart } from "../setup/QuickStart";
+import { InventoryPreview } from "../setup/InventoryPreview";
 import { TenantScoping } from "../setup/TenantScoping";
 import { ObserverDiscovery } from "../setup/ObserverDiscovery";
 import { SetupMacroEditor } from "../setup/SetupMacroEditor";
@@ -29,6 +37,11 @@ import { ObserverMappingForm } from "../setup/ObserverMappingForm";
 import { BuilderSchedules } from "../setup/BuilderSchedules";
 import { SuggestionList } from "../setup/setupLists";
 import type { SearchClient } from "../data/searchClient";
+import {
+  sourceProbeSearch,
+  sourcetypesFromProbe,
+  type SourceProbeRow,
+} from "../setup/sourceProbe";
 
 const Button = toolkitDefault(ButtonExport);
 const recoveryURL =
@@ -99,6 +112,9 @@ export function SetupPage({
 }) {
   const [snapshot, setSnapshot] = useState<SetupSnapshot>();
   const [indexes, setIndexes] = useState<IndexList>();
+  const [probeSourcetypes, setProbeSourcetypes] = useState<string[]>([]);
+  const [probeRows, setProbeRows] = useState<SourceProbeRow[]>([]);
+  const [probeComplete, setProbeComplete] = useState(false);
   const indexListId = `${useId()}-indexes`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -119,17 +135,20 @@ export function SetupPage({
   const observedRevision = useRef<string>();
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
-  const restoreFocus = (target: RefObject<HTMLElement>) =>
-    requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (
-        !active ||
-        active === document.body ||
-        (active as HTMLButtonElement).disabled ||
-        active.getAttribute("aria-disabled") === "true"
-      )
-        target.current?.focus();
-    });
+  const restoreFocus = useCallback(
+    (target: RefObject<HTMLElement>) =>
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (
+          !active ||
+          active === document.body ||
+          (active as HTMLButtonElement).disabled ||
+          active.getAttribute("aria-disabled") === "true"
+        )
+          target.current?.focus();
+      }),
+    [],
+  );
   const receiveDeployment = (
     next: DeploymentSnapshot,
     discardDraft = false,
@@ -213,41 +232,86 @@ export function SetupPage({
       });
     return () => request.abort();
   }, [client, live, canListIndexes]);
-  const perform = async (
-    action: () => Promise<void>,
-    verified: (state: SetupSnapshot) => boolean,
-  ) => {
-    if (!client || !live || !snapshot?.authorized || mutation.current) return;
-    const signal = controller.current?.signal;
-    mutation.current = true;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      await action();
-      if (signal?.aborted) return;
-      setNotice("Change saved. Checking the current configuration…");
-      const refreshed = await client.read(signal);
-      if (signal?.aborted) return;
-      if (!verified(refreshed))
-        throw new Error("Change could not be verified.");
-      setSnapshot(refreshed);
-      setNotice("Change saved and configuration refreshed.");
-      restoreFocus(noticeRef);
-      health?.refresh();
-    } catch {
-      if (signal?.aborted) return;
+  useEffect(() => {
+    setProbeSourcetypes([]);
+    setProbeRows([]);
+    setProbeComplete(false);
+    const grant = deployment?.preparationGrant;
+    const probe = sourceProbeSearch(grant?.indexes ?? []);
+    if (!search || !live || !canListIndexes || !grant?.enabled || !probe)
+      return;
+    const request = new AbortController();
+    void search
+      .search({
+        search: probe,
+        earliest: "-24h",
+        latest: "now",
+        maxRows: 201,
+        allowEmpty: true,
+        signal: request.signal,
+        budget: {
+          serverSeconds: grant.serverSeconds,
+          clientMilliseconds: 20000,
+        },
+        overflow: "truncate",
+      })
+      .then((result) => {
+        if (request.signal.aborted) return;
+        if (
+          result.errors.length ||
+          result.warnings.length ||
+          result.truncated ||
+          result.rows.length > 200
+        )
+          return;
+        const probe = sourcetypesFromProbe(result.rows as SourceProbeRow[]);
+        setProbeRows(result.rows as SourceProbeRow[]);
+        setProbeSourcetypes(probe.sourcetypes);
+        setProbeComplete(true);
+      })
+      .catch(() => {
+        // An incomplete probe cannot authorize preparation from index hints.
+      });
+    return () => request.abort();
+  }, [search, live, canListIndexes, deployment?.preparationGrant]);
+  const perform = useCallback(
+    async (
+      action: () => Promise<void>,
+      verified: (state: SetupSnapshot) => boolean,
+    ) => {
+      if (!client || !live || !snapshot?.authorized || mutation.current) return;
+      const signal = controller.current?.signal;
+      mutation.current = true;
+      setBusy(true);
+      setError(undefined);
       setNotice(undefined);
-      setError(
-        "The change or its verification failed. Refresh the checklist before trying again.",
-      );
-      setSnapshot(undefined);
-      restoreFocus(errorRef);
-    } finally {
-      mutation.current = false;
-      if (!signal?.aborted) setBusy(false);
-    }
-  };
+      try {
+        await action();
+        if (signal?.aborted) return;
+        setNotice("Change saved. Checking the current configuration…");
+        const refreshed = await client.read(signal);
+        if (signal?.aborted) return;
+        if (!verified(refreshed))
+          throw new Error("Change could not be verified.");
+        setSnapshot(refreshed);
+        setNotice("Change saved and configuration refreshed.");
+        restoreFocus(noticeRef);
+        health?.refresh();
+      } catch {
+        if (signal?.aborted) return;
+        setNotice(undefined);
+        setError(
+          "The change or its verification failed. Refresh the checklist before trying again.",
+        );
+        setSnapshot(undefined);
+        restoreFocus(errorRef);
+      } finally {
+        mutation.current = false;
+        if (!signal?.aborted) setBusy(false);
+      }
+    },
+    [client, live, snapshot, health, restoreFocus],
+  );
   const scopes = snapshot?.observerScopes;
   const reader = snapshot?.macros.find(
     (macro) => macro.name === "adm_index_summary",
@@ -346,7 +410,21 @@ export function SetupPage({
                 live={live && snapshot.authorized}
                 refresh={revision}
               />
-              <QuickStart indexes={indexes} />
+              <QuickStart
+                indexes={indexes}
+                sourcetypes={probeSourcetypes}
+                probeComplete={probeComplete}
+                probeRows={probeRows}
+                activeJobs={snapshot.savedSearches
+                  .filter(
+                    (job) => job.disabled === false && job.scheduled === true,
+                  )
+                  .map((job) => job.name)}
+                authorizedIndexes={deployment?.preparationGrant?.indexes}
+                grantedJobs={deployment?.preparationGrant?.jobs}
+                grantEnabled={deployment?.preparationGrant?.enabled ?? false}
+              />
+              <InventoryPreview enabled={live && snapshot.authorized} />
               <h2>Deployment expectations</h2>
               <p className="muted">
                 Cadence: expected interval · Freshness: max receipt age

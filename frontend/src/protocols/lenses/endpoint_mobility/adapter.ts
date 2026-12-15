@@ -3211,6 +3211,7 @@ export async function investigateEndpointMobility(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -3248,6 +3249,7 @@ export async function investigateEndpointMobility(
     const chosenThresholds = resolveEndpointMobilityThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveEndpointMobilityThresholds(profile);
       activeKinds.push(thresholds.sourceKind);
@@ -3284,8 +3286,8 @@ export async function investigateEndpointMobility(
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "stream_arp",
         });
@@ -3311,8 +3313,8 @@ export async function investigateEndpointMobility(
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "ipv6_ndp",
         });
@@ -3335,8 +3337,8 @@ export async function investigateEndpointMobility(
         signal.throwIfAborted();
         const summaryOpts = buildMobilitySc4snmpNdpSummaryOptions({
           profile,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           filter: request.filter,
           maxRows: 256,
         });
@@ -3348,7 +3350,11 @@ export async function investigateEndpointMobility(
         outcomes.push(res.outcome);
         if (res.capped) capped = true;
         res.rows.forEach((row, idx) => {
-          const norm = normalizeEndpointMobilityRow(row, idx, request.latest);
+          const norm = normalizeEndpointMobilityRow(
+            row,
+            idx,
+            profileRequest.latest,
+          );
           if (!norm) return;
           if (!matchesEntityFilter(norm, request.filter)) return;
           collected.push({ event: norm, indexName: profile.index });
@@ -3366,8 +3372,8 @@ export async function investigateEndpointMobility(
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "nd_endpoints",
         });
@@ -3390,8 +3396,8 @@ export async function investigateEndpointMobility(
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "aci_fvcep",
         });
@@ -3407,23 +3413,23 @@ export async function investigateEndpointMobility(
         signal.throwIfAborted();
         const dispatchBounds = buildDmeDispatchBounds(
           profile,
-          request.earliest,
-          request.latest,
+          profileRequest.earliest,
+          profileRequest.latest,
         );
         const preDedupLimit = dmePreDedupLimit(256);
         const spl = buildMobilityDmeSearch({
           index: profile.index,
           filter: request.filter,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           maxRows: 256,
         });
         const res = await runBoundedProtocolSearch(client, {
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           preDedupLimit,
           ...dispatchBounds,
           signal,
@@ -3450,8 +3456,8 @@ export async function investigateEndpointMobility(
           lens: "endpoint_mobility",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "syslog",
         });

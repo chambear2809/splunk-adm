@@ -14,6 +14,8 @@ import {
 } from "./adapter";
 import { validateAgentProtocolsExtra } from "./validate";
 
+const EMPTY_EXTRA_METRICS: readonly string[] = [];
+
 export type AgentProtocolsLensPageProps = ProtocolLensComponentProps & {
   initialResult?: AgentProtocolsInvestigationResult;
 };
@@ -72,7 +74,7 @@ export function AgentProtocolsLensPage({
   latest,
   view,
   filter,
-  extraMetrics = [],
+  extraMetrics = EMPTY_EXTRA_METRICS,
   selectedItem,
   configuration,
   profileValidators,
@@ -93,7 +95,17 @@ export function AgentProtocolsLensPage({
     abortRef.current?.abort();
     setBusy(false);
     setResult(emptyAgentProtocolsResult(scope, live));
-  }, [initialResult, scope, earliest, latest, live]);
+    return () => abortRef.current?.abort();
+  }, [
+    initialResult,
+    scope,
+    earliest,
+    latest,
+    live,
+    filter,
+    extraMetrics,
+    configuration.fingerprint,
+  ]);
   const selected = useMemo(
     () => result.rows.find((row) => row.id === selectedItem),
     [result.rows, selectedItem],

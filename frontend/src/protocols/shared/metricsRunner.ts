@@ -468,9 +468,9 @@ export function buildBoundedMstatsTrendSpl(
 
 const MSTATS_FILLNULL_SENTINEL = "-";
 
-const metricsIndexVisibility = new Map<
-  string,
-  Promise<"visible" | "unknown">
+let metricsIndexVisibilityByClient = new WeakMap<
+  SearchClient,
+  Map<string, Promise<"visible" | "unknown">>
 >();
 
 /**
@@ -489,8 +489,7 @@ export function buildMetricsIndexVisibilityProbeSpl(index: string): string {
  * `dispatch_rest_to_indexers`, so indexes defined only on indexers are absent
  * from the search head listing. Consequently, an empty probe result yields
  * `"unknown"` (never `"blocked"`), while probe errors (e.g. missing REST
- * capability) fall back to `"visible"` and clear the cache so empty visible
- * indexes are never falsely reported as blocked.
+ * capability) return `"unknown"` and clear the cache for a later retry.
  */
 function awaitWithAbort<T>(
   promise: Promise<T>,
@@ -531,6 +530,11 @@ async function probeMetricsIndexVisibility(
   index: string,
   signal: AbortSignal,
 ): Promise<"visible" | "unknown"> {
+  let metricsIndexVisibility = metricsIndexVisibilityByClient.get(client);
+  if (!metricsIndexVisibility) {
+    metricsIndexVisibility = new Map<string, Promise<"visible" | "unknown">>();
+    metricsIndexVisibilityByClient.set(client, metricsIndexVisibility);
+  }
   let probe = metricsIndexVisibility.get(index);
   if (!probe) {
     // Run the shared probe on its own controller so an abort by one caller
@@ -548,9 +552,12 @@ async function probeMetricsIndexVisibility(
         signal: probeQueued.signal,
         onLifecycle: probeQueued.onLifecycle,
       })
-      .then((result): "visible" | "unknown" =>
-        result.rows.length > 0 ? "visible" : "unknown",
-      )
+      .then((result): "visible" | "unknown" => {
+        requireNoSearchErrors(result, "Metrics visibility");
+        if (result.warnings.length || result.truncated)
+          throw new Error("Metrics visibility is incomplete.");
+        return result.rows.length > 0 ? "visible" : "unknown";
+      })
       .catch((error) => {
         if (metricsIndexVisibility.get(index) === created) {
           metricsIndexVisibility.delete(index);
@@ -569,13 +576,13 @@ async function probeMetricsIndexVisibility(
     return await awaitWithAbort(probe, signal);
   } catch (error) {
     if (signal.aborted) throw error;
-    return "visible";
+    return "unknown";
   }
 }
 
 /** Test hook: forget cached metrics index visibility between cases. */
 export function resetMetricsIndexVisibilityCache(): void {
-  metricsIndexVisibility.clear();
+  metricsIndexVisibilityByClient = new WeakMap();
 }
 
 function stripFillnullSentinels(
@@ -611,6 +618,17 @@ async function dispatchMetricsSpl(
       ? { sharedIndexScopes: profile.sharedIndexScopes }
       : {}),
   };
+  if (profile.rotationPolicyConflict) {
+    return {
+      rows: [],
+      capped: false,
+      outcome: {
+        ...outcomeBase,
+        detail:
+          "Profile settings changed during the selected window. Narrow the time range to one policy.",
+      },
+    };
+  }
   if (earliest < profile.validFrom || latest > profile.validUntil) {
     return {
       rows: [],
@@ -637,6 +655,17 @@ async function dispatchMetricsSpl(
       onLifecycle: queued.onLifecycle,
     });
     requireNoSearchErrors(result, `${lens} metrics (${profile.id})`);
+    if (result.warnings.length) {
+      return {
+        rows: [],
+        capped: false,
+        outcome: {
+          ...outcomeBase,
+          detail:
+            "Splunk returned a search warning. Coverage cannot be confirmed.",
+        },
+      };
+    }
     const capped = Boolean(result.truncated) || result.rows.length > maxRows;
     const rawRows =
       result.rows.length > maxRows

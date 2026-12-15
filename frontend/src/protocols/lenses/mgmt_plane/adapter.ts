@@ -3266,7 +3266,10 @@ export function buildMgmtPlaneAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No management-plane observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     verdict = `${flaggedRows.length} of ${rows.length} ${isClockSyncOnly ? "clock-sync" : "management"} ${rows.length === 1 ? "item needs" : "items need"} attention: ${lead.findingLabel} on ${lead.targetDevice}.`;
     verdictStatus = "attention";
@@ -3413,6 +3416,7 @@ export async function investigateMgmtPlane(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -3484,6 +3488,7 @@ export async function investigateMgmtPlane(
         : baseThresholds;
 
     for (const profile of snmpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const t = resolveMgmtPlaneThresholds(profile);
       const spl = buildMgmtSnmpSearch({
@@ -3496,8 +3501,8 @@ export async function investigateMgmtPlane(
         lens: "mgmt_plane",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "snmp",
       });
@@ -3512,6 +3517,7 @@ export async function investigateMgmtPlane(
     }
 
     for (const profile of ftpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const t = resolveMgmtPlaneThresholds(profile);
       const spl = buildMgmtFtpSearch({
@@ -3524,8 +3530,8 @@ export async function investigateMgmtPlane(
         lens: "mgmt_plane",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "ftp",
       });
@@ -3540,6 +3546,7 @@ export async function investigateMgmtPlane(
     }
 
     for (const profile of netflowProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const t = resolveMgmtPlaneThresholds(profile);
       const spl = buildMgmtNetflowSearch({
@@ -3553,8 +3560,8 @@ export async function investigateMgmtPlane(
         lens: "mgmt_plane",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "netflow",
       });
@@ -3569,6 +3576,7 @@ export async function investigateMgmtPlane(
     }
 
     for (const profile of syslogProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildMgmtSyslogSearch({
         index: profile.index,
@@ -3579,8 +3587,8 @@ export async function investigateMgmtPlane(
         lens: "mgmt_plane",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "syslog",
       });
@@ -3597,6 +3605,7 @@ export async function investigateMgmtPlane(
     const clockSyncQualified =
       options.clockSyncSchemaQualifiedOverride ?? CLOCK_SYNC_SCHEMA_QUALIFIED;
     for (const profile of clockSyncProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       if (!clockSyncQualified) {
         const outcome: ProtocolSourceOutcome = {
@@ -3621,8 +3630,8 @@ export async function investigateMgmtPlane(
         const res = await runBoundedMetricsSummary(client, {
           ...buildClockSyncSummaryOptions(protocol, {
             profile,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             filter: request.filter,
             maxRows: MAX_INPUT_ROWS,
           }),

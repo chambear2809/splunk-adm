@@ -1,6 +1,55 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("optional DNS and scoped endpoint investigations", () => {
+  test("discovers CV from the IP and opens it without defaulting to cv-lab", async ({
+    page,
+  }) => {
+    await page.goto("/tests/browser/dns-evidence.html?fault=endpoint-cv");
+    await page
+      .getByRole("button", { name: "Investigate", exact: true })
+      .click();
+    await expect(page.getByText("endpoint: cv-endpoint-1")).toBeVisible();
+    await expect(
+      page
+        .getByRole("table", { name: "Observed one-hop conversations" })
+        .getByRole("row"),
+    ).toHaveCount(1);
+    await expect(page.getByText("cv-lab", { exact: true })).toHaveCount(0);
+  });
+
+  test("shows a chooser when the IP is visible in multiple scopes", async ({
+    page,
+  }) => {
+    await page.goto("/tests/browser/dns-evidence.html?fault=endpoint-multi");
+    await page
+      .getByRole("button", { name: "Investigate", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Choose a visible routing scope" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /CV · cv-cluster/ }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /cv-lab · cv-lab-cluster/ }),
+    ).toBeVisible();
+  });
+
+  test("preserves a visible candidate when one discovery source fails", async ({
+    page,
+  }) => {
+    await page.goto("/tests/browser/dns-evidence.html?fault=endpoint-partial");
+    await page
+      .getByRole("button", { name: "Investigate", exact: true })
+      .click();
+    await expect(
+      page.getByText("The identity scope search is incomplete."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /CV · cv-cluster/ }),
+    ).toBeVisible();
+  });
+
   test("a capped Flow Logs status search leaves matching endpoint flows visible", async ({
     page,
   }) => {

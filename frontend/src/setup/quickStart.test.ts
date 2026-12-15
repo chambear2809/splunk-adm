@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   detectedSourceIds,
+  detectedSourceIdsFromProbe,
   jobsForSources,
+  preparationForIndexes,
+  sourceProbeSearch,
   sourcetypesFromProbe,
   unlocksWith,
 } from "./sourceProbe";
@@ -32,5 +35,93 @@ describe("quickStart", () => {
       indexes: ["cilium_hubble", "k8s"],
       sourcetypes: ["cilium:hubble:flow", "kube:object:pods"],
     });
+  });
+
+  it("reports first-use preparation instead of requiring a manual job choice", () => {
+    const preparation = preparationForIndexes(
+      ["customer_netflow"],
+      ["stream:netflow"],
+      [],
+      [],
+      [{ index: "customer_netflow", sourcetype: "stream:netflow", count: 4 }],
+    );
+    expect(preparation.state).toBe("preparing");
+    expect(preparation.sourceIds).toContain("netflow");
+    expect(preparation.message).toMatch(/awaiting activation/i);
+  });
+
+  it("reports ready after all detected preparation jobs are active", () => {
+    const detected = preparationForIndexes(
+      ["netflow"],
+      [],
+      [],
+      [],
+      [{ index: "netflow", sourcetype: "stream:netflow", count: 4 }],
+    );
+    const ready = preparationForIndexes(
+      ["netflow"],
+      [],
+      detected.jobs,
+      detected.jobs,
+      [{ index: "netflow", sourcetype: "stream:netflow", count: 4 }],
+    );
+    expect(ready.state).toBe("ready");
+    expect(ready.message).toMatch(/coverage/i);
+  });
+
+  it("distinguishes unavailable source inspection from no visible data", () => {
+    expect(preparationForIndexes(undefined).state).toBe("unavailable");
+    expect(preparationForIndexes(["customer_events"]).state).toBe("no_data");
+  });
+
+  it("builds a bounded probe only from valid granted indexes", () => {
+    expect(sourceProbeSearch(["customer_netflow", "bad name"])).toContain(
+      "index=customer_netflow",
+    );
+    expect(sourceProbeSearch(["*"])).toBeUndefined();
+  });
+
+  it("requires an observed index and sourcetype pair", () => {
+    expect(
+      detectedSourceIdsFromProbe([
+        { index: "customer_netflow", sourcetype: "stream:netflow", count: 4 },
+      ]),
+    ).toContain("netflow");
+    expect(
+      detectedSourceIdsFromProbe([
+        { index: "netflow", sourcetype: "unrelated:type", count: 4 },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not call a scheduled job covered until coverage is current", () => {
+    const pending = preparationForIndexes(
+      ["netflow"],
+      ["stream:netflow"],
+      jobsForSources(["netflow"]),
+      [],
+      [{ index: "netflow", sourcetype: "stream:netflow", count: 4 }],
+    );
+    expect(pending.state).toBe("preparing");
+  });
+
+  it("ignores ungranted indexes and invalid probe counts", () => {
+    const row = { index: "netflow", sourcetype: "stream:netflow", count: 1 };
+    expect(
+      preparationForIndexes(["other"], [], [], [], [row]).sourceIds,
+    ).toEqual([]);
+    for (const count of [undefined, 0, NaN, "n/a", 1.5, "-1"])
+      expect(detectedSourceIdsFromProbe([{ ...row, count }])).toEqual([]);
+    const jobs = ["ADM - Conversation rollup"];
+    const result = preparationForIndexes(
+      ["netflow"],
+      [],
+      jobs,
+      [],
+      [row],
+      jobs,
+    );
+    expect(result.jobs).toEqual(jobs);
+    expect(result.message).toMatch(/unverified/);
   });
 });

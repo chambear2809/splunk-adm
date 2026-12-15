@@ -8,6 +8,8 @@ import {
   type EndpointSuggestState,
 } from "./data/endpointSuggest";
 
+const EMPTY_SUMMARY_INDEXES: readonly string[] = [];
+
 export interface ComboboxKeyState {
   open: boolean;
   active: number;
@@ -215,7 +217,18 @@ export function endpointStatus(
   live: boolean,
 ): string | undefined {
   if (!live) return undefined;
-  if (!scope.trim()) return "Choose a routing scope for address suggestions.";
+  if (!scope.trim()) {
+    if (query.trim().length < SUGGEST_MIN_CHARS)
+      return `Type ${SUGGEST_MIN_CHARS}+ characters for address suggestions.`;
+    if (state.status === "loading") return "Searching visible identities…";
+    if (state.status === "error")
+      return "Suggestions unavailable; enter a value.";
+    if (state.status === "ready" && state.truncated)
+      return "More visible identities match; keep typing.";
+    if (state.status === "ready" && !state.suggestions.length)
+      return "No visible identity matches.";
+    return "Searching visible identities…";
+  }
   if (query.trim().length < SUGGEST_MIN_CHARS)
     return `Type ${SUGGEST_MIN_CHARS}+ characters for scope suggestions.`;
   if (state.status === "loading") return "Searching this scope…";
@@ -239,6 +252,9 @@ export function EndpointCombobox({
   client,
   live = false,
   local = [],
+  start,
+  end,
+  summaryIndexes = EMPTY_SUMMARY_INDEXES,
   ...input
 }: InputProps & {
   value: string;
@@ -247,10 +263,20 @@ export function EndpointCombobox({
   client?: SearchClient;
   live?: boolean;
   local?: readonly string[];
+  start?: number;
+  end?: number;
+  summaryIndexes?: readonly string[];
   wrapperClassName?: string;
 }) {
   const [typed, setTyped] = useState("");
-  const state = useEndpointSuggestions(live ? client : undefined, scope, typed);
+  const state = useEndpointSuggestions(
+    live ? client : undefined,
+    scope,
+    typed,
+    start,
+    end,
+    summaryIndexes,
+  );
   const server: EndpointSuggestion[] =
     state.status === "ready" ? state.suggestions : [];
   const options = mergeEndpointSuggestions(local, value, server);

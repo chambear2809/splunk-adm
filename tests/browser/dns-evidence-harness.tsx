@@ -25,7 +25,38 @@ const config: EvidenceConfiguration = {
   summaryIndexes: ["adm_summary"],
   maxAgeSeconds: 3600,
   identityAvailable: true,
-  identities: [],
+  identities:
+    fault === "endpoint-cv" || fault === "endpoint-partial"
+      ? [
+          {
+            ip: "10.245.2.194",
+            scope: "CV",
+            entity_id: "cv-endpoint-1",
+            entity_kind: "endpoint",
+            valid_from: now - 3600,
+            valid_end: now + 3600,
+          },
+        ]
+      : fault === "endpoint-multi"
+        ? [
+            {
+              ip: "10.245.2.194",
+              scope: "CV",
+              entity_id: "cv-endpoint-1",
+              entity_kind: "endpoint",
+              valid_from: now - 3600,
+              valid_end: now + 3600,
+            },
+            {
+              ip: "10.245.2.194",
+              scope: "cv-lab",
+              entity_id: "cv-lab-endpoint-1",
+              entity_kind: "endpoint",
+              valid_from: now - 3600,
+              valid_end: now + 3600,
+            },
+          ]
+        : [],
   mappings: [
     {
       observer_kind: "dns_sensor",
@@ -63,6 +94,28 @@ const config: EvidenceConfiguration = {
     mappings: [],
   })),
 };
+if (fault?.startsWith("endpoint-")) {
+  config.mappings = [
+    {
+      observer_kind: "inventory_authority",
+      observer: "cv-authority",
+      scope: "CV",
+      cluster: "cv-cluster",
+      mapping_status: "verified",
+    },
+    ...(fault === "endpoint-multi"
+      ? [
+          {
+            observer_kind: "inventory_authority",
+            observer: "cv-lab-authority",
+            scope: "cv-lab",
+            cluster: "cv-lab-cluster",
+            mapping_status: "verified",
+          },
+        ]
+      : []),
+  ];
+}
 if (fault === "cloud-cap") {
   config.supplemental = [
     ...(config.supplemental ?? []).filter(
@@ -143,6 +196,98 @@ const client: SearchClient = {
     request.onLifecycle?.({ state: "creating" });
     request.onLifecycle?.({ state: "created", sid: "mock-id" });
     try {
+      if (
+        fault?.startsWith("endpoint-") &&
+        request.search.includes("adm_identity_snapshot_read")
+      ) {
+        if (fault === "endpoint-partial")
+          throw Error("identity snapshot unavailable");
+        if (request.search.includes('row_type="identity"')) {
+          return {
+            rows: [
+              {
+                row_type: "completion",
+                schema_version: "1",
+                input_count: "0",
+                output_count: "0",
+                input_capped: "0",
+                output_capped: "0",
+              },
+            ],
+            warnings: [],
+            errors: [],
+          };
+        }
+        const candidates =
+          fault === "endpoint-multi"
+            ? [
+                {
+                  scope: "CV",
+                  cluster: "cv-cluster",
+                  last_seen: String(now - 20),
+                },
+                {
+                  scope: "cv-lab",
+                  cluster: "cv-lab-cluster",
+                  last_seen: String(now - 40),
+                },
+              ]
+            : [
+                {
+                  scope: "CV",
+                  cluster: "cv-cluster",
+                  last_seen: String(now - 20),
+                },
+              ];
+        return {
+          rows: candidates.map((candidate) => ({
+            row_type: "candidate",
+            ...candidate,
+          })),
+          warnings: [],
+          errors: [],
+        };
+      }
+      if (
+        fault?.startsWith("endpoint-") &&
+        request.search.includes('source="adm:conversation"') &&
+        request.search.includes('row_type="candidate"') &&
+        !request.search.includes("adm_root")
+      ) {
+        return {
+          rows: [
+            {
+              row_type: "candidate",
+              scope: "CV",
+              cluster: "cv-cluster",
+              last_seen: String(now - 20),
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
+      if (
+        fault?.startsWith("endpoint-") &&
+        request.search.includes('source="adm:conversation"') &&
+        request.search.includes("adm_root")
+      ) {
+        return {
+          rows: [
+            {
+              row_type: "completion",
+              schema_version: "1",
+              input_count: "0",
+              output_count: "0",
+              unprotected_count: "0",
+              input_capped: "0",
+              output_capped: "0",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
+      }
       if (
         fault === "asset-race" &&
         request.search.includes('sourcetype="adm:asset_history"')
@@ -333,8 +478,8 @@ createRoot(document.getElementById("root")!).render(
       live
       configurationClient={configClient}
       initial={{
-        address: "192.0.2.10",
-        scope: "prod",
+        address: fault?.startsWith("endpoint-") ? "10.245.2.194" : "192.0.2.10",
+        scope: fault?.startsWith("endpoint-") ? "" : "prod",
         start: now - 3600,
         end: now,
       }}

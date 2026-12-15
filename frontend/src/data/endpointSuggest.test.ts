@@ -3,9 +3,9 @@ import type { Row } from "../rows";
 import type { RunResult, SearchClient, SearchRequest } from "./searchClient";
 import {
   EndpointSuggester,
+  fetchEndpointSuggestions,
   SUGGEST_DEBOUNCE_MS,
   SUGGEST_LIMIT,
-  cachedSuggestions,
   endpointSuggestSearch,
   mergeEndpointSuggestions,
   parseEndpointSuggestions,
@@ -141,7 +141,8 @@ describe("EndpointSuggester", () => {
     vi.advanceTimersByTime(1);
     expect(client.search).toHaveBeenCalledTimes(1);
     const request = calls[0].request;
-    expect(request.search).toBe("| `adm_ip_suggest(10.4.,fabric-a)`");
+    expect(request.search).toContain("adm_identity_snapshot_read");
+    expect(request.search).toContain('scope="fabric-a"');
     expect(request.maxRows).toBe(SUGGEST_LIMIT + 1);
     expect(request.overflow).toBe("truncate");
     expect(request.allowEmpty).toBe(true);
@@ -154,6 +155,73 @@ describe("EndpointSuggester", () => {
     expect(states.at(-1)).toEqual({
       status: "ready",
       suggestions: [{ value: "10.4.0.1", source: "server" }],
+      truncated: false,
+    });
+  });
+
+  it("limits identity suggestions to the selected investigation window", async () => {
+    const { client, calls } = deferredClient();
+    const suggester = new EndpointSuggester(client, () => undefined);
+    suggester.update("", "10.4", 100, 200);
+    vi.advanceTimersByTime(SUGGEST_DEBOUNCE_MS);
+    expect(calls[0].request.search).toContain("valid_from");
+    expect(calls[0].request.search).toContain("<200");
+    expect(calls[0].request.search).toContain(">100");
+  });
+
+  it("merges identity and active conversation suggestions in the selected window", async () => {
+    const requests: SearchRequest[] = [];
+    const client: SearchClient = {
+      search: vi.fn((request: SearchRequest) => {
+        requests.push(request);
+        return Promise.resolve(
+          requests.length === 1
+            ? result([suggestion("10.4.0.1")])
+            : result([suggestion("10.4.0.1"), suggestion("10.4.0.2")]),
+        );
+      }),
+    };
+    const found = await fetchEndpointSuggestions(
+      client,
+      "",
+      "10.4",
+      new AbortController().signal,
+      100,
+      200,
+      ["adm_summary_v2"],
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[0].search).toContain("adm_identity_snapshot_read");
+    expect(requests[1].search).toContain('source="adm:conversation"');
+    expect(requests[1].search).toContain("tonumber(last_seen)>=100");
+    expect(requests[1].search).toContain("tonumber(first_seen)<200");
+    expect(requests[1].earliest).toBe("0");
+    expect(requests[1].latest).toBe("300");
+    expect(found.suggestions.map((row) => row.value)).toEqual([
+      "10.4.0.1",
+      "10.4.0.2",
+    ]);
+  });
+
+  it("keeps identity suggestions when conversation coverage fails", async () => {
+    const client: SearchClient = {
+      search: vi
+        .fn()
+        .mockResolvedValueOnce(result([suggestion("10.5.0.1")]))
+        .mockRejectedValueOnce(new Error("summary index denied")),
+    };
+    await expect(
+      fetchEndpointSuggestions(
+        client,
+        "",
+        "10.5",
+        new AbortController().signal,
+        100,
+        200,
+        ["adm_summary_v2"],
+      ),
+    ).resolves.toMatchObject({
+      suggestions: [{ value: "10.5.0.1" }],
       truncated: false,
     });
   });
@@ -192,7 +260,7 @@ describe("EndpointSuggester", () => {
     suggester.dispose();
   });
 
-  it("serves repeated and narrower prefixes from the session cache", async () => {
+  it("does not reuse suggestions across requests", async () => {
     const { client, calls } = deferredClient();
     const states: EndpointSuggestState[] = [];
     const suggester = new EndpointSuggester(client, (s) => states.push(s));
@@ -207,15 +275,9 @@ describe("EndpointSuggester", () => {
     );
     await vi.runAllTimersAsync();
     suggester.update("fabric-c", "10.7.1");
-    expect(states.at(-1)).toMatchObject({
-      status: "ready",
-      suggestions: [{ value: "10.7.1.1" }],
-    });
     suggester.update("fabric-c", "10.7");
-    vi.runAllTimers();
-    expect(client.search).toHaveBeenCalledTimes(1);
-    expect(cachedSuggestions(client, "fabric-c", "10.7")).toBeTruthy();
-    expect(cachedSuggestions(client, "fabric-d", "10.7")).toBeUndefined();
+    vi.advanceTimersByTime(SUGGEST_DEBOUNCE_MS);
+    expect(client.search).toHaveBeenCalledTimes(2);
   });
 
   it("searches again when the cached shorter prefix was truncated", async () => {
@@ -228,7 +290,7 @@ describe("EndpointSuggester", () => {
     suggester.update("fabric-e", "10.8.9");
     vi.advanceTimersByTime(SUGGEST_DEBOUNCE_MS);
     expect(client.search).toHaveBeenCalledTimes(2);
-    expect(calls[1].request.search).toContain("adm_ip_suggest(10.8.9,");
+    expect(calls[1].request.search).toContain("adm_identity_snapshot_read");
   });
 
   it("reports search errors without caching them", async () => {
@@ -240,7 +302,6 @@ describe("EndpointSuggester", () => {
     calls[0].resolve(result([], ["Error in 'inputlookup'"]));
     await vi.runAllTimersAsync();
     expect(states.at(-1)?.status).toBe("error");
-    expect(cachedSuggestions(client, "fabric-f", "10.9")).toBeUndefined();
     suggester.update("fabric-f", "10.9");
     vi.advanceTimersByTime(SUGGEST_DEBOUNCE_MS);
     expect(client.search).toHaveBeenCalledTimes(2);

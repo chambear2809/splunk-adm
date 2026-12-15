@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import type { SearchClient } from "../data/searchClient";
+import { readIndexedImport, type IndexedImport } from "./indexedImport";
 import type { Graph } from "../graph";
 import type { CatalogRow } from "../data/catalog";
 import { checkedIdentityContext } from "../data/identityContext";
@@ -6,6 +9,7 @@ import type { NativeServiceIdentity } from "./bindings";
 import type { ObservationTime } from "./ownership";
 
 type Input = {
+  client?: SearchClient;
   graph?: Graph;
   catalogRow?: CatalogRow;
   unavailableReason?: string;
@@ -107,5 +111,44 @@ export function ownershipEvidence({
 }
 
 export function OwnershipEvidence(props: Input) {
-  return <BusinessOwnershipContext {...ownershipEvidence(props)} compact />;
+  const evidence = ownershipEvidence(props);
+  const scope = evidence.nativeIdentities[0]?.scope;
+  const client = props.client;
+  const [read, setRead] = useState<{
+    scope: string;
+    client: SearchClient;
+    result: IndexedImport;
+  }>();
+  useEffect(() => {
+    if (!scope || !client) return;
+    const request = new AbortController();
+    void readIndexedImport(client, scope, request.signal, Date.now() / 1000)
+      .then((result) => {
+        if (!request.signal.aborted) setRead({ scope, client, result });
+      })
+      .catch(() => {
+        if (!request.signal.aborted)
+          setRead({ scope, client, result: { status: "unavailable" } });
+      });
+    return () => request.abort();
+  }, [client, scope]);
+  if (client && scope) {
+    if (!read || read.client !== client || read.scope !== scope)
+      return <p role="status">Loading shared ownership…</p>;
+    if (read.result.status === "unavailable")
+      return (
+        <p role="status">
+          Shared ownership evidence is incomplete or inaccessible.
+        </p>
+      );
+    if (read.result.status === "ready")
+      return (
+        <BusinessOwnershipContext
+          {...evidence}
+          shared={read.result.preview}
+          compact
+        />
+      );
+  }
+  return <BusinessOwnershipContext {...evidence} compact />;
 }

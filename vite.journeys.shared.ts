@@ -65,6 +65,7 @@ export const JOURNEYS_HOST_MODULES = new Map([
   [resolve("frontend/src/glossary"), "glossary"],
   [resolve("frontend/src/impact/model"), "impact"],
   [resolve("frontend/src/investigations/caseClient"), "caseClient"],
+  [resolve("frontend/src/businessServices/indexedImport"), "businessServices"],
 ]);
 export function journeysHostModule(id: string): string | undefined {
   return JOURNEYS_HOST_MODULES.get(id.replace(/\.tsx?$/, ""));

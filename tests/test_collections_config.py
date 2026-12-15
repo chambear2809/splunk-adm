@@ -14,6 +14,14 @@ CATALOG_BOUNDARY = '{"service": 1, "environment": 1, "cluster": 1, "namespace": 
 VIEWER_ACCESS = "read : [ adm_investigate, adm_viewer, admin, sc_admin ], write : [ admin, sc_admin ]"
 ADMIN_ACCESS = "read : [ admin, sc_admin ], write : [ admin, sc_admin ]"
 ADMIN_ONLY = {
+    "collections/adm_dependency_alert_grant",
+    "transforms/adm_dependency_alert_grant",
+    "collections/adm_inventory_authorities",
+    "transforms/adm_inventory_authorities",
+    "collections/adm_inventory_decisions",
+    "transforms/adm_inventory_decisions",
+    "transforms/adm_preparation_claims",
+    "collections/adm_preparation_claims",
     "collections/adm_recovery_state",
     "collections/adm_recovery_audit",
     "transforms/adm_recovery_state",

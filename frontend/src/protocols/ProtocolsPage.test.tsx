@@ -4,6 +4,8 @@ import type { SearchClient } from "../data/searchClient";
 import { pageURL } from "../app/urlState";
 import {
   applyProtocolParamPatch,
+  hubSummaryVerdict,
+  hubSearchWindow,
   hubLensVisible,
   namedAttentionVerdict,
   ProtocolsPage,
@@ -14,6 +16,37 @@ import { PROTOCOL_LENSES } from "./registry";
 import type { ProtocolLensId, ProtocolLensSummary } from "./shared/contract";
 
 describe("ProtocolsPage hub landing", () => {
+  it("keeps the requested hub window and bounds event searches after metrics drilldown", () => {
+    expect(hubSearchWindow(1797307500, 1797307650)).toEqual({
+      earliest: 1797307500,
+      latest: 1797307650,
+    });
+    expect(hubSearchWindow(100, 86500)).toEqual({
+      earliest: 82900,
+      latest: 86500,
+    });
+  });
+  it("does not report unknown or mixed coverage as no active exceptions", () => {
+    const summary = (
+      status: ProtocolLensSummary["status"],
+    ): ProtocolLensSummary => ({
+      lens: "agent_protocols",
+      status,
+      verdict: status,
+      checkedAt: 1,
+      capped: false,
+      outcomes: [],
+    });
+    expect(hubSummaryVerdict([summary("unknown")], [], 1)).toContain(
+      "incomplete or unknown coverage",
+    );
+    expect(
+      hubSummaryVerdict([summary("none_observed"), summary("unknown")], [], 2),
+    ).toContain("incomplete or unknown coverage");
+    expect(hubSummaryVerdict([summary("none_observed")], [], 1)).toContain(
+      "no matching activity",
+    );
+  });
   it("renders Multicast standalone card and all protocol lens cards without auto-searching", () => {
     const search = vi.fn();
     const client: SearchClient = { search };

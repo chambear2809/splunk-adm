@@ -2396,6 +2396,7 @@ export async function investigateL2Control(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2429,6 +2430,7 @@ export async function investigateL2Control(
     const chosenThresholds = resolveL2ControlThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveL2ControlThresholds(profile);
       activeKinds.push(thresholds.sourceKind);
@@ -2466,8 +2468,8 @@ export async function investigateL2Control(
           lens: "l2_control",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "stream",
         });
@@ -2492,8 +2494,8 @@ export async function investigateL2Control(
           lens: "l2_control",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "syslog",
         });
@@ -2526,22 +2528,22 @@ export async function investigateL2Control(
         signal.throwIfAborted();
         const dispatchBounds = buildDmeDispatchBounds(
           profile,
-          request.earliest,
-          request.latest,
+          profileRequest.earliest,
+          profileRequest.latest,
         );
         const spl = buildL2DmeSearch({
           index: profile.index,
           filter: request.filter,
           maxRows: 256,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
         });
         const res = await runBoundedProtocolSearch(client, {
           lens: "l2_control",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           preDedupLimit: dmePreDedupLimit(256),
           ...dispatchBounds,
           signal,
@@ -2567,8 +2569,8 @@ export async function investigateL2Control(
             lens: "l2_control",
             profile,
             spl: item.spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: `mv_${item.family}`,
           });
@@ -2609,8 +2611,8 @@ export async function investigateL2Control(
         signal.throwIfAborted();
         const summaryOpts = buildL2Sc4snmpSummaryOptions({
           profile,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           filter: request.filter,
           maxRows: 256,
         });
@@ -2622,7 +2624,7 @@ export async function investigateL2Control(
         outcomes.push(res.outcome);
         if (res.capped) capped = true;
         res.rows.forEach((row, idx) => {
-          const norm = normalizeL2Sc4snmpRow(row, idx, request.latest);
+          const norm = normalizeL2Sc4snmpRow(row, idx, profileRequest.latest);
           if (!norm) return;
           if (
             request.filter?.src &&
@@ -2648,8 +2650,8 @@ export async function investigateL2Control(
           lens: "l2_control",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "infoblox_dhcp",
         });
@@ -2672,8 +2674,8 @@ export async function investigateL2Control(
           lens: "l2_control",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: "win_dhcp",
         });

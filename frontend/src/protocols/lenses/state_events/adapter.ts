@@ -2166,7 +2166,11 @@ export function buildStateEventsAnalysis(options: {
   // Single-sentence plain-language verdict (keep thresholds out of the headline)
   let verdict: string;
   let verdictStatus: ProtocolStatus;
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict =
+      "No operational state observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     if (criticalEventsCount > 0) {
       verdict = `${totalEvents} state ${totalEvents === 1 ? "change" : "changes"} across ${rows.length} ${rows.length === 1 ? "device" : "devices"}: ${criticalEventsCount} critical/error, led by ${lead.device} (${lead.topCode}).`;
@@ -2301,6 +2305,7 @@ export async function investigateStateEvents(
     const primaryThresholds = resolveStateEventsThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveStateEventsThresholds(profile);
       if (
@@ -2399,8 +2404,8 @@ export async function investigateStateEvents(
             lens: "state_events",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             maxRows: MAX_INPUT_ROWS,
             signal,
             keySuffix: "syslog",
@@ -2411,23 +2416,23 @@ export async function investigateStateEvents(
         if (job.kind === "aci_faults") {
           const dispatchBounds = buildDmeDispatchBounds(
             profile,
-            request.earliest,
-            request.latest,
+            profileRequest.earliest,
+            profileRequest.latest,
           );
           const spl = buildAciFaultEventSearch({
             index: profile.index,
             filter: request.filter,
             maxRows: MAX_INPUT_ROWS,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
           });
           const preDedupLimit = dmePreDedupLimit(MAX_INPUT_ROWS);
           const res = await runBoundedProtocolSearch(client, {
             lens: "state_events",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             preDedupLimit,
             ...dispatchBounds,
             maxRows: MAX_INPUT_ROWS,
@@ -2453,16 +2458,16 @@ export async function investigateStateEvents(
               index: profile.index,
               filter: request.filter,
               maxRows: MAX_INPUT_ROWS,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               faultOnly: true,
             });
             faultRes = await runBoundedProtocolSearch(client, {
               lens: "state_events",
               profile,
               spl: faultSpl,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               preDedupLimit,
               ...dispatchBounds,
               maxRows: MAX_INPUT_ROWS,
@@ -2483,8 +2488,8 @@ export async function investigateStateEvents(
             lens: "state_events",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             maxRows: MAX_INPUT_ROWS,
             signal,
             keySuffix: "overlay_pan_config",
@@ -2495,8 +2500,8 @@ export async function investigateStateEvents(
         if (job.kind === "overlay_snow_change") {
           const spl = buildSnowChangeWindowSearch({
             index: profile.index,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             maxRows: MAX_INPUT_ROWS,
           });
           const snowLookbackSec = 90 * 86400;
@@ -2504,10 +2509,13 @@ export async function investigateStateEvents(
             lens: "state_events",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             dispatchEarliest: String(
-              Math.max(0, Math.trunc(request.earliest) - snowLookbackSec),
+              Math.max(
+                0,
+                Math.trunc(profileRequest.earliest) - snowLookbackSec,
+              ),
             ),
             dispatchLatest: "now",
             maxRows: MAX_INPUT_ROWS,
@@ -2528,8 +2536,8 @@ export async function investigateStateEvents(
             lens: "state_events",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             maxRows: MAX_INPUT_ROWS,
             signal,
             keySuffix: "overlay_change_correlation",
@@ -2547,8 +2555,8 @@ export async function investigateStateEvents(
           lens: "state_events",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           maxRows: MAX_INPUT_ROWS,
           signal,
           keySuffix: job.kind,
@@ -2620,8 +2628,8 @@ export async function investigateStateEvents(
           }
           jobResult.res.rows.forEach((row, idx) => {
             const marker = normalizeChangeMarkerRow(row, idx, {
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
             });
             if (marker) {
               changeMarkers.push(marker);

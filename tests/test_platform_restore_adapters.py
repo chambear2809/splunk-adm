@@ -67,7 +67,7 @@ class KVAdapterTests(unittest.TestCase):
         self.assertEqual(
             adapters.discover_pages(pages), tuple(sorted(adapters.COLLECTIONS))
         )
-        self.assertEqual(calls, [0, 7, 14])
+        self.assertEqual(calls, list(range(0, len(entries), 7)))
 
         def changing(offset, limit):
             return {

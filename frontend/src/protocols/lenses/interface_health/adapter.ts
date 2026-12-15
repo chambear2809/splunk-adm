@@ -2668,7 +2668,10 @@ export function buildInterfaceHealthAnalysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No interface observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     const leadDetail = lead.adminUpOperDown
       ? "admin up / oper down"
@@ -2827,6 +2830,7 @@ export async function investigateInterfaceHealth(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2906,25 +2910,29 @@ export async function investigateInterfaceHealth(
     const wantIfaceKey = request.filter?.iface
       ? canonicalInterfaceKey(request.filter.iface)
       : undefined;
-    const windowSeconds = Math.max(1, request.latest - request.earliest);
 
     for (const profile of [...dmeProfiles, ...aciProfiles]) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const profileSource =
         resolveInterfaceHealthThresholds(profile).sourceKind;
       const dispatchBounds =
         profileSource === "aci_class"
           ? {
-              dispatchEarliest: String(Math.trunc(request.earliest)),
-              dispatchLatest: String(Math.trunc(request.latest)),
+              dispatchEarliest: String(Math.trunc(profileRequest.earliest)),
+              dispatchLatest: String(Math.trunc(profileRequest.latest)),
             }
-          : buildDmeDispatchBounds(profile, request.earliest, request.latest);
+          : buildDmeDispatchBounds(
+              profile,
+              profileRequest.earliest,
+              profileRequest.latest,
+            );
       const spl = buildInterfaceDmeSearch({
         index: profile.index,
         filter: request.filter,
         maxRows: 256,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         sourceKind: profileSource === "aci_class" ? "aci_class" : "dme",
         aciProducer:
           profileSource === "aci_class" ? profile.observer : undefined,
@@ -2933,8 +2941,8 @@ export async function investigateInterfaceHealth(
         lens: "interface_health",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         preDedupLimit: dmePreDedupLimit(256),
         ...dispatchBounds,
         signal,
@@ -2956,8 +2964,8 @@ export async function investigateInterfaceHealth(
           index: profile.index,
           filter: request.filter,
           maxRows: 256,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           componentFilter: "state",
           sourceKind: "dme",
         });
@@ -2965,8 +2973,8 @@ export async function investigateInterfaceHealth(
           lens: "interface_health",
           profile,
           spl: stateSpl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           preDedupLimit: dmePreDedupLimit(256),
           ...dispatchBounds,
           signal,
@@ -2989,6 +2997,7 @@ export async function investigateInterfaceHealth(
     }
 
     for (const profile of syslogProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildInterfaceSyslogSearch({
         index: profile.index,
@@ -2999,8 +3008,8 @@ export async function investigateInterfaceHealth(
         lens: "interface_health",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "syslog",
       });
@@ -3015,11 +3024,16 @@ export async function investigateInterfaceHealth(
     }
 
     for (const profile of sc4snmpProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
+      const windowSeconds = Math.max(
+        1,
+        profileRequest.latest - profileRequest.earliest,
+      );
       signal.throwIfAborted();
       const summaryOpts = buildInterfaceSc4snmpSummaryOptions({
         profile,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         filter: request.filter,
         maxRows: 256,
       });
@@ -3110,8 +3124,8 @@ export async function investigateInterfaceHealth(
             ...(entityField !== "host" && trendHosts.length
               ? { hosts: trendHosts }
               : {}),
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             filter: request.filter,
             maxRows: 256,
           });
@@ -3138,6 +3152,7 @@ export async function investigateInterfaceHealth(
     }
 
     for (const profile of catalystProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildInterfaceCatalystSearch({
         index: profile.index,
@@ -3148,8 +3163,8 @@ export async function investigateInterfaceHealth(
         lens: "interface_health",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "catalyst_interface",
       });
@@ -3164,6 +3179,7 @@ export async function investigateInterfaceHealth(
     }
 
     for (const profile of merakiProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildInterfaceMerakiSwitchSearch({
         index: profile.index,
@@ -3174,8 +3190,8 @@ export async function investigateInterfaceHealth(
         lens: "interface_health",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "meraki_switch",
       });
@@ -3191,6 +3207,7 @@ export async function investigateInterfaceHealth(
     }
 
     for (const profile of sflowPhyProfiles) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const spl = buildInterfaceSflowPhySearch({
         index: profile.index,
@@ -3201,8 +3218,8 @@ export async function investigateInterfaceHealth(
         lens: "interface_health",
         profile,
         spl,
-        earliest: request.earliest,
-        latest: request.latest,
+        earliest: profileRequest.earliest,
+        latest: profileRequest.latest,
         signal,
         keySuffix: "sflow_phy",
       });

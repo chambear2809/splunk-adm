@@ -11,13 +11,14 @@ import { peerEndpointUrl } from "./endpointPeerLink";
 import { pageURL, parseUrlState, stateParams } from "../app/urlState";
 import {
   endpointEvidenceSelection,
+  discoverEndpointScopes,
   parseEndpointUrl,
   runEndpointInvestigation,
   validateEndpointInput,
   type EndpointInput,
   type EndpointResult,
+  type EndpointScopeCandidate,
 } from "../data/endpointInvestigation";
-import { useRoutingScopes } from "../data/routingScopes";
 import { RoutingScopeSelect } from "../RoutingScopeSelect";
 import { EndpointCombobox } from "../SuggestCombobox";
 import { endpointProtocolLinks } from "../protocols/drillIn";
@@ -88,7 +89,9 @@ export function EndpointsPage({
   const [link] = useState(() => pageInitial(initial));
   const [address, setAddress] = useState(link.input?.address ?? "");
   const [scope, setScope] = useState(link.input?.scope ?? "");
-  const scopes = useRoutingScopes(live, "verified");
+  // Endpoint discovery is caller-visible and time-bounded. Do not preload the
+  // global observer registry, which can auto-select an unrelated scope.
+  const scopes = { status: "idle" as const, retry: () => undefined };
   const [start, setStart] = useState(
     localDate(link.input?.start ?? now - 3600),
   );
@@ -98,6 +101,13 @@ export function EndpointsPage({
   const [result, setResult] = useState<EndpointResult>();
   const [error, setError] = useState(link.error ?? "");
   const [loading, setLoading] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [scopeCandidates, setScopeCandidates] = useState<
+    EndpointScopeCandidate[]
+  >([]);
+  const [suggestionSummaryIndexes, setSuggestionSummaryIndexes] = useState<
+    readonly string[]
+  >([]);
   const controllerRef = useRef<AbortController>();
   const revisionRef = useRef(0);
   const input = useMemo(
@@ -110,14 +120,45 @@ export function EndpointsPage({
     }),
     [address, scope, start, end, startEdited, endEdited, link.input],
   );
+  // Read only the active, caller-visible summary selectors once for this page.
+  // Suggestions must not probe configuration on every keystroke.
+  useEffect(() => {
+    const source = configurationClient ?? evidenceConfigClient;
+    if (!live || !client || !source.readEndpoint) {
+      setSuggestionSummaryIndexes([]);
+      return;
+    }
+    const controller = new AbortController();
+    void source
+      .readEndpoint(controller.signal)
+      .then((configuration) => {
+        if (!controller.signal.aborted)
+          setSuggestionSummaryIndexes(configuration.summaryIndexes);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSuggestionSummaryIndexes([]);
+      });
+    return () => controller.abort();
+  }, [client, configurationClient, live]);
+  const onScopeChange = useCallback((value: string) => {
+    controllerRef.current?.abort();
+    revisionRef.current += 1;
+    setLoading(false);
+    setDiscovering(false);
+    setScope(value);
+    setScopeCandidates([]);
+    setResult(undefined);
+  }, []);
   useEffect(() => {
     setLoading(false);
+    setDiscovering(false);
+    setScopeCandidates([]);
     setResult(undefined);
     return () => {
       revisionRef.current += 1;
       controllerRef.current?.abort();
     };
-  }, [address, scope, start, end, live]);
+  }, [address, start, end, live]);
   const run = useCallback(
     async (override = input) => {
       const selectedConfigClient = configurationClient ?? evidenceConfigClient;
@@ -126,6 +167,56 @@ export function EndpointsPage({
         return;
       }
       let valid: EndpointInput;
+      if (!override.scope.trim()) {
+        controllerRef.current?.abort();
+        const controller = new AbortController();
+        controllerRef.current = controller;
+        setDiscovering(true);
+        setError("");
+        setScopeCandidates([]);
+        try {
+          const discovered = await discoverEndpointScopes(
+            client,
+            selectedConfigClient,
+            override,
+            controller.signal,
+          );
+          if (
+            discovered.candidates.length === 1 &&
+            !discovered.truncated &&
+            discovered.warnings.length === 0
+          ) {
+            setScope(discovered.candidates[0].scope);
+            await run({ ...override, scope: discovered.candidates[0].scope });
+          } else if (!discovered.candidates.length) {
+            setError(
+              discovered.warnings.length
+                ? discovered.warnings.join(" ")
+                : "No visible identity or conversation matches this IP and time window.",
+            );
+          } else {
+            setScopeCandidates(discovered.candidates);
+            setError(
+              discovered.truncated
+                ? "More than 100 visible scopes match this IP. Narrow the time window."
+                : [
+                    ...discovered.warnings,
+                    "Choose a routing scope to continue.",
+                  ].join(" "),
+            );
+          }
+        } catch (reason) {
+          if (!controller.signal.aborted)
+            setError(
+              reason instanceof Error
+                ? reason.message
+                : "Endpoint scope discovery failed.",
+            );
+        } finally {
+          setDiscovering(false);
+        }
+        return;
+      }
       try {
         valid = validateEndpointInput(override);
       } catch (reason) {
@@ -196,9 +287,23 @@ export function EndpointsPage({
   };
   const download = (format: "json" | "csv") => {
     if (!result) return;
+    const configurationAvailable = result.configurationState !== "unavailable";
+    const exportValue = configurationAvailable
+      ? result
+      : {
+          ...result,
+          selection: {
+            schemaVersion: result.selection.schemaVersion,
+            id: result.selection.id,
+            address: result.selection.address,
+            scope: result.selection.scope,
+            start: result.selection.start,
+            end: result.selection.end,
+          },
+        };
     const content =
       format === "json"
-        ? JSON.stringify(result, null, 2)
+        ? JSON.stringify(exportValue, null, 2)
         : [
             [
               "kind",
@@ -251,8 +356,12 @@ export function EndpointsPage({
               "",
               "",
               "",
-              result.selection.configurationFingerprint,
-              result.selection.trafficContract,
+              configurationAvailable
+                ? result.selection.configurationFingerprint
+                : "unavailable",
+              configurationAvailable
+                ? result.selection.trafficContract
+                : "unavailable",
               result.capturedAt,
               result.identityAvailable ? "available" : "unavailable",
               result.observationState,
@@ -404,6 +513,9 @@ export function EndpointsPage({
               client={client}
               live={live}
               local={diagramPeers}
+              start={input.start}
+              end={input.end}
+              summaryIndexes={suggestionSummaryIndexes}
               required
             />
           </label>
@@ -411,10 +523,10 @@ export function EndpointsPage({
         <div className="atlas-field-stack">
           <RoutingScopeSelect
             showLabel
-            required
-            label="Verified routing scope"
+            label="Routing scope (optional)"
+            autoSelectSingle={false}
             value={scope}
-            onChange={setScope}
+            onChange={onScopeChange}
             state={scopes}
             onRetry={scopes.retry}
           />
@@ -431,7 +543,6 @@ export function EndpointsPage({
                 setStart(e.target.value);
                 setStartEdited(true);
               }}
-              required
             />
           </label>
         </div>
@@ -476,9 +587,13 @@ export function EndpointsPage({
         <button
           type="submit"
           className="atlas-btn-primary"
-          disabled={!live || loading}
+          disabled={!live || loading || discovering}
         >
-          {loading ? "Searching…" : "Investigate"}
+          {discovering
+            ? "Finding scopes…"
+            : loading
+              ? "Searching…"
+              : "Investigate"}
         </button>
         {loading && (
           <button
@@ -491,6 +606,29 @@ export function EndpointsPage({
         )}
       </form>
       {error && <p role="alert">{error}</p>}
+      {scopeCandidates.length > 0 && (
+        <section aria-label="Visible endpoint scopes">
+          <h2>Choose a visible routing scope</h2>
+          {scopeCandidates.map((candidate) => (
+            <button
+              type="button"
+              className="atlas-button"
+              key={candidate.scope}
+              onClick={() => {
+                setScope(candidate.scope);
+                setScopeCandidates([]);
+                void run({ ...input, scope: candidate.scope });
+              }}
+            >
+              {candidate.scope}
+              {candidate.cluster ? ` · ${candidate.cluster}` : ""}
+              {candidate.lastSeen
+                ? ` · last seen ${new Date(candidate.lastSeen * 1000).toISOString()}`
+                : ""}
+            </button>
+          ))}
+        </section>
+      )}
       {result && (
         <section aria-label="Endpoint results">
           <div aria-label="Endpoint result downloads">
@@ -506,6 +644,12 @@ export function EndpointsPage({
             <strong>{result.selection.scope}</strong>. Captured{" "}
             {new Date(result.capturedAt * 1000).toISOString()}.
           </p>
+          {result.configurationState === "unavailable" && (
+            <p role="status">
+              Summary configuration is unavailable. Identity evidence is shown,
+              while conversation and protocol evidence remain unavailable.
+            </p>
+          )}
           {result.warnings.map((warning, i) => (
             <p role="note" key={i}>
               {warning}
@@ -529,27 +673,29 @@ export function EndpointsPage({
             Directional byte and packet counters are shown per summary observer
             and are not combined across observers.
           </p>
-          <nav
-            className="atlas-protocol-drillins"
-            aria-label="Protocol analysis"
-            data-testid="endpoint-protocol-drillins"
-          >
-            <span className="atlas-protocol-drillins-label">Protocols</span>
-            {endpointProtocolLinks({
-              address: result.selection.address,
-              scope: result.selection.scope,
-              earliest: result.selection.start,
-              latest: result.selection.end,
-            }).map((item) => (
-              <a
-                key={item.lens}
-                className="atlas-protocol-pill"
-                href={item.href}
-              >
-                {item.label}
-              </a>
-            ))}
-          </nav>
+          {result.configurationState !== "unavailable" && (
+            <nav
+              className="atlas-protocol-drillins"
+              aria-label="Protocol analysis"
+              data-testid="endpoint-protocol-drillins"
+            >
+              <span className="atlas-protocol-drillins-label">Protocols</span>
+              {endpointProtocolLinks({
+                address: result.selection.address,
+                scope: result.selection.scope,
+                earliest: result.selection.start,
+                latest: result.selection.end,
+              }).map((item) => (
+                <a
+                  key={item.lens}
+                  className="atlas-protocol-pill"
+                  href={item.href}
+                >
+                  {item.label}
+                </a>
+              ))}
+            </nav>
+          )}
           {!result.identityAvailable ? (
             <p role="status">
               Identity history is unavailable; this endpoint remains identified
@@ -702,8 +848,10 @@ export function EndpointsPage({
           </div>
           {result.conversations.length === 0 && (
             <p>
-              No conversations were observed in this window. Optional DNS
-              evidence may still be available.
+              {result.conversationState === "incomplete"
+                ? "No matching conversation summaries were returned. Coverage is incomplete for this window."
+                : "No conversations were observed in this window."}{" "}
+              Optional DNS evidence may still be available.
             </p>
           )}
           {result.observations.length > 0 && (
@@ -766,7 +914,8 @@ export function EndpointsPage({
               Conversation summaries remain available.
             </p>
           )}
-          {renderEvidence?.(endpointEvidenceSelection(result))}
+          {result.configurationState !== "unavailable" &&
+            renderEvidence?.(endpointEvidenceSelection(result))}
           <button type="button" onClick={() => history.back()}>
             Back
           </button>

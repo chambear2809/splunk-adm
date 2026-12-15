@@ -144,6 +144,7 @@ describe("EndpointsLazyPage and MapDnsLazyInspection", () => {
     const loading = loadSplunkEndpoints();
     const host = (globalThis as Runtime).__AtlasEndpointsHost!;
     expect(Object.isFrozen(host)).toBe(true);
+    expect(host.evidence.LEADING_COLON_IPV6).toEqual(expect.any(RegExp));
     expect(host.assetVersion).toBe("e".repeat(24));
     expect(host.thousandEyes.ThousandEyesLazyInspection).toBeTypeOf("function");
     expect(host.ecosystem.LazyEcosystemEvidencePanel).toBeTypeOf("function");

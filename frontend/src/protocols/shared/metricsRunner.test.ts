@@ -29,6 +29,65 @@ const PROFILE: BaseProtocolProfile = {
 };
 
 describe("metricsRunner bounded | mstats contract", () => {
+  it("withholds both metrics summaries and trends when rotation settings conflict", async () => {
+    const search = vi.fn();
+    const options = {
+      lens: "interface_health" as const,
+      profile: { ...PROFILE, rotationPolicyConflict: true as const },
+      metrics: [
+        {
+          metric: "sc4snmp.IF-MIB.ifInErrors",
+          agg: "rate" as const,
+          alias: "in_errors",
+        },
+      ],
+      dimensions: ["host"],
+      earliest: NOW - 3600,
+      latest: NOW,
+      signal: new AbortController().signal,
+    };
+    for (const result of [
+      await runBoundedMetricsSummary({ search }, options),
+      await runBoundedMetricsTrend(
+        { search },
+        { ...options, entityField: "host", entityValues: ["leaf-01"] },
+      ),
+    ]) {
+      expect(result.outcome.state).toBe("unavailable");
+      expect(result.outcome.detail).toMatch(/settings changed/);
+      expect(result.rows).toEqual([]);
+    }
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("withholds warning-only metric results", async () => {
+    const result = await runBoundedMetricsSummary(
+      {
+        search: async () => ({
+          rows: [{ host: "leaf-01" }],
+          errors: [],
+          warnings: ["incomplete"],
+        }),
+      },
+      {
+        lens: "interface_health",
+        profile: PROFILE,
+        metrics: [
+          {
+            metric: "sc4snmp.IF-MIB.ifInErrors",
+            agg: "rate",
+            alias: "in_errors",
+          },
+        ],
+        dimensions: ["host"],
+        earliest: NOW - 60,
+        latest: NOW,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(result.outcome.state).toBe("unavailable");
+    expect(result.rows).toEqual([]);
+  });
   it("quotes hyphenated metric names, omits span in summary SPL, and ranks before head", () => {
     const spl = buildBoundedMstatsSummarySpl({
       lens: "interface_health",
@@ -550,7 +609,7 @@ describe("metricsRunner bounded | mstats contract", () => {
           return Promise.resolve({ rows: [], warnings: [], errors: [] });
         }),
       };
-      const fallbackComplete = await runBoundedMetricsSummary(noRestCapClient, {
+      const unconfirmed = await runBoundedMetricsSummary(noRestCapClient, {
         lens: "interface_health",
         profile: { ...PROFILE, index: "rest_restricted_metrics" },
         metrics: [
@@ -565,7 +624,7 @@ describe("metricsRunner bounded | mstats contract", () => {
         latest: NOW,
         signal: new AbortController().signal,
       });
-      expect(fallbackComplete.outcome.state).toBe("complete");
+      expect(unconfirmed.outcome.state).toBe("unavailable");
     } finally {
       resetMetricsIndexVisibilityCache();
     }

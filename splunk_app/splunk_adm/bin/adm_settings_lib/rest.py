@@ -10,6 +10,7 @@ from adm_platform_lib.version import (  # noqa: F401
 )
 
 from . import SettingsError, SettingsService, canonical, digest
+from adm_preparation_lib.bootstrap import parse_preparation_config
 
 APP = "/servicesNS/nobody/splunk_adm"
 COLLECTION = APP + "/storage/collections/data/adm_deployment_settings"
@@ -64,6 +65,33 @@ class SplunkStore:
                 503, "unavailable", "Splunk settings response exceeds size limit."
             )
         return json.loads(data)
+
+    def preparation_grant(self):
+        """Read the explicit installation grant, failing closed on bad config."""
+        try:
+            value = content(
+                self.request(
+                    "GET",
+                    APP + "/configs/conf-adm_settings/preparation",
+                    query={"output_mode": "json"},
+                )
+            )
+            parsed = parse_preparation_config(value)
+            return {
+                "enabled": parsed["enabled"],
+                "indexes": parsed["indexes"],
+                "jobs": parsed["jobs"],
+                "serverSeconds": parsed["server_seconds"],
+                "maxJobs": parsed["max_jobs"],
+            }
+        except (TypeError, ValueError, SettingsError):
+            return {
+                "enabled": False,
+                "indexes": [],
+                "jobs": [],
+                "serverSeconds": 1,
+                "maxJobs": 1,
+            }
 
     def scan(self, limit):
         if type(limit) is not int or not 1 <= limit <= MAX_SCAN_LIMIT:
@@ -204,7 +232,9 @@ class SplunkStore:
         )
         if not cloud:
             cohosted = status.get("cohosted")
-            service = cohosted.get("serviceInfo") if isinstance(cohosted, dict) else None
+            service = (
+                cohosted.get("serviceInfo") if isinstance(cohosted, dict) else None
+            )
             if (
                 not isinstance(cohosted, dict)
                 or cohosted.get("status") != "ready"
@@ -431,6 +461,8 @@ def handle_request(request, store, source_ids):
         result = service.write(payload)
     else:
         result = service.read()
+    if authorized:
+        result["preparationGrant"] = store.preparation_grant()
     # A full immutable history remains readable, but does not advertise a new
     # write. POST is intentionally evaluated by SettingsService first so an
     # exact retry can still resolve an operation occupying the final slot.

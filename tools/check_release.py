@@ -142,10 +142,20 @@ ADMIN_ACL = "read:[admin,sc_admin],write:[admin,sc_admin]"
 ADMIN_ONLY_METADATA = frozenset(
     {
         "savedsearches",
+        "alert_actions/adm_inventory_renewal",
+        "alert_actions/adm_prepare_sources",
         "alert_actions/adm_recovery",
         "adm_recovery",
         "alert_actions/adm_dependency_watch",
         "adm_dependency_watch",
+        "collections/adm_dependency_alert_grant",
+        "transforms/adm_dependency_alert_grant",
+        "collections/adm_inventory_authorities",
+        "transforms/adm_inventory_authorities",
+        "collections/adm_inventory_decisions",
+        "transforms/adm_inventory_decisions",
+        "transforms/adm_preparation_claims",
+        "collections/adm_preparation_claims",
         "collections/adm_recovery_state",
         "collections/adm_recovery_audit",
         "transforms/adm_recovery_state",
@@ -320,6 +330,17 @@ BUNDLED_RUNTIME_FILES = frozenset(
         *SETTINGS_RUNTIME_FILES,
         *QUALIFIED_RUNTIME_FILES,
         *COLLABORATION_RUNTIME_FILES,
+        "splunk_adm/bin/adm_platform_lib/__init__.py",
+        "splunk_adm/bin/adm_platform_lib/version.py",
+        "splunk_adm/bin/adm_inventory_renewal.py",
+        "splunk_adm/bin/adm_prepare_sources.py",
+        "splunk_adm/bin/adm_preparation_lib/__init__.py",
+        "splunk_adm/bin/adm_preparation_lib/bootstrap.py",
+        "splunk_adm/bin/adm_inventory_lib/journal.py",
+        "splunk_adm/bin/adm_inventory_reconciliation.py",
+        "splunk_adm/bin/adm_inventory_lib/__init__.py",
+        "splunk_adm/bin/adm_inventory_lib/reconcile.py",
+        "splunk_adm/bin/adm_inventory_lib/search.py",
         "splunk_adm/bin/adm_recovery.py",
         "splunk_adm/bin/adm_recovery_lib/__init__.py",
         "splunk_adm/bin/adm_recovery_lib/core.py",
@@ -601,6 +622,7 @@ def _check_cases_contract(files, rest, web):
         or set(rest.sections())
         != {
             "script:adm_deployment_settings",
+            "script:adm_inventory_reconciliation",
             stanza,
             "script:adm_dependency_monitoring",
             "script:adm_collaboration",
@@ -911,6 +933,35 @@ def _check_settings_contract(files: dict[str, bytes], registry: bytes) -> None:
     ] != [stanza]:
         raise ValueError("settings endpoint must have one unambiguous registration")
     web = _packaged_config(files, "default/web.conf")
+    inventory_registration = {
+        "match": "/adm/inventory-reconciliation",
+        "script": "adm_inventory_reconciliation.py",
+        "scripttype": "persist",
+        "handler": "adm_inventory_reconciliation.InventoryReconciliationHandler",
+        "python.version": "python3",
+        "python.required": "3.13",
+        "requireauthentication": "true",
+        "capability": "admin_all_objects",
+        "output_modes": "json",
+        "passpayload": "true",
+        "passsession": "true",
+        "passsystemauth": "false",
+    }
+    if (
+        not rest.has_section("script:adm_inventory_reconciliation")
+        or dict(rest["script:adm_inventory_reconciliation"]) != inventory_registration
+    ):
+        raise ValueError(
+            "inventory registration requires the authenticated administrator handler"
+        )
+    inventory_exposure = "expose:adm_inventory_reconciliation"
+    if not web.has_section(inventory_exposure) or dict(web[inventory_exposure]) != {
+        "pattern": "adm/inventory-reconciliation",
+        "methods": "POST",
+    }:
+        raise ValueError(
+            "inventory preview must use only the authenticated POST exposure"
+        )
     case_exposures = _check_cases_contract(files, rest, web)
     baseline_exposures = _check_baselines_contract(files, rest, web)
     collaboration_exposures = _check_collaboration_contract(files, rest, web)
@@ -937,7 +988,7 @@ def _check_settings_contract(files: dict[str, bytes], registry: bytes) -> None:
         != "configs/v1/conftypes/macros/stanzas:get"
         or web.get(macro_read, "methods", fallback="") != "POST"
         or set(web.sections())
-        != {exposure, macro_read}
+        != {exposure, macro_read, inventory_exposure}
         | case_exposures
         | baseline_exposures
         | collaboration_exposures
@@ -1947,7 +1998,26 @@ def _required_files(files: dict[str, bytes], version: str, registry: bytes) -> N
         raise ValueError(
             "adm_recovery alert registration must reference shipped adm_recovery.py"
         )
-    if set(actions.sections()) != {"adm_recovery", "adm_dependency_watch"}:
+    for action in ("adm_prepare_sources", "adm_inventory_renewal"):
+        registration = actions[action] if actions.has_section(action) else {}
+        if any(
+            registration.get(k) != v
+            for k, v in {
+                "alert.execute.cmd": action + ".py",
+                "is_custom": "1",
+                "payload_format": "json",
+                "passsystemauth": "false",
+                "python.version": "python3",
+                "python.required": "3.13",
+            }.items()
+        ):
+            raise ValueError("automation schedule requires its owner-session action")
+    if set(actions.sections()) != {
+        "adm_recovery",
+        "adm_dependency_watch",
+        "adm_inventory_renewal",
+        "adm_prepare_sources",
+    }:
         raise ValueError("packaged alert_actions.conf contains unreviewed stanzas")
     if not files[entrypoint].startswith(b"#!"):
         raise ValueError("shipped adm_recovery.py is not an executable script")

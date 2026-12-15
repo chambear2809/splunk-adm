@@ -27,6 +27,7 @@ import type { ImpactPlanningProps } from "./maintenance/ImpactMaintenancePlanner
 import type { BaselineRepository, DependencySource } from "./drift/client";
 import type { CaseClient, CaseWindow } from "./investigations/caseClient";
 import { CaseError } from "./investigations/caseClient";
+import { readIndexedImport } from "./businessServices/indexedImport";
 
 export type JourneyEvidenceProps =
   | {
@@ -39,6 +40,7 @@ export type JourneyEvidenceProps =
   | { kind: "ownershipImport" }
   | {
       kind: "ownership";
+      client?: import("./data/searchClient").SearchClient;
       initiallyOpen?: boolean;
       onClose?: () => void;
       graph?: Graph;
@@ -114,6 +116,7 @@ export function loadJourneyUi(): Promise<OptionalUi> {
         glossary: Object.freeze({ handoffShort }),
         impact: Object.freeze({ appsOf }),
         caseClient: Object.freeze({ CaseError }),
+        businessServices: Object.freeze({ readIndexedImport }),
       }),
     });
   pending = loadVersionedAssetPair({

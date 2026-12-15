@@ -106,9 +106,39 @@ export function namedAttentionVerdict(
   return `${titles.length} of ${checkedCount} checked lenses need attention: ${named}.`;
 }
 
+export function hubSummaryVerdict(
+  summaries: readonly ProtocolLensSummary[],
+  attentionTitles: readonly string[],
+  configuredCount: number,
+): string {
+  if (attentionTitles.length)
+    return namedAttentionVerdict(attentionTitles, summaries.length);
+  const allHealthy =
+    summaries.length > 0 &&
+    summaries.every(
+      (item) => item.status === "ok" || item.status === "none_observed",
+    );
+  if (allHealthy)
+    return summaries.some((item) => item.status === "ok")
+      ? summaries.length + " checked lenses reported no active exceptions."
+      : summaries.length + " checked lenses observed no matching activity.";
+  if (summaries.length > 0)
+    return (
+      summaries.length + " checked lenses have incomplete or unknown coverage."
+    );
+  return configuredCount > 0
+    ? "Choose a lens below or run Check all."
+    : "No protocol profiles configured yet.";
+}
+
 function defaultWindow() {
   const latest = Math.floor(Date.now() / 1000);
   return { earliest: latest - 900, latest };
+}
+
+export function hubSearchWindow(earliest?: number, latest?: number) {
+  if (earliest === undefined || latest === undefined) return defaultWindow();
+  return { earliest: Math.max(earliest, latest - MAX_WINDOW_SECONDS), latest };
 }
 
 function writeProtocolParams(parsed: ParsedProtocolLink) {
@@ -292,11 +322,22 @@ export function ProtocolsPage({
   const [hubFilter, setHubFilter] = useState<"all" | "configured">("all");
 
   useEffect(() => {
+    setSummaries({});
+    setTrafficMix(undefined);
+    setCheckingAll(false);
+    setLoadingMix(false);
     return () => {
       checkAbort.current?.abort();
       mixAbort.current?.abort();
     };
-  }, []);
+  }, [
+    client,
+    live,
+    config.fingerprint,
+    params.scope,
+    params.earliest,
+    params.latest,
+  ]);
 
   useEffect(() => {
     if (!live) {
@@ -370,31 +411,22 @@ export function ProtocolsPage({
   const configuredByLens = useMemo(() => {
     const counts = new Map<ProtocolLensId, number>();
     for (const profile of config.profiles) {
+      if (profile.scope !== (params.scope ?? scopes[0])) continue;
       counts.set(profile.lens, (counts.get(profile.lens) ?? 0) + 1);
     }
     return counts;
-  }, [config.profiles]);
+  }, [config.profiles, params.scope, scopes]);
 
   const openLens = useCallback(
     (lensId: ProtocolLensId) => {
       checkAbort.current?.abort();
       mixAbort.current?.abort();
       setLinkError(undefined);
-      const rawWin =
-        params.earliest && params.latest
-          ? { earliest: params.earliest, latest: params.latest }
-          : defaultWindow();
-      // Always reset to bounded 1-hour event window when opening a lens so a
-      // 7-day metrics window can never spill into an event-backed lens.
-      const clampedEarliest = Math.max(
-        rawWin.earliest,
-        rawWin.latest - MAX_WINDOW_SECONDS,
-      );
+      const win = hubSearchWindow(params.earliest, params.latest);
       const next: ParsedProtocolLink = {
         lens: lensId,
         scope: params.scope ?? scopes[0],
-        earliest: clampedEarliest,
-        latest: rawWin.latest,
+        ...win,
         view: "overview",
       };
       setParams(next);
@@ -416,7 +448,7 @@ export function ProtocolsPage({
     if (!client || !live || loadingMix) return;
     const scope = params.scope ?? scopes[0];
     if (!scope) return;
-    const win = defaultWindow();
+    const win = hubSearchWindow(params.earliest, params.latest);
     mixAbort.current?.abort();
     const controller = new AbortController();
     mixAbort.current = controller;
@@ -433,19 +465,32 @@ export function ProtocolsPage({
     } catch {
       /* Aborted or handled by loadProtocolTrafficMix. */
     } finally {
-      if (mixAbort.current === controller) mixAbort.current = null;
-      setLoadingMix(false);
+      if (mixAbort.current === controller) {
+        mixAbort.current = null;
+        setLoadingMix(false);
+      }
     }
-  }, [client, config, live, loadingMix, params.scope, scopes]);
+  }, [
+    client,
+    config,
+    live,
+    loadingMix,
+    params.scope,
+    params.earliest,
+    params.latest,
+    scopes,
+  ]);
 
   /** Explicit operator action: runs configured lens summaries one at a time. */
   const handleCheckAll = useCallback(async () => {
     if (!client || !live || checkingAll) return;
     const scope = params.scope ?? scopes[0];
     if (!scope) return;
-    const win = defaultWindow();
+    const win = hubSearchWindow(params.earliest, params.latest);
     const controller = new AbortController();
     checkAbort.current = controller;
+    setSummaries({});
+    setTrafficMix(undefined);
     setCheckingAll(true);
     try {
       if (selectTrafficMixIndex(config, scope, win)) {
@@ -511,8 +556,10 @@ export function ProtocolsPage({
         }
       }
     } finally {
-      if (checkAbort.current === controller) checkAbort.current = null;
-      setCheckingAll(false);
+      if (checkAbort.current === controller) {
+        checkAbort.current = null;
+        setCheckingAll(false);
+      }
     }
   }, [
     checkingAll,
@@ -521,6 +568,8 @@ export function ProtocolsPage({
     configuredByLens,
     live,
     params.scope,
+    params.earliest,
+    params.latest,
     scopes,
   ]);
 
@@ -558,8 +607,21 @@ export function ProtocolsPage({
     }
     if (lensComponent && (configState !== "loading" || configLoadedOnce)) {
       const Lens = lensComponent;
+      const lensRenderKey = JSON.stringify([
+        live,
+        configRevision,
+        config.fingerprint,
+        activeLens.id,
+        activeScope,
+        win.earliest,
+        win.latest,
+        params.windowMode ?? "",
+        params.filter ?? null,
+        params.extraMetrics ?? [],
+      ]);
       return (
         <Lens
+          key={lensRenderKey}
           client={client}
           live={live}
           timezone={timezone}
@@ -643,17 +705,13 @@ export function ProtocolsPage({
     : sortHubLenses(PROTOCOL_LENSES, configuredByLens, summaries);
 
   const hubVerdict =
-    attentionCount > 0 ? (
-      namedAttentionVerdict(attentionTitles, checkedSummaries.length)
-    ) : checkedSummaries.length > 0 ? (
-      `${checkedSummaries.length} checked lenses reported no active exceptions.`
-    ) : configuredCount > 0 ? (
-      `Choose a lens below or run Check all.`
-    ) : (
+    configuredCount === 0 ? (
       <>
-        No protocol profiles configured yet — open Multicast below or add
-        profiles in <a href={pageURL("setup")}>Admin → Setup</a>.
+        No protocol profiles configured for this scope. Open Multicast below or
+        add profiles in <a href={pageURL("setup")}>Admin → Setup</a>.
       </>
+    ) : (
+      hubSummaryVerdict(checkedSummaries, attentionTitles, configuredCount)
     );
 
   const showMulticast = hubLensVisible({
@@ -747,7 +805,9 @@ export function ProtocolsPage({
         <StatusChip
           status={hubStatus}
           label={
-            hubStatus === "unknown" && configuredCount > 0
+            hubStatus === "unknown" &&
+            configuredCount > 0 &&
+            checkedSummaries.length === 0
               ? "Not checked"
               : undefined
           }

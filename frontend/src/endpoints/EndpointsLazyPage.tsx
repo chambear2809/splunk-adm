@@ -16,6 +16,7 @@ import {
 import { indexNames, validateIndexName } from "../data/deploymentHealth";
 import {
   EVIDENCE_LIMITS,
+  LEADING_COLON_IPV6,
   fingerprint,
   isObject,
   literal,
@@ -100,6 +101,7 @@ export function loadEndpointsUi(): Promise<EndpointsUi> {
         deploymentHealth: Object.freeze({ indexNames, validateIndexName }),
         evidence: Object.freeze({
           EVIDENCE_LIMITS,
+          LEADING_COLON_IPV6,
           fingerprint,
           isObject,
           literal,

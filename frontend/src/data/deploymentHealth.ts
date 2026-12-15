@@ -85,6 +85,15 @@ export interface DeploymentSnapshot {
   canRetry?: boolean;
   writeUnavailableReason?: string;
   error?: string;
+  /** Explicit operator-approved bounds for first-use preparation. */
+  preparationGrant?: PreparationGrant;
+}
+export interface PreparationGrant {
+  enabled: boolean;
+  indexes: string[];
+  jobs: string[];
+  serverSeconds: number;
+  maxJobs: number;
 }
 export interface DeploymentClient {
   read(signal?: AbortSignal): Promise<DeploymentSnapshot>;

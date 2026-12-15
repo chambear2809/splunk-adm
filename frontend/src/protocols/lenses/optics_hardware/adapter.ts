@@ -2800,6 +2800,7 @@ export async function investigateOpticsHardware(
     request.scope,
     request.earliest,
     request.latest,
+    request.windowMode,
   );
   if (!scoped.length) {
     return {
@@ -2834,6 +2835,7 @@ export async function investigateOpticsHardware(
     const allKinds = new Set<OpticsHardwareConcreteKind>();
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveOpticsHardwareThresholds(profile);
       const kinds = resolveOpticsSourcesForProfile(thresholds);
@@ -2849,8 +2851,8 @@ export async function investigateOpticsHardware(
               runBoundedMetricsSummary(client, {
                 ...buildOpticsSc4snmpSensorSummaryOptions({
                   profile,
-                  earliest: request.earliest,
-                  latest: request.latest,
+                  earliest: profileRequest.earliest,
+                  latest: profileRequest.latest,
                   filter: request.filter,
                   maxRows: 256,
                 }),
@@ -2860,8 +2862,8 @@ export async function investigateOpticsHardware(
               runBoundedMetricsSummary(client, {
                 ...buildOpticsSc4snmpSensorSummaryOptions({
                   profile,
-                  earliest: request.earliest,
-                  latest: request.latest,
+                  earliest: profileRequest.earliest,
+                  latest: profileRequest.latest,
                   filter: request.filter,
                   maxRows: 256,
                   ciscoEntityMib: true,
@@ -2872,8 +2874,8 @@ export async function investigateOpticsHardware(
               runBoundedMetricsSummary(client, {
                 ...buildOpticsSc4snmpChassisSummaryOptions({
                   profile,
-                  earliest: request.earliest,
-                  latest: request.latest,
+                  earliest: profileRequest.earliest,
+                  latest: profileRequest.latest,
                   filter: request.filter,
                   maxRows: 256,
                 }),
@@ -2914,8 +2916,8 @@ export async function investigateOpticsHardware(
                 runBoundedMetricsSummary(client, {
                   ...buildOpticsSc4snmpSensorSummaryOptions({
                     profile,
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     filter: request.filter,
                     maxRows: 256,
                     rankOrder: "desc",
@@ -2935,8 +2937,8 @@ export async function investigateOpticsHardware(
                 runBoundedMetricsSummary(client, {
                   ...buildOpticsSc4snmpSensorSummaryOptions({
                     profile,
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     filter: request.filter,
                     maxRows: 256,
                     ciscoEntityMib: true,
@@ -2993,8 +2995,8 @@ export async function investigateOpticsHardware(
                   ...buildOpticsSc4snmpTrendOptions({
                     profile,
                     entityValues: topHosts,
-                    earliest: request.earliest,
-                    latest: request.latest,
+                    earliest: profileRequest.earliest,
+                    latest: profileRequest.latest,
                     maxRows: 256,
                   }),
                   signal,
@@ -3030,8 +3032,8 @@ export async function investigateOpticsHardware(
               lens: "optics_hardware",
               profile,
               spl,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               signal,
               keySuffix: "meraki_optics",
             });
@@ -3059,8 +3061,8 @@ export async function investigateOpticsHardware(
               lens: "optics_hardware",
               profile,
               spl,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               signal,
               keySuffix: "catalyst_health",
             });
@@ -3099,8 +3101,8 @@ export async function investigateOpticsHardware(
               lens: "optics_hardware",
               profile,
               spl,
-              earliest: request.earliest,
-              latest: request.latest,
+              earliest: profileRequest.earliest,
+              latest: profileRequest.latest,
               signal,
               keySuffix: "arista_dom",
             });

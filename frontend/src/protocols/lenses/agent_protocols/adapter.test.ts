@@ -83,6 +83,65 @@ describe("agent_protocols contract", () => {
     expect(spl).not.toMatch(/\b_raw\b/);
   });
 
+  it("dispatches adjacent rotations with one exclusive boundary and rejects gaps", async () => {
+    const split = EARLIEST + 250;
+    const profile = makeProfile({ extra: { sourceKind: "otel_traces" } });
+    const before = { ...profile, id: "before", validUntil: split };
+    const after = { ...profile, id: "after", validFrom: split };
+    const search = vi.fn<SearchClient["search"]>().mockResolvedValue({
+      rows: [{ "service.name": "shop", "server.address": "api.internal" }],
+      warnings: [],
+      errors: [],
+    });
+    async function investigate(profiles: BaseProtocolProfile[]) {
+      return investigateAgentProtocols(
+        { search },
+        makeRequest(),
+        makeConfig(profiles),
+        new AbortController().signal,
+        { skipConfigRecheck: true },
+      );
+    }
+    await investigate([before, after]);
+    expect(
+      search.mock.calls.map(([job]) => [job.earliest, job.latest]),
+    ).toEqual([
+      [String(EARLIEST), String(split)],
+      [String(split), String(LATEST)],
+    ]);
+    search.mockClear();
+    const gap = await investigate([before, { ...after, validFrom: split + 1 }]);
+    expect(search).not.toHaveBeenCalled();
+    expect(
+      gap.outcomes.every((outcome) => outcome.state === "unavailable"),
+    ).toBe(true);
+  });
+
+  it("fails closed when adjacent profiles change attention policy", async () => {
+    const split = EARLIEST + 250;
+    const before = makeProfile({
+      id: "before-policy",
+      validUntil: split,
+      extra: { sourceKind: "otel_traces", latencyWarnMs: 1000 },
+    });
+    const after = makeProfile({
+      id: "after-policy",
+      validFrom: split,
+      extra: { sourceKind: "otel_traces", latencyWarnMs: 5000 },
+    });
+    const search = vi.fn<SearchClient["search"]>();
+    const result = await investigateAgentProtocols(
+      { search },
+      makeRequest(),
+      makeConfig([before, after]),
+      new AbortController().signal,
+      { skipConfigRecheck: true },
+    );
+    expect(result.verdictStatus).toBe("unknown");
+    expect(result.coverageLabel).toBe("Incompatible policy");
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it("fails closed when no profile is configured", async () => {
     const empty = emptyAgentProtocolsResult("shop-prod", true);
     expect(empty.verdictStatus).toBe("not_covered");

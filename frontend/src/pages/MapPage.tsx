@@ -1221,6 +1221,7 @@ function StandardMapPage({
             moreTrigger.current?.focus();
           }}
           kind="ownership"
+          client={mode === "live" ? client : undefined}
           graph={graph}
           unavailableReason={ownershipUnavailable}
         />

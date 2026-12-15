@@ -1923,7 +1923,10 @@ export function buildEnterpriseL7Analysis(options: {
   let verdict: string;
   let verdictStatus: ProtocolStatus;
 
-  if (flaggedRows.length > 0) {
+  if (rows.length === 0) {
+    verdict = "No Enterprise L7 observations were returned for this window.";
+    verdictStatus = "none_observed";
+  } else if (flaggedRows.length > 0) {
     const lead = flaggedRows[0];
     verdict = `${flaggedRows.length} of ${rows.length} ${rows.length === 1 ? "service needs" : "services need"} attention: ${lead.protocol} ${lead.server} (${lead.reasons[0]}).`;
     verdictStatus = "attention";
@@ -2048,6 +2051,7 @@ export async function investigateEnterpriseL7(
     const chosenThresholds = resolveEnterpriseL7Thresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const profileThresholds = resolveEnterpriseL7Thresholds(profile);
       for (const sourcetype of profileThresholds.sourcetypes) {
@@ -2069,8 +2073,8 @@ export async function investigateEnterpriseL7(
           lens: "enterprise_l7",
           profile,
           spl,
-          earliest: request.earliest,
-          latest: request.latest,
+          earliest: profileRequest.earliest,
+          latest: profileRequest.latest,
           signal,
           keySuffix: sourcetype,
         });

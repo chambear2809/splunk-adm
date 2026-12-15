@@ -238,6 +238,17 @@ await copyPackableFile(
   "docs/operators/qualified-native-network.md",
   `${stage}/docs/operators/qualified-native-network.md`,
 );
+for (const guide of [
+  "first-use-preparation",
+  "observer-inventory",
+  "dependency-alert-grants",
+  "itsi-cmdb",
+]) {
+  await copyPackableFile(
+    `docs/operators/${guide}.md`,
+    `${stage}/docs/operators/${guide}.md`,
+  );
+}
 await copyPackableFile("LICENSE", `${stage}/LICENSE`);
 await copyPackableFile("NOTICE", `${stage}/NOTICE`);
 

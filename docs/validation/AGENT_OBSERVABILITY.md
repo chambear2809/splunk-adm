@@ -69,3 +69,37 @@ On December 8, 2026 (Eastern), a fresh lookup from the regular NetClaw deploymen
 | Map the vSphere uplink to the ACI fabric | A two-hour Cloud search on December 9 UTC returned all five ACI classes: 192 `hvsAdj`, 768 `compHpNic`, 672 `compVNic`, 192 `isisAdjEp` and 528 `coopEpRec` events. | For the ESXi host running the tested pod's VM, resolve a vmnic and its LLDP/CDP neighbor against the same observation window. Show missing links as gaps. IS-IS adjacency identifies possible spine neighbors and cannot establish the selected per-flow spine. [Source fields](../operators/ACI_VMM_ADJACENCY_CLASSES.md) |
 | Keep same-name agents separate after pod replacement | Requires two scoped test workloads with the same agent name, fresh ownership snapshots and a controlled pod replacement. | Each lookup resolves to the correct namespace and pod UID. A call in an ownership gap stays unresolved. |
 | Distinguish an APIC authorization denial from a transport failure | Requires a dedicated test identity with a known denied read operation and APIC audit or response evidence. | The trace retains the model selection and tool failure. Traffic can still reach the APIC listener. Atlas attributes the denial only when the response establishes it. |
+
+## December 14, 2026 — Cisco Validated without NAT collection
+
+The regular NetClaw deployment used the read-only inventory tool on December 14 at 11:06:10 p.m. Eastern (December 15 at 04:06:10 UTC). Splunk Cloud was running Atlas **0.10.9 build 1797103714**. The 0.10.11 candidate was tested locally. Its upload was deferred during the Splunkbase incident.
+
+| Evidence | What the run established |
+| --- | --- |
+| Agent | Cloud indexed two spans for the same trace, `select_tool gpt-5-nano` and `execute_tool aci_query_class`. The inventory query returned a leaf. Its name identifies an inventory object, not a forwarding hop. |
+| Network | The map displayed five forward and three reverse Hubble records over 91 ms. The node's Hubble observer independently showed the TCP handshake and reply on pod port 50986 and APIC port 443. |
+| NetFlow | Nine records from two exporters matched the node and APIC addresses and ports. The records are independent observations and may describe the same traffic. |
+| Correlation limit | NAT collection was intentionally disabled. Atlas showed a partial path with three gaps. The matching port and time alone cannot establish the translation, ESXi uplink, ACI leaf or spine used by the pod. |
+
+For a repeat run, select the tool span, open the Network map for its time window, and compare both traffic directions with the exporter observations. Keep the translation unconfirmed unless an authoritative source records it.
+
+### Protocol cross-check on the installed build
+
+The CV Protocols hub had seven configured lenses out of 22. **Check all** ran
+over the installed hub’s default trailing 15 minutes. The hub ignored the shorter
+window in the link. The 0.10.11 candidate corrects that behavior. These checks describe
+the scope as a whole. They do not establish a cause for the NetClaw exchange.
+
+| Lens | Installed Atlas result |
+| --- | --- |
+| Interface & Link Health | Attention on 117 of 136 interfaces, including an administratively up interface with an operationally down link. |
+| QoS/DSCP & ICMP | The 142-flow sample was capped. DSCP markings were consistent in the sample. ICMP and fabric drops lacked coverage. |
+| Blocked Traffic & Drops | One of two blocked flows had ACI attribution. |
+| HTTP & DB Transactions | Four of eight services needed attention. One TeaStore service showed HTTP 5xx responses. |
+| State-Change Timeline | 33 changes clustered on one device. |
+| Endpoint Mobility & ARP | All 12 observed endpoints were steady. ARP spikes and port flaps lacked coverage. |
+| TCP Health & TLS | NetFlow showed at least 48 pairs. The source could not establish TCP RTT or TLS posture. |
+
+The AI Agent & MCP Protocols lens had no configured profile. The two NetClaw
+spans were verified separately in Splunk Search. Fifteen lenses still need
+live source qualification for this scope.

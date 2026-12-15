@@ -2474,6 +2474,7 @@ export async function investigateFabricCongestion(
     const primaryThresholds = resolveFabricCongestionThresholds(scoped[0]);
 
     for (const profile of scoped) {
+      const profileRequest = { ...request, ...profile.selectionWindow };
       signal.throwIfAborted();
       const thresholds = resolveFabricCongestionThresholds(profile);
       const kinds = resolveSourcesForProfile(thresholds);
@@ -2511,8 +2512,8 @@ export async function investigateFabricCongestion(
             lens: "fabric_congestion",
             profile,
             spl,
-            earliest: request.earliest,
-            latest: request.latest,
+            earliest: profileRequest.earliest,
+            latest: profileRequest.latest,
             signal,
             keySuffix: kind,
           });
