@@ -1,3 +1,4 @@
+import { cloudRbacMessage } from "./cloudRbac";
 import { getDefaultFetchInit } from "@splunk/splunk-utils/fetch";
 import { createRESTURL } from "@splunk/splunk-utils/url";
 import { parseUrlState, stateParams, type UrlState } from "../app/urlState";
@@ -139,7 +140,7 @@ export class CollaborationClient {
       if (!response.ok)
         throw new CollaborationError(
           response.status === 403
-            ? "HTTP 403: Splunk Cloud did not grant the adm_investigate role. An sc_admin must create adm_investigate in Splunk Web (Settings → Roles) and assign it to this user."
+            ? cloudRbacMessage("adm_investigate")
             : object(payload) && typeof payload.error === "string"
               ? payload.error
               : `Collaboration request failed (HTTP ${response.status}).`,

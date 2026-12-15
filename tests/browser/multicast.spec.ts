@@ -111,11 +111,21 @@ test("keeps the shared Protocols navigation link isolated after Multicast edits"
   await expect
     .poll(() => new URL(page.url()).searchParams.get("mc_sender"))
     .toBe("192.0.2.21");
-  await expect(
-    page
-      .getByRole("navigation", { name: "Application Atlas" })
-      .getByRole("link", { name: "Protocols", exact: true }),
-  ).toHaveAttribute("href", /^\/protocols(\?mode=live)?$/);
+  const href = await page
+    .getByRole("navigation", { name: "Application Atlas" })
+    .getByRole("link", { name: "Protocols", exact: true })
+    .getAttribute("href");
+  const target = new URL(href!, page.url());
+  expect(target.pathname).toBe("/protocols");
+  expect(Object.fromEntries(target.searchParams)).toEqual({
+    mode: "live",
+    earliest: String(earliest),
+    latest: String(latest),
+    scope: "lab:media",
+    p_earliest: String(earliest),
+    p_latest: String(latest),
+    p_scope: "lab:media",
+  });
 });
 
 test("cancels a running investigation and discards late evidence", async ({

@@ -12,11 +12,7 @@ export function isForbiddenStatus(status: number | undefined): boolean {
 export function cloudRbacMessage(
   capability: AtlasCapability = "adm_viewer",
 ): string {
-  return (
-    `HTTP 403: Splunk Cloud did not grant the ${capability} role. An sc_admin ` +
-    `must create ${capability} in Splunk Web (Settings → Roles) and assign it ` +
-    `to this user.`
-  );
+  return `HTTP 403. You do not have permission for this request. Ask an sc_admin to check the ${capability} role and access to this resource in Splunk Web (Settings → Roles).`;
 }
 
 export function messageForHttpStatus(

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   clearRoutingScopeCache,
+  completeScopeSnapshot,
   filterScopeOptions,
   isUnlistedScope,
   loadObserverMappings,
@@ -152,4 +153,19 @@ describe("observerMappingsFromSnapshotRows", () => {
       },
     ]);
   });
+});
+
+it("never preselects a scope from incomplete search results", () => {
+  const row = { observer_kind: "cluster", observer: "demo", scope: "prod" };
+  const result = { rows: [row], errors: [], warnings: [] };
+  expect(completeScopeSnapshot(result)).toHaveLength(1);
+  for (const partial of [
+    { warnings: ["partial search"] },
+    { errors: ["job failed"] },
+    { truncated: { shown: 1, total: 2 } },
+    { rows: Array(4001).fill(row) },
+  ])
+    expect(() => completeScopeSnapshot({ ...result, ...partial })).toThrow(
+      /incomplete/,
+    );
 });

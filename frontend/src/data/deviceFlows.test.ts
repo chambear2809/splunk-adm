@@ -162,6 +162,11 @@ describe("device flows", () => {
       "| `adm_path_trace(10.1.1.1,10.1.1.2,prod)`",
     );
     expect(() => pathTraceSearch("10.1.1.1", "10.1.1.2")).toThrow(/scope/);
+    for (const invalid of ["999.0.0.1", "a.b", "1::2::3"]) {
+      expect(() => pathTraceSearch(invalid, "10.1.1.2", "prod")).toThrow(
+        /IP literals/,
+      );
+    }
     expect(() => pathTraceSearch("web01", "10.1.1.2")).toThrow();
   });
 });

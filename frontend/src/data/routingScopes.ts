@@ -4,9 +4,14 @@ import {
   type ObserverMapping,
 } from "./observerMappingClient";
 import { isImpactScope } from "../impact/url";
-import { isSearchDenied, type SearchClient } from "./searchClient";
+import {
+  isSearchDenied,
+  requireNoSearchErrors,
+  type RunResult,
+  type SearchClient,
+} from "./searchClient";
 
-export const SCOPE_SNAPSHOT_SEARCH = "`adm_scope_snapshot_read` | head 4000";
+export const SCOPE_SNAPSHOT_SEARCH = "`adm_scope_snapshot_read` | head 4001";
 
 /**
  * "mapped" accepts administrator-mapped or verified observer scopes (Impact,
@@ -135,6 +140,14 @@ export function observerMappingsFromSnapshotRows(
   return out;
 }
 
+// A partial list can make the first scope look like the only available one.
+export function completeScopeSnapshot(result: RunResult) {
+  requireNoSearchErrors(result, "Routing scope snapshot");
+  if (result.warnings.length || result.truncated || result.rows.length > 4000)
+    throw new Error("Routing scope list is incomplete. Enter a mapped scope.");
+  return observerMappingsFromSnapshotRows(result.rows);
+}
+
 export function useRoutingScopes(
   enabled: boolean,
   require: RoutingScopeRequirement = "mapped",
@@ -158,11 +171,11 @@ export function useRoutingScopes(
           search: SCOPE_SNAPSHOT_SEARCH,
           earliest: "-24h",
           latest: "now",
-          maxRows: 4000,
+          maxRows: 4001,
           allowEmpty: true,
           signal: controller.signal,
         });
-        return observerMappingsFromSnapshotRows(result.rows);
+        return completeScopeSnapshot(result);
       })
       .then((rows) => {
         if (active)

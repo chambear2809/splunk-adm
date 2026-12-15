@@ -1,3 +1,4 @@
+import { strictIp as isIpLiteral } from "../ip";
 import { pathTraceSearch } from "../data/deviceFlows";
 import {
   requireNoSearchErrors,
@@ -9,8 +10,7 @@ import { emptyTopology } from "../topology";
 import { isSafeIdentifier } from "../app/urlState";
 import { parsePathEvidenceRows, type PathEvidence } from "./pathEvidence";
 
-const IP = /^[0-9A-Fa-f:.]{2,45}$/;
-export const isIpLiteral = (s: string) => IP.test(s) && /[.:]/.test(s);
+export { isIpLiteral };
 const MAX_RESOLVE_ROWS = 64;
 const MAX_TRACE_ROWS = 2000;
 const MAX_EVIDENCE_ROWS = 32;

@@ -1,3 +1,4 @@
+import { cloudRbacMessage } from "../data/cloudRbac";
 import { entryHistories } from "./entryHistory";
 import { createFetchInit } from "@splunk/splunk-utils/fetch";
 import { createRESTURL } from "@splunk/splunk-utils/url";
@@ -256,7 +257,7 @@ export function createCaseClient(options: {
         );
       const message =
         response.status === 403
-          ? "HTTP 403: Splunk Cloud did not grant the adm_investigate role. An sc_admin must create adm_investigate in Splunk Web (Settings → Roles) and assign it to this user."
+          ? cloudRbacMessage("adm_investigate")
           : response.status === 401
             ? "You do not have permission to access this case."
             : response.status === 409

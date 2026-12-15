@@ -98,12 +98,12 @@ const client: SearchClient = {
 
 function Harness() {
   const result = usePathTrace({
-    request: { ...request, scope: "lab" },
+    request: params.has("discover") ? request : { ...request, scope: "lab" },
     demo: false,
     client,
     earliest: "-15m",
   });
-  return <TraceView request={request} result={result} />;
+  return <TraceView request={request} result={result} onRetry={result.retry} />;
 }
 
 createRoot(document.getElementById("trace-gaps-root")!).render(<Harness />);

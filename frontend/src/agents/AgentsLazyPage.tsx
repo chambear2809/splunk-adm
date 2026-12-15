@@ -1,7 +1,12 @@
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { createStaticURL } from "@splunk/splunk-utils/url";
-import { pageURL, parseUrlState, stateParams } from "../app/urlState";
+import {
+  isSafeIdentifier,
+  pageURL,
+  parseUrlState,
+  stateParams,
+} from "../app/urlState";
 import { validateIndexName } from "../data/deploymentHealth";
 import { fingerprint, isObject, literal } from "../data/evidence";
 import {
@@ -29,6 +34,18 @@ function assetUrl(file: "pages/agents.js" | "agents.css") {
   return url.href;
 }
 
+export function agentsHost(version: string) {
+  return Object.freeze({
+    assetVersion: version,
+    react: React,
+    jsxRuntime,
+    urlState: { isSafeIdentifier, pageURL, parseUrlState, stateParams },
+    deploymentHealth: { validateIndexName },
+    evidence: { fingerprint, isObject, literal },
+    searchClient: { SearchAccessDeniedError, requireNoSearchErrors },
+  });
+}
+
 export async function loadAgentsPage() {
   if (!__ADM_SPLUNK_BUILD__) return (await import("./AgentsPage")).AgentsPage;
   if (pending) return pending;
@@ -43,15 +60,7 @@ export async function loadAgentsPage() {
     );
   if (!runtime.__AtlasAgentsHost)
     Object.defineProperty(runtime, "__AtlasAgentsHost", {
-      value: Object.freeze({
-        assetVersion: version,
-        react: React,
-        jsxRuntime,
-        urlState: { pageURL, parseUrlState, stateParams },
-        deploymentHealth: { validateIndexName },
-        evidence: { fingerprint, isObject, literal },
-        searchClient: { SearchAccessDeniedError, requireNoSearchErrors },
-      }),
+      value: agentsHost(version),
     });
   pending = new Promise<typeof AgentsPage>((resolve, reject) => {
     const script = document.createElement("script");

@@ -146,7 +146,21 @@ function syncAgentsUrl(values: {
   setOrDelete("ag_trace", values.traceId);
   setOrDelete("ag_earliest", values.earliest, "-15m");
   setOrDelete("ag_latest", values.latest, "now");
+  url.searchParams.set("earliest", values.earliest.trim() || "-15m");
+  url.searchParams.set("latest", values.latest.trim() || "now");
   window.history.replaceState(null, "", url.toString());
+}
+
+/** Translate the Agents page's private query keys into Map page state. */
+export function networkMapParamsForAgents(search: string): URLSearchParams {
+  const params = new URLSearchParams(search);
+  // Preserve the agent filters so a round trip restores the investigation.
+  if (params.has("ag_earliest") || params.has("ag_latest")) {
+    params.set("earliest", params.get("ag_earliest") || "-15m");
+    params.set("latest", params.get("ag_latest") || "now");
+  }
+  params.delete("agent_mode");
+  return params;
 }
 
 function downloadBlob(filename: string, content: string, mime: string): void {
@@ -260,10 +274,9 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
-  const mapParams = new URLSearchParams(
+  const mapParams = networkMapParamsForAgents(
     typeof location === "undefined" ? "" : location.search,
   );
-  mapParams.delete("agent_mode");
   const networkMapHref = pageURL("map", mapParams);
   const onMap =
     typeof location !== "undefined" && location.pathname.endsWith("/map");
@@ -279,6 +292,8 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
     const controller = new AbortController();
     abortRef.current = controller;
     setBusy(true);
+    setLiveResult(undefined);
+    setLiveStatus("not_covered");
     setLiveError(undefined);
     setHubbleRows([]);
     setHubbleStatus("not_run");
@@ -314,6 +329,7 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
         "Agent trace search",
       );
       if (
+        traceRun.warnings.length ||
         traceRun.truncated ||
         traceRun.rows.some((row) => Number(row.adm_input_rows) > 2048)
       ) {
@@ -351,7 +367,8 @@ export function AgentsPage({ client, live, timezone }: AgentsPageProps) {
             optionalSource: "agent_obs",
             signal: controller.signal,
           });
-          aoRows = aoRun.rows;
+          requireNoSearchErrors(aoRun, "Agent observability");
+          if (!aoRun.warnings.length && !aoRun.truncated) aoRows = aoRun.rows;
         } catch {
           // Optional AO enrichment stays fail-closed without blocking OTel trace view.
           aoRows = [];

@@ -1,3 +1,4 @@
+import { strictIp } from "../ip";
 import { ifIndexOf, unnamedIfIndexLabel } from "../ifIndex";
 import type { SearchClient } from "./searchClient";
 import type { Device, TopologyIndex } from "../topology";
@@ -236,8 +237,7 @@ export function pathTraceSearch(
   dst: string,
   scope?: string,
 ): string {
-  const ip = /^[0-9A-Fa-f:.]{2,45}$/;
-  if (!ip.test(src) || !ip.test(dst))
+  if (!strictIp(src) || !strictIp(dst))
     throw new Error("Path trace search expects two IP literals.");
   if (
     !scope ||

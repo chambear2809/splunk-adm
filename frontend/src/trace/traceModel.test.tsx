@@ -114,6 +114,22 @@ describe("demo trace presentation", () => {
     expect(traceAddress("nobody", demoGraph("aci"), topo)).toBeUndefined();
   });
 
+  it("requires an explicit IP when a named endpoint has several addresses", () => {
+    const graph = demoGraph("aci");
+    const node = {
+      ...graph.nodes[0],
+      label: "multi",
+      addresses: ["10.0.0.1", "10.0.0.2"],
+    };
+    const topo = indexTopology(demoVsphereTopology());
+    expect(
+      traceAddress("multi", { ...graph, nodes: [node] }, topo),
+    ).toBeUndefined();
+    expect(traceAddress("10.0.0.2", { ...graph, nodes: [node] }, topo)).toBe(
+      "10.0.0.2",
+    );
+  });
+
   it("merges only the pair's vSphere rows into inventory", () => {
     const base = demoTopology("aci");
     expect(traceTopology(base, demoPathTraceRows())).toBe(base);

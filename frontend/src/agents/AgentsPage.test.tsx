@@ -1,7 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { flowRecordsUrl } from "./waterfall/SessionWaterfall";
-import { AgentsPage, isRelativeAgentPreset } from "./AgentsPage";
+import {
+  AgentsPage,
+  isRelativeAgentPreset,
+  networkMapParamsForAgents,
+} from "./AgentsPage";
 import { InspectorDrawer } from "./InspectorDrawer";
 
 describe("Agents workspace scaffold", () => {
@@ -56,6 +60,24 @@ describe("Agents workspace scaffold", () => {
     expect(isRelativeAgentPreset("-1h", "now")).toBe(true);
     expect(isRelativeAgentPreset("1700000000", "1700000060")).toBe(false);
     expect(isRelativeAgentPreset("-15m", "1700000060")).toBe(false);
+  });
+
+  it("carries the agent window into the Network map link", () => {
+    const params = networkMapParamsForAgents(
+      "?ag_trace=trace-1&ag_earliest=1700000000&ag_latest=1700000060&agent_mode=1",
+    );
+    expect(params.get("earliest")).toBe("1700000000");
+    expect(params.get("latest")).toBe("1700000060");
+    expect(params.get("ag_trace")).toBe("trace-1");
+    expect(params.has("agent_mode")).toBe(false);
+  });
+
+  it("replaces stale map bounds when an agent preset ends at now", () => {
+    const params = networkMapParamsForAgents(
+      "?earliest=1700000000&latest=1700000060&ag_earliest=-1h",
+    );
+    expect(params.get("earliest")).toBe("-1h");
+    expect(params.get("latest")).toBe("now");
   });
 
   it("hides earliest/latest inputs on the default live preset", () => {

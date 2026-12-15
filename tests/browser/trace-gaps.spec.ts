@@ -31,3 +31,32 @@ test("a pod pair remains partial without a time-qualified topology path", async 
 }) => {
   await expectScopedGap(page, "pod");
 });
+
+test("Retry reloads routing scopes after transient discovery failure", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/adm/observer-mapping**", (route) => {
+    attempts++;
+    return attempts === 1
+      ? route.fulfill({ status: 503, json: { error: "Unavailable" } })
+      : route.fulfill({
+          json: {
+            mappings: [
+              {
+                observer_kind: "hubble",
+                observer: "node",
+                scope: "lab",
+                mapping_status: "mapped",
+              },
+            ],
+          },
+        });
+  });
+  await page.goto("/tests/browser/trace-gaps.html?case=pod&discover");
+  await page.getByRole("button", { name: "Retry" }).click({ timeout: 5000 });
+  await expect(
+    page.getByText("Source coverage incomplete", { exact: false }).first(),
+  ).toBeVisible();
+  expect(attempts).toBe(2);
+});

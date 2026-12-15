@@ -1,3 +1,4 @@
+import { cloudRbacMessage } from "./cloudRbac";
 import { getDefaultFetchInit } from "@splunk/splunk-utils/fetch";
 import { createRESTURL } from "@splunk/splunk-utils/url";
 import {
@@ -455,7 +456,7 @@ class SetupHTTPError extends Error {
   constructor(readonly status: number) {
     super(
       status === 403
-        ? "HTTP 403: Splunk Cloud did not grant the adm_viewer role. An sc_admin must create adm_viewer in Splunk Web (Settings → Roles) and assign it to this user."
+        ? cloudRbacMessage("adm_viewer")
         : `Splunk setup request failed (HTTP ${status}).`,
     );
   }

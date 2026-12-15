@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../data/demoClient";
 import { parsePathEvidenceRows } from "./pathEvidence";
-import { assembleStandaloneResult } from "./usePathTrace";
+import { assembleStandaloneResult, mapTraceScope } from "./usePathTrace";
 
 describe("assembleStandaloneResult", () => {
   it("retains verified scope when resolved addresses omit it", () => {
@@ -92,5 +92,39 @@ describe("assembleStandaloneResult", () => {
     expect(result.trace.notes.join(" ")).toContain(
       "observation limit was reached",
     );
+  });
+});
+
+describe("mapTraceScope", () => {
+  const pair = { src: "10.0.0.1", dst: "10.0.0.2" };
+  const source = {
+    query: pair.src,
+    candidates: 1,
+    node: { ...demoGraph("aci").nodes[0], attributes: { scope: "prod" } },
+  };
+  const external = { query: pair.dst, candidates: 0 };
+  it("uses the known scope for an external IP without claiming its identity", () => {
+    expect(mapTraceScope(pair, source, external)).toBe("prod");
+    expect(
+      mapTraceScope(
+        { ...pair, scope: "prod" },
+        { ...source, node: undefined },
+        external,
+      ),
+    ).toBe("prod");
+  });
+  it("rejects conflicts, ambiguous identities and unscoped names", () => {
+    expect(() =>
+      mapTraceScope({ ...pair, scope: "other" }, source, external),
+    ).toThrow(/outside/);
+    expect(() =>
+      mapTraceScope(pair, source, { ...external, candidates: 2 }),
+    ).toThrow(/Multiple/);
+    expect(() =>
+      mapTraceScope(pair, source, { ...external, query: "controller" }),
+    ).toThrow(/verified/);
+    expect(() =>
+      mapTraceScope(pair, { ...source, node: undefined }, external),
+    ).toThrow(/Choose/);
   });
 });

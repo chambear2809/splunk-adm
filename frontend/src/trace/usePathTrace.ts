@@ -27,6 +27,7 @@ import {
 } from "./standaloneTrace";
 import { emptyTopology } from "../topology";
 import { sourceLabel } from "../glossary";
+import { singleScope, useRoutingScopes } from "../data/routingScopes";
 import { resolveTime } from "../data/timeBounds";
 import { assemblePathEvidence } from "./pathEvidence";
 import { nativeObservationHops, nativeSourceHops } from "./nativeObservations";
@@ -270,7 +271,43 @@ export function traceAddress(
   const q = query.trim();
   if (isIpLiteral(q)) return q;
   const node = resolveTraceEndpoint(q, graph, topo).node;
-  return node?.addresses?.find(isIpLiteral);
+  const addresses = [...new Set(node?.addresses?.filter(isIpLiteral))];
+  return addresses.length === 1 ? addresses[0] : undefined;
+}
+
+// External IPs may be absent from an application graph. The scoped server
+// search qualifies their observations independently of application membership.
+export function mapTraceScope(
+  pair: TraceRequest,
+  source: ReturnType<typeof resolveTraceEndpoint>,
+  target: ReturnType<typeof resolveTraceEndpoint>,
+): string {
+  const scope =
+    pair.scope ||
+    source.node?.attributes?.scope ||
+    target.node?.attributes?.scope;
+  if (!scope)
+    throw new Error("Choose a mapped routing scope for these endpoints.");
+  for (const endpoint of [source, target]) {
+    const mapped = endpoint.node?.attributes?.scope;
+    if (endpoint.candidates > 1)
+      throw new Error(
+        "Multiple identities match " +
+          endpoint.query +
+          ". Narrow the selection.",
+      );
+    if (mapped && mapped !== scope)
+      throw new Error(
+        endpoint.query + " is outside the selected routing scope.",
+      );
+    if (!mapped && !isIpLiteral(endpoint.query.trim()))
+      throw new Error(
+        "No verified routing scope for " +
+          endpoint.query +
+          ". Enter its IP address.",
+      );
+  }
+  return scope;
 }
 
 /**
@@ -307,7 +344,16 @@ export function usePathTrace({
       r.status === "loading" ? { status: "error", error: "Cancelled" } : r,
     );
   }, []);
-  const retry = useCallback(() => setNonce((n) => n + 1), []);
+  const needsScope = !!request && !request.scope && !demo && !!client;
+  const scopes = useRoutingScopes(needsScope, "mapped", undefined, client);
+  const retry = useCallback(() => {
+    if (needsScope && scopes.status === "error") scopes.retry();
+    else setNonce((n) => n + 1);
+  }, [needsScope, scopes]);
+  const requestedScope =
+    request?.scope ?? (needsScope ? singleScope(scopes, "") : undefined);
+  const loadingScope =
+    needsScope && (scopes.status === "idle" || scopes.status === "loading");
   const src = request?.src,
     dst = request?.dst;
   useEffect(() => {
@@ -321,7 +367,7 @@ export function usePathTrace({
     const done = (r: TraceResult) => {
       if (!next.signal.aborted) setResult(r);
     };
-    const pair = { src, dst, scope: request?.scope };
+    const pair = { src, dst, scope: requestedScope };
     if (!__ADM_SPLUNK_BUILD__ && demo) {
       setResult({ status: "loading" });
       void prepareDemo()
@@ -348,7 +394,7 @@ export function usePathTrace({
         );
       return () => next.abort();
     }
-    if (!client) {
+    if (!client || loadingScope) {
       setResult({ status: "waiting" });
       return () => next.abort();
     }
@@ -405,20 +451,11 @@ export function usePathTrace({
     let scope: string;
     try {
       traceWindow(String(start), String(end));
-      const source = resolveTraceEndpoint(src, graph, topo).node;
-      const target = resolveTraceEndpoint(dst, graph, topo).node;
-      const sourceScope = source?.attributes?.scope;
-      const targetScope = target?.attributes?.scope;
-      const selectedScope =
-        pair.scope ?? (sourceScope === targetScope ? sourceScope : undefined);
-      if (
-        !selectedScope ||
-        sourceScope !== selectedScope ||
-        targetScope !== selectedScope
-      )
-        throw new Error(
-          "Select endpoints in one verified routing scope before tracing.",
-        );
+      const selectedScope = mapTraceScope(
+        pair,
+        resolveTraceEndpoint(src, graph, topo),
+        resolveTraceEndpoint(dst, graph, topo),
+      );
       pathTraceSearch(a, b, selectedScope);
       scope = selectedScope;
     } catch (e) {
@@ -448,7 +485,8 @@ export function usePathTrace({
   }, [
     src,
     dst,
-    request?.scope,
+    requestedScope,
+    loadingScope,
     demo,
     client,
     graph,

@@ -1,3 +1,4 @@
+import { cloudRbacMessage } from "./cloudRbac";
 import {
   createContext,
   createElement,
@@ -117,7 +118,7 @@ export function HealthProvider({
                 typeof reason === "object" &&
                 "status" in reason &&
                 reason.status === 403
-                  ? "HTTP 403: Splunk Cloud did not grant the adm_viewer role. An sc_admin must create adm_viewer in Splunk Web (Settings → Roles) and assign it to this user."
+                  ? cloudRbacMessage("adm_viewer")
                   : "Deployment settings could not be read.",
             }))
         : {
