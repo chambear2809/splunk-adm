@@ -189,6 +189,21 @@ const configClient: EvidenceConfigClient = {
     return structuredClone(config);
   },
 };
+const splitSnapshot = fault === "split" || fault === "changed-summary";
+if (splitSnapshot) {
+  config.endpointFingerprint = (fault === "split" ? "b" : "c").repeat(64);
+  configClient.readEndpoint = async () => ({
+    fingerprint: "b".repeat(64),
+    trafficContract: 1,
+    summaryIndexes: ["adm_summary"],
+    maxAgeSeconds: 3600,
+    mappings: [],
+    identities: [],
+    identityAvailable: false,
+    dns: [],
+  });
+  if (fault === "changed-summary") config.summaryIndexes = ["other_summary"];
+}
 const client: SearchClient = {
   search: async (request) => {
     const target = window as Window & { __DNS_SEARCHES__?: string[] };
@@ -196,6 +211,24 @@ const client: SearchClient = {
     request.onLifecycle?.({ state: "creating" });
     request.onLifecycle?.({ state: "created", sid: "mock-id" });
     try {
+      if (
+        splitSnapshot &&
+        request.search.includes("adm_identity_snapshot_read")
+      )
+        return {
+          rows: [
+            {
+              row_type: "completion",
+              schema_version: 1,
+              input_count: 0,
+              output_count: 0,
+              input_capped: 0,
+              output_capped: 0,
+            },
+          ],
+          warnings: [],
+          errors: [],
+        };
       if (
         fault?.startsWith("endpoint-") &&
         request.search.includes("adm_identity_snapshot_read")

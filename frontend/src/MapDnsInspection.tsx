@@ -11,6 +11,7 @@ import {
   type EvidenceSelection,
 } from "./data/evidence";
 import {
+  bindEndpointEvidence,
   runEndpointInvestigation,
   endpointEvidenceSelection,
 } from "./data/endpointInvestigation";
@@ -193,8 +194,8 @@ export function MapDnsInspection({
         [address],
         scope,
       );
-      if (config.fingerprint !== next.configurationFingerprint)
-        throw Error("Configuration changed during evidence capture.");
+      const endpoint = next;
+      next = bindEndpointEvidence(endpoint, config);
       let verified =
         config.identityAvailable &&
         revalidatesOwner(
@@ -248,9 +249,8 @@ export function MapDnsInspection({
             ),
           );
         next = {
-          ...next,
+          ...bindEndpointEvidence(endpoint, full),
           identityAddresses,
-          configurationFingerprint: full.fingerprint,
         };
       }
       next = {

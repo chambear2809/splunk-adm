@@ -12,6 +12,7 @@ vi.mock("@splunk/splunk-utils/fetch", () => ({
     },
   }),
 }));
+import { bindEndpointEvidence } from "./endpointInvestigation";
 import { ToolkitEvidenceConfigClient } from "./evidenceConfig";
 import { defaultExpectations, type DeploymentClient } from "./deploymentHealth";
 
@@ -25,6 +26,7 @@ const catalogProfile = {
 
 function fixture({
   active = true,
+  summaryIndex = "adm_summary",
   privateShadow = false,
   duplicates = false,
   lowCap = false,
@@ -214,8 +216,9 @@ function fixture({
           .stanza;
         expect(url.searchParams.get("view")).toBe("app-merged");
         const definitions: Record<string, string> = {
-          adm_index_summary: "index=adm_summary",
-          adm_summary_index_name: "adm_summary",
+          adm_data_contract_version: "1",
+          adm_index_summary: `index=${summaryIndex}`,
+          adm_summary_index_name: summaryIndex,
           adm_index_dns_stream: placeholderIndex
             ? "index=unconfigured_dns"
             : "index=dns",
@@ -310,6 +313,50 @@ function fixture({
   };
 }
 describe("caller-context evidence configuration", () => {
+  it("binds optional evidence to the original endpoint summary and rejects changed selectors", async () => {
+    const { client } = fixture();
+    const endpoint = await client.readEndpoint();
+    const selection = {
+      schemaVersion: 1 as const,
+      workflow: "endpoint" as const,
+      selectionId: "example",
+      window: { start: 100, end: 200 },
+      scope: "prod",
+      addresses: ["10.0.0.1"],
+      contexts: [],
+      identityBasis: "Scoped address",
+      trafficContract: endpoint.trafficContract,
+      configurationFingerprint: endpoint.fingerprint,
+    };
+    const full = await client.read(
+      undefined,
+      selection.addresses,
+      selection.scope,
+    );
+    expect(full.fingerprint).not.toBe(endpoint.fingerprint);
+    expect(bindEndpointEvidence(selection, full)).toEqual({
+      ...selection,
+      configurationFingerprint: full.fingerprint,
+    });
+    expect(selection.configurationFingerprint).toBe(endpoint.fingerprint);
+    const moved = await fixture({ summaryIndex: "other_summary" }).client.read(
+      undefined,
+      selection.addresses,
+      selection.scope,
+    );
+    expect(() => bindEndpointEvidence(selection, moved)).toThrow(
+      "Configuration changed",
+    );
+    expect(() =>
+      bindEndpointEvidence(selection, { ...full, trafficContract: 2 }),
+    ).toThrow("Configuration changed");
+    expect(() =>
+      bindEndpointEvidence(selection, {
+        ...full,
+        endpointFingerprint: undefined,
+      }),
+    ).toThrow("Configuration changed");
+  });
   it("resolves ecosystem firewall sources through their own index, schema and observer kinds", async () => {
     const config = await fixture({ active: false, firewall: true }).client.read(
       undefined,

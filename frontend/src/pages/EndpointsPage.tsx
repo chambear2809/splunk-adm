@@ -10,6 +10,7 @@ import { downloadBlob } from "../download";
 import { peerEndpointUrl } from "./endpointPeerLink";
 import { pageURL, parseUrlState, stateParams } from "../app/urlState";
 import {
+  bindEndpointEvidence,
   endpointEvidenceSelection,
   discoverEndpointScopes,
   parseEndpointUrl,
@@ -72,6 +73,50 @@ function pageInitial(initial?: EndpointInput): {
     };
   }
 }
+function ScopedEvidence({
+  result,
+  source,
+  render,
+}: {
+  result: EndpointResult;
+  source: EvidenceConfigClient;
+  render: (selection: EvidenceSelection) => ReactNode;
+}) {
+  const [bound, setBound] = useState<{
+    result: EndpointResult;
+    source: EvidenceConfigClient;
+    selection?: EvidenceSelection;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const selection = endpointEvidenceSelection(result);
+    void source
+      .read(controller.signal, selection.addresses, selection.scope)
+      .then((config) => {
+        if (!controller.signal.aborted)
+          setBound({
+            result,
+            source,
+            selection: bindEndpointEvidence(selection, config),
+          });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBound({ result, source });
+      });
+    return () => controller.abort();
+  }, [result, source]);
+  if (bound?.result !== result || bound.source !== source)
+    return <p role="status">Checking optional evidence configuration…</p>;
+  return bound.selection ? (
+    render(bound.selection)
+  ) : (
+    <p role="status">
+      Optional evidence configuration changed or is unavailable. Run the
+      investigation again to retry.
+    </p>
+  );
+}
+
 export function EndpointsPage({
   initial,
   client,
@@ -922,8 +967,15 @@ export function EndpointsPage({
               Conversation summaries remain available.
             </p>
           )}
-          {result.configurationState !== "unavailable" &&
-            renderEvidence?.(endpointEvidenceSelection(result))}
+          {live &&
+            result.configurationState !== "unavailable" &&
+            renderEvidence && (
+              <ScopedEvidence
+                result={result}
+                source={configurationClient ?? evidenceConfigClient}
+                render={renderEvidence}
+              />
+            )}
           <button type="button" onClick={() => history.back()}>
             Back
           </button>

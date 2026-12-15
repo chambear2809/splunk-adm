@@ -613,6 +613,20 @@ async function readEndpointIdentityHistory(
   }
 }
 
+/** Bind the optional snapshot only if it describes the same traffic search. */
+export function bindEndpointEvidence(
+  selection: EvidenceSelection,
+  config: EvidenceConfiguration,
+): EvidenceSelection {
+  if (
+    config.trafficContract !== selection.trafficContract ||
+    (config.endpointFingerprint ?? config.fingerprint) !==
+      selection.configurationFingerprint
+  )
+    throw new Error("Configuration changed during evidence capture.");
+  return { ...selection, configurationFingerprint: config.fingerprint };
+}
+
 export function endpointEvidenceSelection(
   result: EndpointResult,
 ): EvidenceSelection {

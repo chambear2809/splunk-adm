@@ -562,6 +562,7 @@ class ThousandEyesInstalledLabTest(unittest.TestCase):
         self.assertEqual(
             {item.get("name") for item in denials},
             {
+                "investigation_capabilities",
                 "app_icon",
                 "global_web_settings",
                 "structured_data_service_limits",

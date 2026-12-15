@@ -191,6 +191,35 @@ test.describe("optional DNS and scoped endpoint investigations", () => {
       page.getByRole("table", { name: "Observed one-hop conversations" }),
     ).toContainText("198.51.100.20");
   });
+  test("binds a summary-only endpoint search to the scoped DNS configuration", async ({
+    page,
+  }) => {
+    await page.goto("/tests/browser/dns-evidence.html?fault=split");
+    await page
+      .getByRole("button", { name: "Investigate", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Inspect DNS evidence", exact: true })
+      .click();
+    await expect(
+      page.getByRole("table", { name: "DNS resolution observations" }),
+    ).toContainText("api.example.test.");
+  });
+  test("a changed summary selector keeps conversations visible and suppresses optional evidence", async ({
+    page,
+  }) => {
+    await page.goto("/tests/browser/dns-evidence.html?fault=changed-summary");
+    await page
+      .getByRole("button", { name: "Investigate", exact: true })
+      .click();
+    await expect(
+      page.getByText(/Optional evidence configuration changed/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("table", { name: "Observed one-hop conversations" }),
+    ).toContainText("198.51.100.20");
+    await expect(page.getByLabel("Scoped endpoint evidence")).toHaveCount(0);
+  });
   test("shows DNS-only root evidence and explicit protected downloads", async ({
     page,
   }) => {

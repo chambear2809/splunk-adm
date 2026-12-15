@@ -59,6 +59,11 @@ const safeSource = (stack) => {
 };
 
 const EXPECTED_METADATA_DENIALS = new Map([
+  // The endpoint viewer can search but has no adm_investigate capability.
+  [
+    "/en-US/splunkd/__raw/servicesNS/nobody/splunk_adm/adm/investigations/capabilities",
+    "investigation_capabilities",
+  ],
   [
     "/en-US/splunkd/__raw/servicesNS/nobody/splunk_adm/static/appIcon.png",
     "app_icon",
@@ -219,6 +224,16 @@ try {
   });
   page.on("response", (response) => {
     const observedPath = new URL(response.url()).pathname;
+    if (
+      EXPECTED_METADATA_DENIALS.get(observedPath) ===
+        "investigation_capabilities" &&
+      response.request().method() === "GET" &&
+      response.status() !== 403
+    )
+      pageErrors.push({
+        name: "Unexpected investigation capability response",
+        status: response.status(),
+      });
     if (observedPath.endsWith("/app/splunk_adm/pages/atlas.js")) {
       void response
         .body()
@@ -290,9 +305,12 @@ try {
   stage = "endpoint-ip";
   await page.getByLabel("IP address", { exact: true }).fill("198.51.100.20");
   stage = "endpoint-scope";
-  await page
-    .getByLabel("Verified routing scope", { exact: true })
-    .selectOption(scope);
+  const scopeInput = page.getByRole("textbox", {
+    name: "Routing scope (optional)",
+    exact: true,
+  });
+  await scopeInput.fill(scope);
+  await expect(scopeInput).toHaveValue(scope);
   stage = "endpoint-start-time";
   await page.getByLabel("Start time", { exact: true }).fill(localDate(start));
   stage = "endpoint-end-time";
@@ -305,7 +323,7 @@ try {
       .getByRole("region", { name: "Endpoint results" })
       .waitFor({ timeout: 150000 }),
     page
-      .locator('main.endpoints-page > p[role="alert"]')
+      .locator('.endpoints-page > p[role="alert"]')
       .waitFor({ timeout: 150000 })
       .then(() => {
         throw new Error("Endpoint reported an error before results.");
@@ -362,16 +380,18 @@ try {
     .getByRole("button", { name: "Inspect ThousandEyes evidence" })
     .click();
   if (mode === "not-selected") {
-    await page
-      .getByText(/ThousandEyes source not selected/)
-      .waitFor({ timeout: 60000 });
+    await expect(
+      page.locator(".thousandeyes-inspection .te-status"),
+    ).toContainText("ThousandEyes source not selected", { timeout: 60000 });
     expect(
       searchRequests.filter((item) => item.kind === "thousandeyes"),
     ).toHaveLength(0);
   } else {
-    await page
-      .getByText("Search complete: 7 returned observations.")
-      .waitFor({ timeout: 150000 });
+    await expect(
+      page.locator(".thousandeyes-inspection .te-status"),
+    ).toHaveText("Search complete: 7 returned observations.", {
+      timeout: 150000,
+    });
     const teSearches = searchRequests.filter(
       (item) => item.kind === "thousandeyes",
     );
@@ -518,7 +538,9 @@ try {
     try {
       visibleAlerts = (
         await page
-          .locator('main.endpoints-page > p[role="alert"]')
+          .locator(
+            '.endpoints-page > p[role="alert"], .thousandeyes-inspection [role="alert"], .thousandeyes-inspection .te-status, section.thousandeyes-inspection > [role="status"]',
+          )
           .allTextContents()
       )
         .slice(0, 8)

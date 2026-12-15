@@ -128,6 +128,8 @@ export interface DnsConfiguration {
 }
 export interface EvidenceConfiguration {
   fingerprint: string;
+  /** Same summary-only snapshot as readEndpoint, without optional source state. */
+  endpointFingerprint?: string;
   trafficContract: 1 | 2;
   summaryIndexes: string[];
   mappings: ObserverMapping[];
@@ -139,6 +141,25 @@ export interface EvidenceConfiguration {
   maxAgeSeconds: number;
   clockUncertaintySeconds?: number;
 }
+async function endpointConfiguration(
+  activeContract: 1 | 2,
+  summaryIndexes: string[],
+): Promise<EvidenceConfiguration> {
+  const config = {
+    trafficContract: activeContract,
+    summaryIndexes,
+    mappings: [],
+    identities: [],
+    identityAvailable: false,
+    dns: [],
+    maxAgeSeconds: 3600,
+  };
+  return {
+    ...config,
+    fingerprint: await fingerprint([config, String(activeContract)]),
+  };
+}
+
 export interface EvidenceConfigClient {
   read(
     signal?: AbortSignal,
@@ -664,19 +685,7 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
       throw new Error(
         "The active summary reader and writer selectors disagree.",
       );
-    const config = {
-      trafficContract: activeContract,
-      summaryIndexes,
-      mappings: [],
-      identities: [],
-      identityAvailable: false,
-      dns: [],
-      maxAgeSeconds: 3600,
-    };
-    return {
-      ...config,
-      fingerprint: await fingerprint([config, contractDefinition]),
-    };
+    return endpointConfiguration(activeContract, summaryIndexes);
   }
   private async finish(
     deployment: Awaited<ReturnType<DeploymentClient["read"]>>,
@@ -1160,6 +1169,9 @@ export class ToolkitEvidenceConfigClient implements EvidenceConfigClient {
     };
     return {
       ...config,
+      endpointFingerprint: (
+        await endpointConfiguration(config.trafficContract, summaryIndexes)
+      ).fingerprint,
       fingerprint: await fingerprint([
         config,
         deployment.settings?.revision ?? deployment.state,

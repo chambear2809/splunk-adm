@@ -15,6 +15,7 @@ effective `local/` overrides afterwards.
 
 ### Fixed
 
+- Endpoint and Map investigations can inspect optional evidence again. They verify that the traffic contract and summary index still match the original search before using the full evidence configuration.
 - The time picker accepts fractional seconds through nine digits and rejects invalid calendar dates before submitting a search. Epoch conversion retains millisecond precision.
 - Oversized recovery action input is rejected before processing, even when the first MiB contains valid JSON.
 - The HEC sender preserves corrupt checkpoints during requeue, bounds acknowledgment polling, and rotates through pending captures so repeated failures cannot block later batches. ThousandEyes path exports reject contradictory iteration and measurement fields.
