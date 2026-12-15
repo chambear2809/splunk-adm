@@ -128,6 +128,12 @@ const expectedAssetVersion = JSON.parse(
 ).assetVersion;
 const mainScripts = [];
 const mergedReads = [];
+const selectorResponses = new WeakMap();
+const summarySelectors = new Set([
+  "adm_data_contract_version",
+  "adm_index_summary",
+  "adm_summary_index_name",
+]);
 const searchRequests = [];
 const assetRequests = [];
 const consoleErrors = [];
@@ -192,6 +198,10 @@ try {
         source: safeSource(error.stack),
       }),
   );
+  page.on("requestfinished", (request) => {
+    const read = selectorResponses.get(request);
+    if (read) read.finished = true;
+  });
   page.on("requestfailed", (request) => {
     failedRequestCount++;
     const failure = request.failure();
@@ -200,6 +210,9 @@ try {
         method: request.method(),
         path: safePath(request.url()),
         errorText: safeMessage(failure?.errorText || "request failed"),
+        ...(selectorResponses.has(request)
+          ? { selector: selectorResponses.get(request) }
+          : {}),
       });
   });
   page.on("request", (request) => {
@@ -258,11 +271,25 @@ try {
       } catch {
         /* No source payload is logged. */
       }
-      mergedReads.push({
+      const read = {
         stanza,
         method: response.request().method(),
         status: response.status(),
-      });
+        stage,
+        finished: false,
+      };
+      mergedReads.push(read);
+      const url = new URL(response.url());
+      if (
+        url.origin === BASE &&
+        observedPath ===
+          "/en-US/splunkd/__raw/servicesNS/nobody/splunk_adm/configs/v1/conftypes/macros/stanzas:get" &&
+        url.search === "?output_mode=json&view=app-merged" &&
+        summarySelectors.has(stanza)
+      ) {
+        read.summarySelector = true;
+        selectorResponses.set(response.request(), read);
+      }
     }
     const asset = rememberAsset(response.url());
     if (asset) asset.status = response.status();
@@ -302,6 +329,17 @@ try {
       .replace(/\.000$/, "")
       .replace(/:00$/, "");
   };
+  // The endpoint form mounts before its summary selectors are available.
+  await expect
+    .poll(
+      () =>
+        mergedReads.some(
+          (read) =>
+            read.stanza === "adm_summary_index_name" && read.status === 200,
+        ),
+      { timeout: 30000 },
+    )
+    .toBe(true);
   stage = "endpoint-ip";
   await page.getByLabel("IP address", { exact: true }).fill("198.51.100.20");
   stage = "endpoint-scope";
@@ -479,8 +517,31 @@ try {
   const expectedNavigationAborts = failedRequests.filter(
     isExpectedNavigationAbort,
   );
+  // Chromium can report an aborted startup selector after HTTP 200, even
+  // when the sequential reader advances to the writer. Require a completed
+  // second read of that exact selector during the submitted investigation.
+  const repeatedSelectorAborts = failedRequests.filter(
+    (item) =>
+      item.method === "POST" &&
+      item.errorText === "net::ERR_ABORTED" &&
+      item.selector?.stage === "endpoint-route" &&
+      item.selector.status === 200 &&
+      mergedReads.some(
+        (read) =>
+          read.summarySelector &&
+          read.finished &&
+          read.status === 200 &&
+          ["endpoint-submit", "endpoint-results"].includes(read.stage) &&
+          read.stanza === item.selector.stanza,
+      ),
+  );
+  expect(
+    new Set(repeatedSelectorAborts.map((item) => item.selector.stanza)).size,
+  ).toBe(repeatedSelectorAborts.length);
   const unexpectedFailedRequests = failedRequests.filter(
-    (item) => !isExpectedNavigationAbort(item),
+    (item) =>
+      !isExpectedNavigationAbort(item) &&
+      !repeatedSelectorAborts.includes(item),
   );
   expect(pageErrors).toEqual([]);
   expect(consoleErrorCount).toBe(consoleErrors.length);
@@ -526,6 +587,7 @@ try {
       unexpectedHttpErrors: unexpectedHttpErrors.length,
       failedRequestCount,
       unexpectedFailedRequestCount: unexpectedFailedRequests.length,
+      repeatedSelectorAborts,
       navigationAbortCount: expectedNavigationAborts.length,
       navigationAborts: expectedNavigationAborts,
     }) + "\n",

@@ -544,9 +544,47 @@ class ThousandEyesInstalledLabTest(unittest.TestCase):
         self.assertEqual(
             evidence.get("navigationAbortCount"), len(navigation_aborts), evidence
         )
+        repeated = evidence.get("repeatedSelectorAborts")
+        self.assertIsInstance(repeated, list, evidence)
         self.assertEqual(
-            evidence.get("failedRequestCount"), len(navigation_aborts), evidence
+            evidence.get("failedRequestCount"),
+            len(navigation_aborts) + len(repeated),
+            evidence,
         )
+        seen = set()
+        for item in repeated:
+            selector = item["selector"]
+            stanza = selector["stanza"]
+            self.assertIn(
+                stanza,
+                {
+                    "adm_data_contract_version",
+                    "adm_index_summary",
+                    "adm_summary_index_name",
+                },
+            )
+            self.assertNotIn(stanza, seen)
+            seen.add(stanza)
+            self.assertEqual(item["method"], "POST")
+            self.assertEqual(item["errorText"], "net::ERR_ABORTED")
+            self.assertEqual(
+                item["path"],
+                "/en-US/splunkd/__raw/servicesNS/nobody/splunk_adm/configs/v1/conftypes/macros/stanzas:get",
+            )
+            self.assertEqual(selector["stage"], "endpoint-route")
+            self.assertEqual(selector["status"], 200)
+            self.assertTrue(
+                any(
+                    read.get("summarySelector")
+                    and read["stanza"] == stanza
+                    and read["method"] == "POST"
+                    and read["stage"] in {"endpoint-submit", "endpoint-results"}
+                    and read["status"] == 200
+                    and read["finished"]
+                    for read in evidence["mergedReads"]
+                ),
+                evidence,
+            )
         self.assertTrue(
             all(
                 item.get("method") == "DELETE"
