@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 
@@ -31,6 +32,21 @@ LOCAL_FILES = (
     f"{APP_DIR}/local/savedsearches.conf",
     f"{APP_DIR}/local/macros.conf",
 )
+
+
+class RecoveryFixtureTest(unittest.TestCase):
+    def test_fresh_app_overrides_create_local_as_the_splunk_user(self):
+        with patch.object(subprocess, "run") as run:
+            for path in LOCAL_FILES:
+                RecoveryEntrypointIntegrationTest._docker_write(path, b"[test]\n")
+                command = run.call_args.args[0]
+                self.assertEqual(command[:4], ["docker", "exec", "-u", "splunk"])
+                self.assertIn(f"mkdir -p {APP_DIR}/local", command[-1])
+            RecoveryEntrypointIntegrationTest._docker_write(SERVER_CERT, b"test")
+            command = run.call_args.args[0]
+            self.assertEqual(command[:4], ["docker", "exec", "-u", "root"])
+            self.assertIn(f"chmod 600 {SERVER_CERT}", command[-1])
+            self.assertIn(f"chown splunk:splunk {SERVER_CERT}", command[-1])
 
 
 @unittest.skipUnless(
@@ -102,19 +118,25 @@ class RecoveryEntrypointIntegrationTest(unittest.TestCase):
                 capture_output=True,
             )
             return
+        # A fresh archive has no local/ directory. Splunk must own the directory
+        # as well as the files so REST handlers can replace them atomically.
+        app_override = path in LOCAL_FILES
         parent = path.rsplit("/", 1)[0]
         mode = "600" if path in (SERVER_CERT, SERVER_CONF) else "644"
+        command = f"mkdir -p {parent} && cat > {path} && chmod {mode} {path}"
+        if not app_override:
+            command += f" && chown splunk:splunk {path}"
         subprocess.run(
             [
                 "docker",
                 "exec",
                 "-u",
-                "root",
+                "splunk" if app_override else "root",
                 "-i",
                 CONTAINER,
                 "sh",
                 "-c",
-                f"mkdir -p {parent} && cat > {path} && chmod {mode} {path} && chown splunk:splunk {path}",
+                command,
             ],
             input=content,
             check=True,
