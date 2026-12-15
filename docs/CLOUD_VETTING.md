@@ -24,7 +24,7 @@ if [ -z "${SSL_CERT_FILE:-}" ] && [ -r /opt/homebrew/etc/ca-certificates/cert.pe
   export SSL_CERT_FILE=/opt/homebrew/etc/ca-certificates/cert.pem
 fi
 python3 tools/check_release.py --dist dist
-/tmp/appinspect-venv/bin/splunk-appinspect inspect dist/splunk_adm-0.10.11.tar.gz \
+/tmp/appinspect-venv/bin/splunk-appinspect inspect "dist/splunk_adm-$(node -p 'require("./package.json").version').tar.gz" \
   --mode precert --max-messages=all --included-tags cloud \
   --included-tags private_victoria --included-tags private_classic \
   --output-file /tmp/atlas-appinspect.json
@@ -58,7 +58,7 @@ six warnings and zero errors, failures or future failures.
 - The remaining warnings cover Python compatibility, KV collections, process
   supervision and IP-like version strings. The package ID check remains skipped.
 
-## Review policy for 0.10.11
+## Review policy
 
 The [CI workflow](../.github/workflows/ci.yml) requests every message. The
 [warning policy](../tools/appinspect-warnings.json) records the reviewed

@@ -13,14 +13,28 @@ effective `local/` overrides afterwards.
 
 ## [Unreleased]
 
+## [0.10.12] - 2026-12-15
+
 ### Fixed
 
+- Identity snapshots now exclude default-scope rows without a verified scope mapping during both publication and lookup.
+- Navigation between Atlas views preserves the investigation context. Map and Agents give clearer feedback when evidence is incomplete.
 - Endpoint and Map investigations can inspect optional evidence again. They verify that the traffic contract and summary index still match the original search before using the full evidence configuration.
 - The time picker accepts fractional seconds through nine digits and rejects invalid calendar dates before submitting a search. Epoch conversion retains millisecond precision.
 - Oversized recovery action input is rejected before processing, even when the first MiB contains valid JSON.
 - The HEC sender preserves corrupt checkpoints during requeue, bounds acknowledgment polling, and rotates through pending captures so repeated failures cannot block later batches. ThousandEyes path exports reject contradictory iteration and measurement fields.
 - The Kubernetes receiver stops pagination when normalized rows already exceed the snapshot size limit and computes the manifest digest incrementally.
 - Release qualification applies the reviewed AppInspect warning policy when recording evidence and checks optional bundle build inputs for changes.
+
+### Changed
+
+- The bundled Splunk Python SDK is now version 3.0.2.
+- Installed Splunk tests isolate repeated scenario runs, verify TLS and task ownership, and confirm summary data is searchable before testing tenant access.
+
+### Upgrade actions
+
+- Follow the [upgrade guide](docs/UPGRADES.md). If you use the `default` scope, review its observer mappings and any local overrides of `ADM - Identity snapshot` and `adm_identity_snapshot_read`. Only verified default-scope identities appear after the update.
+- Update the optional integrations toolkit for the HEC sender and ThousandEyes export fixes. If you use the experimental [Kubernetes receiver](integrations/otel_atlas_receiver/README.md), rebuild that collector separately.
 
 ## [0.10.11] - 2026-12-14
 
