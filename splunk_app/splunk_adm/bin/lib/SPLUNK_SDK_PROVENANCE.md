@@ -1,17 +1,16 @@
 # Vendored Splunk Python SDK
 
-This directory contains the `splunklib` package from the official Splunk SDK
-for Python release 2.1.1.
+Atlas uses the core Splunk SDK for Python 3.0.2 on Python 3.13.
 
-- Source: https://github.com/splunk/splunk-sdk-python/releases/tag/2.1.1
-- Source archive: `https://github.com/splunk/splunk-sdk-python/archive/refs/tags/2.1.1.tar.gz`
-- Archive SHA-256: `6a267b199a8099df6ab9cf198e1b72e6200a5de6baa551e4859f2ca426d08685`
-- Vendored path: `bin/lib/splunklib`
-- License: `bin/lib/SPLUNK_SDK_LICENSE.txt` (the unmodified Apache License 2.0
-  file shipped in the same source archive)
+- [Official PyPI release](https://pypi.org/project/splunk-sdk/3.0.2/)
+- Wheel `splunk_sdk-3.0.2-py3-none-any.whl`
+- SHA-256 `513ed795ba7bc18bc51baa0a7b6ceb27028e4eb227018c111da27658930a364e`
+- License `bin/lib/SPLUNK_SDK_LICENSE.txt` (Apache License 2.0)
 
-To reproduce, download the source archive, verify the SHA-256 above, extract
-the `splunklib/` directory from the archive root, and replace this directory.
-Copy the archive root `LICENSE` to `bin/lib/SPLUNK_SDK_LICENSE.txt`.
-The action does not install or download dependencies at runtime. It uses the
-local Splunk management REST API over the supplied session context.
+To reproduce, download the wheel and verify its SHA-256. Replace
+`bin/lib/splunklib` with the wheel's `splunklib/` directory, excluding the
+optional `ai/` subtree. Preserve `splunk_sdk-3.0.2.dist-info/METADATA`
+under `bin/lib/` so the HTTP handler can resolve its version. Copy `splunk_sdk-3.0.2.dist-info/licenses/LICENSE`
+to `bin/lib/SPLUNK_SDK_LICENSE.txt`. The application uses the local Splunk
+management API with the supplied session context. It installs no dependencies
+at runtime.

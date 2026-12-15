@@ -348,13 +348,13 @@ BUNDLED_RUNTIME_FILES = frozenset(
         "splunk_adm/bin/adm_recovery_lib/rest.py",
         "splunk_adm/bin/adm_log_lib/__init__.py",
         "splunk_adm/bin/lib/SPLUNK_SDK_LICENSE.txt",
+        "splunk_adm/bin/lib/splunk_sdk-3.0.2.dist-info/METADATA",
         "splunk_adm/bin/lib/SPLUNK_SDK_PROVENANCE.md",
         "splunk_adm/bin/lib/splunklib/__init__.py",
         "splunk_adm/bin/lib/splunklib/binding.py",
         "splunk_adm/bin/lib/splunklib/client.py",
         "splunk_adm/bin/lib/splunklib/data.py",
         "splunk_adm/bin/lib/splunklib/results.py",
-        "splunk_adm/bin/lib/splunklib/six.py",
         "splunk_adm/bin/lib/splunklib/utils.py",
         *{
             f"splunk_adm/bin/lib/splunklib/{pkg}/{name}.py"

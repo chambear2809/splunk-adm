@@ -19,8 +19,12 @@ python3.11 -m venv /tmp/appinspect-venv
 /tmp/appinspect-venv/bin/splunk-appinspect list tags
 npm ci --registry=https://registry.npmjs.org --ignore-scripts
 npm run package
+# On Apple Silicon with Homebrew CA certificates, if Python lacks a trusted CA
+if [ -z "${SSL_CERT_FILE:-}" ] && [ -r /opt/homebrew/etc/ca-certificates/cert.pem ]; then
+  export SSL_CERT_FILE=/opt/homebrew/etc/ca-certificates/cert.pem
+fi
 for tag in cloud private_victoria private_classic; do
-  /tmp/appinspect-venv/bin/splunk-appinspect inspect dist/splunk_adm-0.10.0.tar.gz \
+  /tmp/appinspect-venv/bin/splunk-appinspect inspect dist/splunk_adm-0.10.11.tar.gz \
     --mode precert --included-tags "$tag" --output-file "/tmp/appinspect-$tag.json"
   python3 tools/check_appinspect.py "/tmp/appinspect-$tag.json"
 done
@@ -30,6 +34,28 @@ CI runs one inspection with all three `--included-tags` options. That run
 covers all 251 checks selected by the three tags individually (`cloud` 248,
 `private_victoria` 244, `private_classic` 245). Keep raw reports outside Git;
 they contain file paths and message text.
+
+## Local 0.10.11 candidate (2026-12-15)
+
+AppInspect 4.4.0 on Python 3.13 ran the combined Cloud and private tags.
+The 251 checks produced 141 successes, 103 inapplicable checks, one skip,
+six warnings and zero errors, failures or future failures.
+
+- **Trusted libraries.** Python could not verify the CDN certificate with
+  its default trust store on the review Mac. The Homebrew CA bundle above
+  allowed the updater to download the latest data. A second run reported
+  `Trusted libraries up to date.` Check the console before relying on the
+  report. On other hosts use the approved CA bundle for that environment.
+- **Python SDK.** AppInspect detected 3.0.2 and reported “No action required
+  at this time.” It still categorizes detection as a warning. The wheel's
+  distribution metadata is required by the SDK's HTTP handler. The isolated
+  release test checks the request without system site packages.
+- **Configuration replication.** Retain the warning. Each member must
+  independently qualify for writes. Replicating operator attestations could
+  enable writes on an unqualified member. See [deployment health](DEPLOYMENT_HEALTH.md).
+  KV collection replication is configured separately.
+- The remaining warnings cover Python compatibility, KV collections, process
+  supervision and IP-like version strings. The package ID check remains skipped.
 
 ## Results for the 0.10.0 working tree (2026-11-26)
 
@@ -51,15 +77,15 @@ passed for every report. Each run reported the same six warnings and one skip.
 
 ## Warning dispositions
 
-| Check                                  | Finding                                                                                             | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `check_for_python_script_existence`    | 89 Python files trigger the generic Python 2/3 migration notice.                                    | Accepted. Informational; the code targets Python 3.13 only and every extension point declares `python.required = 3.13`.                                                                                                                                                                                                                                                                                                                    |
-| `check_custom_conf_replication`        | Custom `adm_*.conf` files without a `[shclustering]` replication declaration in `server.conf`.      | Accepted by design. Operator attestation files are intentionally not replicated; see [deployment health](DEPLOYMENT_HEALTH.md). No `server.conf` override is shipped to silence this warning.                                                                                                                                                                                                                                              |
-| `check_collections_conf`               | The app ships `collections.conf`.                                                                   | Accepted. The check states that no action is required. KV collection ACLs are enforced by `metadata/default.meta` and `tools/check_release.py`.                                                                                                                                                                                                                                                                                            |
-| `check_python_sdk_version`             | Bundled Splunk SDK for Python 2.1.1; the check recommends 3.0.0 or later.                           | **Needs follow-up.** Upgrading the SDK touches every REST handler and needs its own compatibility review and lab run. It is out of scope for configuration and packaging changes.                                                                                                                                                                                                                                                          |
-| `check_for_possible_threading`         | `subprocess.Popen` and `os.killpg` in `bin/adm_cases_lib/transport.py` and `request_supervisor.py`. | **Needs Splunk review.** The cases handler isolates each request in a bounded `python -I` worker process with a fixed environment, three slots and process-group cleanup ([case request supervision](CASE_REQUEST_SUPERVISION.md)). Removing it would weaken request isolation.                                                                                                                                                            |
+| Check                                  | Finding                                                                                             | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check_for_python_script_existence`    | 89 Python files trigger the generic Python 2/3 migration notice.                                    | Accepted. Informational; the code targets Python 3.13 only and every extension point declares `python.required = 3.13`.                                                                                                                                                                                                                                                                                                                                                 |
+| `check_custom_conf_replication`        | Custom `adm_*.conf` files without a `[shclustering]` replication declaration in `server.conf`.      | Accepted by design. Operator attestation files are intentionally not replicated; see [deployment health](DEPLOYMENT_HEALTH.md). No `server.conf` override is shipped to silence this warning.                                                                                                                                                                                                                                                                           |
+| `check_collections_conf`               | The app ships `collections.conf`.                                                                   | Accepted. The check states that no action is required. KV collection ACLs are enforced by `metadata/default.meta` and `tools/check_release.py`.                                                                                                                                                                                                                                                                                                                         |
+| `check_python_sdk_version`             | Bundled Splunk SDK for Python 2.1.1; the check recommends 3.0.0 or later.                           | **Needs follow-up.** Upgrading the SDK touches every REST handler and needs its own compatibility review and lab run. It is out of scope for configuration and packaging changes.                                                                                                                                                                                                                                                                                       |
+| `check_for_possible_threading`         | `subprocess.Popen` and `os.killpg` in `bin/adm_cases_lib/transport.py` and `request_supervisor.py`. | **Needs Splunk review.** The cases handler isolates each request in a bounded `python -I` worker process with a fixed environment, three slots and process-group cleanup ([case request supervision](CASE_REQUEST_SUPERVISION.md)). Removing it would weaken request isolation.                                                                                                                                                                                         |
 | `check_hostnames_and_ips`              | Addresses in code and packaged docs. AppInspect lists 24 messages and suppresses 10.                | Accepted after follow-up: Splunk version strings (`10.6.0.5`, `10.6.1.1`), a V8 version string, RFC 1918, multicast and documentation ranges used for classification in `macros.conf`, loopback addresses and RFC 5737 examples. The two internal qualification records containing a private lab address (`docs/FEATURE_QUALIFICATION.json` and `docs/FEATURE_DELIVERY.md`) are no longer packaged (kept in the repository only, enforced by `tools/check_release.py`). |
-| `check_for_valid_package_id` (skipped) | No `app.manifest`.                                                                                  | Accepted. The skip is not evidence of a validated package ID. Add an `app.manifest` only together with packaging and release-gate support.                                                                                                                                                                                                                                                                                                 |
+| `check_for_valid_package_id` (skipped) | No `app.manifest`.                                                                                  | Accepted. The skip is not evidence of a validated package ID. Add an `app.manifest` only together with packaging and release-gate support.                                                                                                                                                                                                                                                                                                                              |
 
 ## Other items reviewed
 

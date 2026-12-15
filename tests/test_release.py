@@ -1033,6 +1033,37 @@ class ReleaseArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_release(self.root / "dist", self.root / "package.json")
 
+    def test_vendored_sdk_request_without_site_packages(self):
+        import subprocess
+        import sys
+
+        lib = Path(__file__).parents[1] / "splunk_app/splunk_adm/bin/lib"
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                """
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from splunklib import binding
+from splunklib.searchcommands import Configuration, GeneratingCommand, Option, dispatch
+
+with patch.object(binding.client, "HTTPSConnection") as connect:
+    connection = connect.return_value
+    connection.getresponse.return_value.getheader.return_value = "close"
+    binding.handler(verify=True)("https://localhost:8089/services", {"headers": []})
+    agent = connection.request.call_args.args[3]["User-Agent"]
+    if agent != "splunk-sdk-python/3.0.2":
+        raise AssertionError(agent)
+""",
+                str(lib),
+            ],
+            check=True,
+        )
+
     def test_runtime_inventory_matches_source_files(self):
         source_root = Path(__file__).parents[1] / "splunk_app/splunk_adm/bin"
         source_files = {
