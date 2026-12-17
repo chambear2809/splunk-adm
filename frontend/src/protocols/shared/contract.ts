@@ -40,7 +40,7 @@ export type ProtocolLensId = (typeof PROTOCOL_LENS_IDS)[number];
 
 export type ProtocolLensSource = Exclude<
   ProtocolSource,
-  "protocol_stream_readiness" | "protocol_traffic_mix"
+  "protocol_stream_readiness" | "protocol_traffic_mix" | "protocol_discovery"
 >;
 
 export type ProtocolStatus =

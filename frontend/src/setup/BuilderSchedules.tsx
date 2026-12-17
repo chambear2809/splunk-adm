@@ -15,6 +15,7 @@ export function BuilderSchedules({
   busy,
   prerequisites,
   onEnable,
+  onEnableAll,
 }: {
   snapshot: SetupSnapshot;
   deployment?: DeploymentSnapshot;
@@ -22,10 +23,37 @@ export function BuilderSchedules({
   busy: boolean;
   prerequisites: boolean;
   onEnable: (name: string) => void;
+  onEnableAll?: (names: string[]) => void;
 }) {
+  const effectiveDeployment = deployment ?? {
+    state: "unavailable" as const,
+    canWrite: false,
+  };
+  const evaluated = snapshot.savedSearches.map((job) => {
+    const run = health?.report?.jobs.find((row) => row.name === job.name);
+    const runAssessment =
+      !health?.busy && run
+        ? jobRunAssessment(run, health?.report?.checkedAt ?? Date.now() / 1000)
+        : undefined;
+    const jobReady = setupReadiness(snapshot, effectiveDeployment, job.name);
+    const active = job.disabled === false && job.scheduled === true;
+    const canEnable =
+      jobReady.ready &&
+      snapshot.authorized &&
+      job.canWrite &&
+      !active &&
+      job.disabled !== undefined &&
+      job.scheduled !== undefined;
+    return { job, run, runAssessment, jobReady, active, canEnable };
+  });
+  const enableable = evaluated.filter((item) => item.canEnable);
+  const runTime = (value?: number) =>
+    value !== undefined && Number.isFinite(value)
+      ? new Date(value * 1000).toISOString()
+      : "Unknown";
+
   return (
     <>
-      <h2>Builder schedules</h2>
       {health?.busy && <p role="status">Checking scheduled run evidence…</p>}
       {health?.error && <p role="alert">{health.error}</p>}
       {health?.report?.warnings.map((warning) => (
@@ -34,9 +62,27 @@ export function BuilderSchedules({
         </p>
       ))}
       {!prerequisites && (
-        <p className="muted">Needs saved expectations and source macros</p>
+        <p className="muted">
+          Resolve setup requirements before enabling scheduled jobs.
+        </p>
       )}
-      <p className="muted">Existing cadence · last runs from adm_health_jobs</p>
+      <div className="admin-schedules-bar">
+        <p className="muted">
+          Review the existing schedule and last recorded run before enabling a
+          job.
+        </p>
+        {onEnableAll && enableable.length >= 2 && (
+          <Button
+            appearance="primary"
+            disabled={busy}
+            onClick={() => {
+              onEnableAll(enableable.map((item) => item.job.name));
+            }}
+          >
+            Enable all ready ({enableable.length})
+          </Button>
+        )}
+      </div>
       <Table horizontalOverflow="scroll" aria-label="Builder schedules">
         <Table.Head>
           <Table.HeadCell>Saved search</Table.HeadCell>
@@ -46,67 +92,82 @@ export function BuilderSchedules({
           <Table.HeadCell>Action</Table.HeadCell>
         </Table.Head>
         <Table.Body>
-          {snapshot.savedSearches.map((job) => {
-            const run = health?.report?.jobs.find(
-              (row) => row.name === job.name,
-            );
-            const runStatus = health?.busy
-              ? "Checking scheduled run evidence…"
-              : run
-                ? jobRunAssessment(
-                    run,
-                    health?.report?.checkedAt ?? Date.now() / 1000,
-                  ).label
-                : "Run evidence unavailable";
-            const runTime = (value?: number) =>
-              value !== undefined && Number.isFinite(value)
-                ? new Date(value * 1000).toISOString()
-                : "Unknown";
-            const jobReady = setupReadiness(
-              snapshot,
-              deployment ?? { state: "unavailable", canWrite: false },
-              job.name,
-            );
-            const active = job.disabled === false && job.scheduled === true;
-            return (
-              <Table.Row key={job.name}>
-                <Table.Cell>{job.name}</Table.Cell>
-                <Table.Cell>
-                  {job.error ??
-                    (active
-                      ? "Enabled"
-                      : job.disabled === true
-                        ? "Disabled"
-                        : job.scheduled === false
-                          ? "Not scheduled"
-                          : "Unknown")}
-                </Table.Cell>
-                <Table.Cell>{runStatus}</Table.Cell>
-                <Table.Cell>
-                  {runTime(run?.lastRun)} / {runTime(run?.lastSuccess)}
-                </Table.Cell>
-                <Table.Cell>
-                  {!jobReady.ready && (
-                    <small>{jobReady.missingRequired.join(", ")}</small>
-                  )}
-                  <Button
-                    disabled={
-                      busy ||
-                      !jobReady.ready ||
-                      !snapshot.authorized ||
-                      !job.canWrite ||
-                      active ||
-                      job.disabled === undefined ||
-                      job.scheduled === undefined
-                    }
-                    onClick={() => onEnable(job.name)}
-                  >
-                    Enable schedule for {job.name}
-                  </Button>
-                </Table.Cell>
-              </Table.Row>
-            );
-          })}
+          {evaluated.map(
+            ({ job, run, runAssessment, jobReady, active, canEnable }) => {
+              const scheduleLabel =
+                job.error ??
+                (active
+                  ? "Enabled"
+                  : job.disabled === true
+                    ? "Disabled"
+                    : job.scheduled === false
+                      ? "Not scheduled"
+                      : "Unknown");
+              const scheduleTone = job.error
+                ? "error"
+                : active
+                  ? "ready"
+                  : job.disabled === true || job.scheduled === false
+                    ? "attention"
+                    : "neutral";
+              const runLabel = health?.busy
+                ? "Checking scheduled run evidence…"
+                : runAssessment
+                  ? runAssessment.label
+                  : "Run evidence unavailable";
+              const runTone =
+                health?.busy || !runAssessment
+                  ? "neutral"
+                  : runAssessment.state === "healthy"
+                    ? "ready"
+                    : runAssessment.state === "attention"
+                      ? /failed/i.test(runAssessment.label)
+                        ? "error"
+                        : "attention"
+                      : "neutral";
+              return (
+                <Table.Row key={job.name}>
+                  <Table.Cell>{job.name}</Table.Cell>
+                  <Table.Cell>
+                    <span className="admin-pill" data-tone={scheduleTone}>
+                      {scheduleLabel}
+                    </span>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <span className="admin-pill" data-tone={runTone}>
+                      {runLabel}
+                    </span>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <div className="admin-run-times">
+                      <span>{runTime(run?.lastRun)}</span>
+                      <span className="muted">{runTime(run?.lastSuccess)}</span>
+                    </div>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <div className="admin-schedule-action">
+                      {!jobReady.ready && (
+                        <small className="admin-missing-req">
+                          {jobReady.missingRequired.join(", ")}
+                        </small>
+                      )}
+                      <Button
+                        aria-label={
+                          active
+                            ? `Schedule enabled for ${job.name}`
+                            : `Enable schedule for ${job.name}`
+                        }
+                        disabled={busy || !canEnable}
+                        onClick={() => onEnable(job.name)}
+                      >
+                        {active ? "Enabled" : "Enable"}
+                      </Button>
+                    </div>
+                  </Table.Cell>
+                </Table.Row>
+              );
+            },
+          )}
         </Table.Body>
       </Table>
     </>

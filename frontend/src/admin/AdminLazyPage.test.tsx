@@ -55,6 +55,8 @@ describe("AdminLazyPage", () => {
       />,
     );
     expect(setupHtml).toContain("Loading Setup…");
+    expect(setupHtml).toContain("<h1>Admin</h1>");
+    expect(setupHtml).toContain('aria-current="page"');
     const healthHtml = renderToStaticMarkup(
       <AdminLazyPage
         tab="data_health"
@@ -93,6 +95,12 @@ describe("AdminLazyPage", () => {
       (host.observerMappingClient as Record<string, unknown>)
         .observerMappingClient,
     ).toBeDefined();
+    expect(
+      (host.searchClient as Record<string, unknown>).requireNoSearchErrors,
+    ).toBeTypeOf("function");
+    expect(
+      (host.searchClient as Record<string, unknown>).SearchAccessDeniedError,
+    ).toBeTypeOf("function");
     const [style, script] = appended;
     expect(script.src).toBe(
       `https://search.example/app/splunk_adm/pages/admin.js?v=${"a".repeat(24)}`,

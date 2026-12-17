@@ -52,7 +52,7 @@ export function QuickStart({
     .filter((label): label is string => !!label);
   return (
     <section className="atlas-quickstart" aria-labelledby="quickstart-title">
-      <h2 id="quickstart-title">Minimum viable map</h2>
+      <h3 id="quickstart-title">Minimum viable map</h3>
       {grantEnabled === false ? (
         <p role="status">
           Automatic preparation is disabled or unavailable. Check the
@@ -72,7 +72,10 @@ export function QuickStart({
             {preparation.message}
           </p>
           {preparation.jobs.length > 0 && (
-            <ul aria-label="Granted preparation jobs">
+            <ul
+              className="atlas-quickstart-jobs"
+              aria-label="Granted preparation jobs"
+            >
               {preparation.jobs.map((name) => (
                 <li key={name}>{name}</li>
               ))}

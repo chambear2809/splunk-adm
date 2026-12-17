@@ -1,3 +1,11 @@
+import { scopeCoverageNotices } from "../multicast/flags";
+import { investigateScope } from "../multicast/scopeOverview";
+import { fingerprint } from "../data/evidence";
+import { readMulticastConfiguration } from "../multicast/investigation";
+import { scopeLink } from "../multicast/inputs";
+import type { MulticastProfile } from "../multicast/contract";
+import { discoverProtocols, type Discovery } from "./shared/discovery";
+import type { DiscoveryCard } from "./shared/discoveryCatalog";
 import {
   useCallback,
   useEffect,
@@ -25,6 +33,7 @@ import {
 } from "./registry";
 import {
   MAX_WINDOW_SECONDS,
+  sourceForLens,
   type ProtocolConfiguration,
   type ProtocolLensComponentProps,
   type ProtocolLensId,
@@ -48,19 +57,22 @@ const HUB_STATUS_RANK: Record<ProtocolStatus, number> = {
   not_covered: 4,
 };
 
+type HubSummary =
+  | ProtocolLensSummary
+  | { lens: "multicast"; status: ProtocolStatus; verdict: string };
 function hubCardStatus(
   profiles: number,
-  summary: ProtocolLensSummary | undefined,
+  summary: HubSummary | undefined,
 ): ProtocolStatus {
   if (summary) return summary.status;
   return profiles > 0 ? "unknown" : "not_covered";
 }
 
 /** Registry order as tie-breaker; attention first, then unknown, ok, none_observed, not_covered. */
-export function sortHubLenses<T extends { id: ProtocolLensId }>(
+export function sortHubLenses<T extends { id: DiscoveryCard }>(
   lenses: readonly T[],
-  configuredByLens: ReadonlyMap<ProtocolLensId, number>,
-  summaries: Partial<Record<ProtocolLensId, ProtocolLensSummary>>,
+  configuredByLens: ReadonlyMap<DiscoveryCard, number>,
+  summaries: Partial<Record<DiscoveryCard, HubSummary>>,
 ): T[] {
   return [...lenses].sort((a, b) => {
     const rankA =
@@ -84,9 +96,11 @@ export function hubLensVisible(opts: {
   summary: string;
   query: string;
   configured: boolean;
-  coverage: "all" | "configured";
+  coverage: "all" | "configured" | "suggested";
+  suggested?: boolean;
   shortTitle?: string;
 }): boolean {
+  if (opts.coverage === "suggested" && !opts.suggested) return false;
   if (opts.coverage === "configured" && !opts.configured) return false;
   const needle = opts.query.trim().toLowerCase();
   if (!needle) return true;
@@ -107,7 +121,7 @@ export function namedAttentionVerdict(
 }
 
 export function hubSummaryVerdict(
-  summaries: readonly ProtocolLensSummary[],
+  summaries: readonly HubSummary[],
   attentionTitles: readonly string[],
   configuredCount: number,
 ): string {
@@ -307,7 +321,7 @@ export function ProtocolsPage({
   const [configRevision, setConfigRevision] = useState(0);
 
   const [summaries, setSummaries] = useState<
-    Partial<Record<ProtocolLensId, ProtocolLensSummary>>
+    Partial<Record<DiscoveryCard, HubSummary>>
   >({});
   const [trafficMix, setTrafficMix] = useState<TrafficMixResult>();
   const [loadingMix, setLoadingMix] = useState(false);
@@ -318,8 +332,11 @@ export function ProtocolsPage({
   const [lensComponent, setLensComponent] =
     useState<ComponentType<ProtocolLensComponentProps>>();
   const [lensLoadError, setLensLoadError] = useState<string>();
+  const [multicast, setMulticast] = useState<MulticastProfile[] | null>([]);
   const [hubQuery, setHubQuery] = useState("");
-  const [hubFilter, setHubFilter] = useState<"all" | "configured">("all");
+  const [hubFilter, setHubFilter] = useState<
+    "all" | "configured" | "suggested"
+  >("all");
 
   useEffect(() => {
     setSummaries({});
@@ -348,10 +365,19 @@ export function ProtocolsPage({
     const controller = new AbortController();
     setConfigState("loading");
     setConfigError(undefined);
-    readProtocolConfiguration(registeredProfileValidators(), controller.signal)
-      .then((loaded) => {
+    Promise.all([
+      readProtocolConfiguration(
+        registeredProfileValidators(),
+        controller.signal,
+      ),
+      readMulticastConfiguration(controller.signal)
+        .then((config) => config.profiles)
+        .catch(() => null),
+    ])
+      .then(([loaded, mc]) => {
         if (!controller.signal.aborted) {
           setConfig(loaded);
+          setMulticast(mc);
           setConfigLoadedOnce(true);
           setConfigState("ready");
           setSummaries({});
@@ -402,10 +428,14 @@ export function ProtocolsPage({
 
   const scopes = useMemo(
     () =>
-      [...new Set(config.profiles.map((profile) => profile.scope))].sort(
-        (a, b) => a.localeCompare(b),
-      ),
-    [config.profiles],
+      [
+        ...new Set(
+          [...config.profiles, ...(multicast ?? [])].map(
+            (profile) => profile.scope,
+          ),
+        ),
+      ].sort((a, b) => a.localeCompare(b)),
+    [config.profiles, multicast],
   );
 
   const selectedScope =
@@ -413,13 +443,56 @@ export function ProtocolsPage({
   const needsScope =
     scopes.length > 0 && (!selectedScope || !scopes.includes(selectedScope));
   const configuredByLens = useMemo(() => {
-    const counts = new Map<ProtocolLensId, number>();
+    const counts = new Map<DiscoveryCard, number>();
+    if (multicast?.some((p) => p.scope === selectedScope))
+      counts.set("multicast", 1);
     for (const profile of config.profiles) {
       if (profile.scope !== selectedScope) continue;
       counts.set(profile.lens, (counts.get(profile.lens) ?? 0) + 1);
     }
     return counts;
-  }, [config.profiles, selectedScope]);
+  }, [config.profiles, multicast, selectedScope]);
+
+  const [refresh, setRefresh] = useState(0);
+  const scan = useMemo(
+    () => ({
+      ...hubSearchWindow(params.earliest, params.latest),
+      scope: selectedScope,
+      profiles: [...config.profiles, ...(multicast ?? [])],
+      client,
+      refresh,
+      enabled: live && configState === "ready" && !activeLens && !needsScope,
+    }),
+    [
+      params.earliest,
+      params.latest,
+      selectedScope,
+      config.profiles,
+      multicast,
+      client,
+      refresh,
+      live,
+      configState,
+      activeLens,
+      needsScope,
+    ],
+  );
+  const [lastScan, setLastScan] = useState<{
+    request: typeof scan;
+    result: Discovery;
+  }>();
+  const discovery = lastScan?.request === scan ? lastScan.result : undefined;
+  useEffect(() => {
+    if (!scan.enabled || !scan.client) return;
+    const controller = new AbortController();
+    const finish = (result: Discovery) => {
+      if (!controller.signal.aborted) setLastScan({ request: scan, result });
+    };
+    discoverProtocols(scan.client, scan, controller.signal)
+      .then(finish)
+      .catch(() => finish({ matches: new Map(), incomplete: true }));
+    return () => controller.abort();
+  }, [scan]);
 
   const openLens = useCallback(
     (lensId: ProtocolLensId) => {
@@ -561,6 +634,53 @@ export function ProtocolsPage({
           }));
         }
       }
+      if (
+        !controller.signal.aborted &&
+        multicast &&
+        configuredByLens.has("multicast")
+      ) {
+        let status: ProtocolStatus = "unknown";
+        let verdict =
+          "Multicast group check unavailable. Review the scope and Stream profiles.";
+        try {
+          const result = await investigateScope(
+            client,
+            { version: 1, scope, ...win },
+            {
+              profiles: multicast,
+              fingerprint: await fingerprint([1, multicast]),
+            },
+            controller.signal,
+          );
+          const count = result.rows.length;
+          const partial = result.profiles.some(
+            (p) => p.outcome.state !== "complete" || p.droppedGroups > 0,
+          );
+          const flagged = result.rows.filter(
+            (row) => row.flags.length > 0,
+          ).length;
+          const notices = scopeCoverageNotices(result.profiles);
+          status =
+            partial || notices.length > 0
+              ? "unknown"
+              : flagged
+                ? "attention"
+                : count
+                  ? "ok"
+                  : "none_observed";
+          verdict = partial
+            ? "Incomplete multicast evidence."
+            : count + " groups observed · " + flagged + " flagged";
+          if (notices.length) verdict += ". " + notices.join(" ");
+        } catch {
+          /* Do not infer inactivity when the overview is unavailable. */
+        }
+        if (!controller.signal.aborted)
+          setSummaries((prev) => ({
+            ...prev,
+            multicast: { lens: "multicast", status, verdict },
+          }));
+      }
     } finally {
       if (checkAbort.current === controller) {
         checkAbort.current = null;
@@ -572,6 +692,7 @@ export function ProtocolsPage({
     client,
     config,
     configuredByLens,
+    multicast,
     live,
     selectedScope,
     params.earliest,
@@ -721,12 +842,22 @@ export function ProtocolsPage({
     (lens) => (configuredByLens.get(lens.id) ?? 0) > 0,
   ).length;
   const checkedSummaries = Object.values(summaries).filter(
-    (item): item is ProtocolLensSummary => Boolean(item),
+    (item): item is HubSummary => Boolean(item),
   );
   const attentionCount = checkedSummaries.filter(
     (item) => item.status === "attention",
   ).length;
 
+  const mcConfigured = configuredByLens.has("multicast");
+  const totalConfigured = configuredCount + Number(mcConfigured);
+  const configured = (id: DiscoveryCard) => configuredByLens.has(id);
+  const suggested = (id: DiscoveryCard) =>
+    !configured(id) &&
+    (id !== "multicast" || multicast !== null) &&
+    !!discovery?.matches.get(id)?.length;
+  const suggestions = [...(discovery?.matches.keys() ?? [])].filter(
+    suggested,
+  ).length;
   const hubStatus: ProtocolStatus =
     attentionCount > 0
       ? "attention"
@@ -737,45 +868,61 @@ export function ProtocolsPage({
         ? checkedSummaries.some((item) => item.status === "ok")
           ? "ok"
           : "none_observed"
-        : configuredCount > 0
+        : totalConfigured > 0
           ? "unknown"
           : "not_covered";
 
-  const attentionTitles = PROTOCOL_LENSES.filter(
-    (lens) => summaries[lens.id]?.status === "attention",
-  ).map((lens) => lens.title);
+  const cards = [
+    ...PROTOCOL_LENSES,
+    {
+      id: "multicast" as const,
+      title: "Multicast / IGMP",
+      shortTitle: "IGMP",
+      summary: "IGMP membership, forwarding tree, and multicast flow evidence.",
+    },
+  ];
+  const attentionTitles = cards
+    .filter((lens) => summaries[lens.id]?.status === "attention")
+    .map((lens) => lens.title);
   const sortedLenses = checkingAll
-    ? PROTOCOL_LENSES
-    : sortHubLenses(PROTOCOL_LENSES, configuredByLens, summaries);
-
+    ? cards
+    : sortHubLenses(cards, configuredByLens, summaries);
   const hubVerdict =
-    configuredCount === 0 ? (
+    totalConfigured === 0 ? (
       <>
-        No protocol profiles configured for this scope. Open Multicast below or
-        add profiles in <a href={pageURL("setup")}>Admin → Setup</a>.
+        No protocol profiles configured for this scope. Review detected sources
+        or open <a href={pageURL("setup")}>Admin → Setup</a>.
       </>
     ) : (
-      hubSummaryVerdict(checkedSummaries, attentionTitles, configuredCount)
+      hubSummaryVerdict(checkedSummaries, attentionTitles, totalConfigured)
     );
-
-  const showMulticast = hubLensVisible({
-    title: "Multicast / IGMP",
-    summary: "IGMP membership, forwarding tree, and multicast flow evidence.",
-    query: hubQuery,
-    configured: true,
-    coverage: hubFilter,
-  });
   const visibleLenses = sortedLenses.filter((lens) =>
     hubLensVisible({
       title: lens.title,
       summary: lens.summary,
       shortTitle: lens.shortTitle,
       query: hubQuery,
-      configured: (configuredByLens.get(lens.id) ?? 0) > 0,
+      configured: configured(lens.id),
+      suggested: suggested(lens.id),
       coverage: hubFilter,
     }),
   );
-
+  const mcParams = new URLSearchParams({ mode: live ? "live" : "demo" });
+  if (mcConfigured && selectedScope) {
+    try {
+      scopeLink(
+        {
+          version: 1,
+          scope: selectedScope,
+          earliest: scan.earliest,
+          latest: scan.latest,
+        },
+        "overview",
+      ).forEach((v, k) => mcParams.set(k, v));
+    } catch {
+      /* A stale window must be reselected in the group view. */
+    }
+  }
   return (
     <main className="pl-page" data-testid="protocols-hub">
       <header className="pl-header" data-testid="protocol-header">
@@ -792,7 +939,7 @@ export function ProtocolsPage({
             >
               Cancel
             </button>
-          ) : configuredCount > 0 ? (
+          ) : totalConfigured > 0 ? (
             <button
               type="button"
               className="pl-btn-primary"
@@ -836,9 +983,19 @@ export function ProtocolsPage({
             >
               Configured
             </button>
+            {live && (
+              <button
+                type="button"
+                className="pl-btn-secondary"
+                aria-pressed={hubFilter === "suggested"}
+                onClick={() => setHubFilter("suggested")}
+              >
+                Suggested{discovery ? " (" + suggestions + ")" : ""}
+              </button>
+            )}
           </div>
           <span className="pl-neutral-tag" data-pl-data="true">
-            {configuredCount}/{PROTOCOL_LENSES.length} configured
+            {totalConfigured}/{cards.length} configured
           </span>
         </div>
       </header>
@@ -851,7 +1008,7 @@ export function ProtocolsPage({
           status={hubStatus}
           label={
             hubStatus === "unknown" &&
-            configuredCount > 0 &&
+            totalConfigured > 0 &&
             checkedSummaries.length === 0
               ? "Not checked"
               : undefined
@@ -862,6 +1019,37 @@ export function ProtocolsPage({
         </p>
       </section>
 
+      {scan.enabled && client && (
+        <div className="pl-discovery">
+          <span role="status">
+            {!discovery
+              ? "Checking Atlas sources…"
+              : discovery.incomplete || multicast === null
+                ? "Discovery incomplete. Some sources or settings could not be checked."
+                : suggestions
+                  ? "Review suggested profiles."
+                  : "No new profile matches found."}{" "}
+            {params.earliest === undefined
+              ? "Last 15 minutes"
+              : new Date(scan.earliest * 1000).toISOString() +
+                " – " +
+                new Date(scan.latest * 1000).toISOString()}{" "}
+            · Mapped indexes across scopes. Verify scope and fields before
+            enabling.
+          </span>
+          <button
+            type="button"
+            className="pl-btn-secondary"
+            disabled={!discovery}
+            onClick={() => {
+              if (multicast === null) setConfigRevision((v) => v + 1);
+              else setRefresh((v) => v + 1);
+            }}
+          >
+            Rescan sources
+          </button>
+        </div>
+      )}
       {linkError ? (
         <ProtocolStateBanner state="unavailable" reason={linkError} />
       ) : null}
@@ -928,73 +1116,150 @@ export function ProtocolsPage({
         aria-label="Protocol lenses"
         data-testid="protocols-hub-grid"
       >
-        {showMulticast ? (
-          <a
-            className="pl-hub-card"
-            id="multicast"
-            ref={(link) => {
-              if (
-                link &&
-                typeof location !== "undefined" &&
-                location.hash === "#multicast" &&
-                document.activeElement === document.body
-              )
-                link.focus();
-            }}
-            href={pageURL(
-              "multicast",
-              new URLSearchParams(live ? { mode: "live" } : { mode: "demo" }),
-            )}
-            data-testid="protocol-card-multicast"
-          >
-            <div className="pl-hub-card-head">
-              <span className="pl-hub-card-title">Multicast / IGMP</span>
-              <span className="pl-neutral-tag">Standalone</span>
-            </div>
-            <p className="pl-hub-card-summary" data-pl-data="true">
-              IGMP membership, forwarding tree, and multicast flow evidence.
-            </p>
-          </a>
-        ) : null}
-
         {visibleLenses.map((lens) => {
-          const profiles = configuredByLens.get(lens.id) ?? 0;
-          const summary = summaries[lens.id];
-          const isConfigured = profiles > 0;
-          const cardStatus: ProtocolStatus = summary
-            ? summary.status
-            : isConfigured
-              ? "unknown"
-              : "not_covered";
-          const chipLabel = summary
+          const id = lens.id;
+          const summary = summaries[id];
+          const isConfigured = configured(id);
+          const unknown = id === "multicast" && multicast === null;
+          const matches = discovery?.matches.get(id) ?? [];
+          const status = unknown
+            ? "unknown"
+            : hubCardStatus(Number(isConfigured), summary);
+          const label = summary
             ? undefined
-            : isConfigured
-              ? "Not checked"
-              : "Not covered";
-          return (
-            <button
-              key={lens.id}
-              type="button"
-              className={`pl-hub-card${isConfigured ? "" : " pl-hub-card-unconfigured"}`}
-              data-testid={`protocol-card-${lens.id}`}
-              onClick={() => openLens(lens.id)}
-            >
-              <div className="pl-hub-card-head">
+            : unknown
+              ? "Unavailable"
+              : isConfigured
+                ? "Not checked"
+                : "Not covered";
+          const body = (
+            <>
+              <span className="pl-hub-card-head">
                 <span className="pl-hub-card-title">{lens.title}</span>
-                <StatusChip status={cardStatus} label={chipLabel} />
-              </div>
-              <p className="pl-hub-card-summary" data-pl-data="true">
+                {suggested(id) ? (
+                  <span className="pl-neutral-tag">Source detected</span>
+                ) : (
+                  <StatusChip status={status} label={label} />
+                )}
+              </span>
+              <span className="pl-hub-card-summary" data-pl-data="true">
                 {lens.summary}
-              </p>
-              {summary ? (
-                <p className="pl-hub-card-verdict" data-pl-data="true">
+              </span>
+              {summary && (
+                <span className="pl-hub-card-verdict" data-pl-data="true">
                   {summary.verdict}
-                </p>
-              ) : null}
-            </button>
+                </span>
+              )}
+              {matches.length > 0 && (
+                <span className="pl-signal" data-pl-data="true">
+                  {id === "agent_protocols" &&
+                  matches[0].source === "otel:traces"
+                    ? "Agent or MCP spans"
+                    : matches[0].source}{" "}
+                  · {matches[0].index}
+                  {matches.length > 1 ? " +" + (matches.length - 1) : ""}
+                </span>
+              )}
+            </>
+          );
+          return (
+            <article
+              key={id}
+              className={
+                "pl-hub-card" +
+                (suggested(id)
+                  ? " pl-suggested"
+                  : !isConfigured
+                    ? " pl-hub-card-unconfigured"
+                    : "")
+              }
+            >
+              {id === "multicast" ? (
+                <a
+                  className="pl-card-open"
+                  id="multicast"
+                  ref={(link) => {
+                    if (
+                      link &&
+                      typeof location !== "undefined" &&
+                      location.hash === "#multicast" &&
+                      document.activeElement === document.body
+                    )
+                      link.focus();
+                  }}
+                  href={pageURL("multicast", mcParams)}
+                  data-testid="protocol-card-multicast"
+                >
+                  {body}
+                </a>
+              ) : (
+                <button
+                  className="pl-card-open"
+                  type="button"
+                  data-testid={"protocol-card-" + id}
+                  onClick={() => openLens(id)}
+                >
+                  {body}
+                </button>
+              )}
+              {matches.length > 0 && (
+                <details className="pl-profile-review">
+                  <summary>
+                    {suggested(id)
+                      ? "Review suggested profile"
+                      : "View detected sources"}
+                  </summary>
+                  <div data-pl-data="true">
+                    <strong>
+                      {id === "multicast" ? "Multicast" : sourceForLens(id)}
+                    </strong>{" "}
+                    ·{" "}
+                    {selectedScope
+                      ? "Verify scope " + selectedScope
+                      : "Choose a routing scope"}
+                    <ul>
+                      {matches.map((m) => (
+                        <li key={m.index + "/" + m.source}>
+                          <code>{m.index}</code> · {m.source} ·{" "}
+                          {m.count.toLocaleString()}{" "}
+                          {m.source.startsWith("metric:")
+                            ? "samples"
+                            : "events"}
+                          {id === "agent_protocols" && (
+                            <div className="pl-kind">
+                              Source kind{" "}
+                              <code>
+                                {m.source === "otel:traces"
+                                  ? "otel_traces"
+                                  : "stream_http"}
+                              </code>
+                            </div>
+                          )}
+                          {id === "multicast" && (
+                            <div className="pl-kind">
+                              Profile{" "}
+                              <code>
+                                {m.source === "stream:igmp"
+                                  ? "multicast_igmp"
+                                  : m.source === "stream:netflow"
+                                    ? "multicast_netflow"
+                                    : "multicast_nxos"}
+                              </code>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    Ask an administrator to verify the observer, fields and
+                    validity window before enabling coverage.{" "}
+                    <a href={pageURL("setup")}>Admin → Setup</a>
+                  </div>
+                </details>
+              )}
+            </article>
           );
         })}
-        {!showMulticast && visibleLenses.length === 0 ? (
+        {visibleLenses.length === 0 ? (
           <div className="pl-hub-card" role="status">
             <div className="pl-hub-card-head">
               <span className="pl-hub-card-title">No matching lenses</span>
@@ -1002,7 +1267,11 @@ export function ProtocolsPage({
             <p className="pl-hub-card-summary">
               {hubQuery.trim()
                 ? `No protocol lenses match "${hubQuery.trim()}".`
-                : "No configured protocol lenses in this view."}
+                : hubFilter === "suggested"
+                  ? discovery
+                    ? "No suggestions in this view."
+                    : "Checking sources…"
+                  : "No configured protocol lenses in this view."}
             </p>
             <div>
               <button

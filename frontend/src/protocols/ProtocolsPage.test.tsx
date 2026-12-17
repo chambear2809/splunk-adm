@@ -47,7 +47,7 @@ describe("ProtocolsPage hub landing", () => {
       "no matching activity",
     );
   });
-  it("renders Multicast standalone card and all protocol lens cards without auto-searching", () => {
+  it("renders Multicast and every lens without discovery in demo mode", () => {
     const search = vi.fn();
     const client: SearchClient = { search };
     const html = renderToStaticMarkup(

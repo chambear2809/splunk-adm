@@ -22,6 +22,7 @@ import {
   CLOCK_SKEW_HEALTH_COPY,
   mgmtPlaneClockSkewHref,
 } from "../admin/clockSkewHealth";
+import "../admin/healthOverview.css";
 
 type ContextFetchLike = (
   input: string,
@@ -174,53 +175,86 @@ export function HealthPage({
     adminConfirmed,
   );
   return (
-    <section className="atlas-admin-panel" aria-labelledby="health-title">
-      <h2 id="health-title">Data health</h2>
-      {!live ? (
-        <p role="status">Demo data · switch to Splunk to check health.</p>
-      ) : (
+    <section
+      className="atlas-admin-panel health-overview"
+      aria-labelledby="health-title"
+    >
+      <div className="health-toolbar-card">
+        <div className="health-toolbar-head">
+          <div className="health-toolbar-title">
+            <h2 id="health-title">Data health</h2>
+            {live && (
+              <p className="health-toolbar-note">
+                All configured sources · The end time sets the check time
+              </p>
+            )}
+          </div>
+          {live && (
+            <div className="health-toolbar" aria-label="Health controls">
+              <TimePicker
+                earliest={range.earliest}
+                latest={range.latest}
+                timezone={timezone}
+                live={live}
+                onChange={(e, l) =>
+                  setRange(
+                    healthWindow(
+                      `?${new URLSearchParams({ earliest: e, latest: l }).toString()}`,
+                      undefined,
+                      timezone,
+                    ),
+                  )
+                }
+              />
+              <Button
+                appearance="secondary"
+                label={busy ? "Checking…" : "Check again"}
+                onClick={checkAgain}
+                disabled={busy || !client}
+              />
+            </div>
+          )}
+        </div>
+        {!live && (
+          <p role="status" className="health-demo-note">
+            Demo data · switch to Splunk to check health.
+          </p>
+        )}
+      </div>
+      {live && (
         <>
-          <TimePicker
-            earliest={range.earliest}
-            latest={range.latest}
-            timezone={timezone}
-            live={live}
-            onChange={(e, l) =>
-              setRange(
-                healthWindow(
-                  `?${new URLSearchParams({ earliest: e, latest: l }).toString()}`,
-                  undefined,
-                  timezone,
-                ),
-              )
-            }
-          />{" "}
-          <Button
-            appearance="secondary"
-            label={busy ? "Checking…" : "Check again"}
-            onClick={checkAgain}
-            disabled={busy || !client}
-          />
           {busy && (
-            <p role="status">
+            <p role="status" className="health-status-banner">
               Checking data sources, flow quality and scheduled searches…
             </p>
           )}
           {error && <p role="alert">{error}</p>}
           {report && <HealthResults report={report} client={client} />}
-          <SummaryHealthSection
-            client={client}
-            refresh={report}
-            asOf={range.asOf}
-          />
           <UnmappedObserversCallout refresh={report} />
-          <ClockSkewHealthCallout />
           <ModifiedVendorTaCallout
             client={client}
             live={checkModifiedVendorTas}
             refresh={report}
           />
-          <LazyEcosystemReceiptPanel client={client} />
+          <SummaryHealthSection
+            client={client}
+            refresh={report}
+            asOf={range.asOf}
+          />
+          <section
+            className="health-card health-diagnostics-card"
+            aria-labelledby="health-diagnostics-title"
+          >
+            <h3 id="health-diagnostics-title">Diagnostics &amp; reference</h3>
+            <details className="admin-resources">
+              <summary>Check device clock alignment</summary>
+              <ClockSkewHealthCallout />
+            </details>
+            <details className="admin-resources">
+              <summary>Additional integration receipts</summary>
+              <LazyEcosystemReceiptPanel client={client} />
+            </details>
+          </section>
         </>
       )}
     </section>
@@ -247,13 +281,35 @@ function SummaryHealthSection({
     return () => controller.abort();
   }, [client, refresh, asOf]);
   if (h === undefined) return null;
+  const pillTone =
+    !h || h.status === "disabled"
+      ? "neutral"
+      : h.status === "ok"
+        ? "ok"
+        : "warn";
+  const pillLabel = !h
+    ? "Unavailable"
+    : h.status === "ok"
+      ? "Healthy"
+      : h.status === "disabled"
+        ? "Disabled"
+        : h.status === "lagging"
+          ? "Lagging"
+          : h.status === "gaps"
+            ? "Gaps detected"
+            : "No summaries";
   return (
-    <section aria-labelledby="summary-health-title">
-      <h3 id="summary-health-title">Graph summaries</h3>
+    <section className="health-card" aria-labelledby="summary-health-title">
+      <div className="health-section-head">
+        <h3 id="summary-health-title">Graph summaries</h3>
+        <span className={`health-pill is-${pillTone}`}>{pillLabel}</span>
+      </div>
       <p
         role="status"
         className={
-          h && h.status !== "ok" && h.status !== "disabled" ? "warn" : ""
+          h && h.status !== "ok" && h.status !== "disabled"
+            ? "health-summary-status warn"
+            : "health-summary-status"
         }
       >
         {h ? summaryHealthText(h) : "Unavailable"}
@@ -275,7 +331,7 @@ function SummaryHealthSection({
 function ClockSkewHealthCallout() {
   return (
     <section className="callout" aria-labelledby="clock-skew-health-title">
-      <h3 id="clock-skew-health-title">{CLOCK_SKEW_HEALTH_COPY.title}</h3>
+      <h4 id="clock-skew-health-title">{CLOCK_SKEW_HEALTH_COPY.title}</h4>
       <p>{CLOCK_SKEW_HEALTH_COPY.body}</p>
       <p>
         <a href={mgmtPlaneClockSkewHref()}>
@@ -318,7 +374,7 @@ function UnmappedObserversCallout({ refresh }: { refresh?: unknown }) {
         <h3>Unmapped observers</h3>
         <p>Observer mappings could not be read. Retry from Setup.</p>
         <p>
-          <a href={pageURL("setup")}>Open observer mapping</a>
+          <a href={pageURL("setup") + "#observers"}>Open observer mapping</a>
         </p>
       </section>
     );
@@ -333,7 +389,7 @@ function UnmappedObserversCallout({ refresh }: { refresh?: unknown }) {
         cluster evidence.
       </p>
       <p>
-        <a href={pageURL("setup")}>Open observer mapping</a>
+        <a href={pageURL("setup") + "#observers"}>Open observer mapping</a>
       </p>
     </section>
   );

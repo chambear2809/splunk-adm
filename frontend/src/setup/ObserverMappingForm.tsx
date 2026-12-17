@@ -64,7 +64,7 @@ export function ObserverMappingForm({
             setScope("");
             setCluster("");
             onNotice(
-              "Observer mapping stored. Insert-only KV does not replace an existing row.",
+              "Observer mapping saved. Existing mappings are preserved.",
             );
             onMapped();
           })
@@ -81,11 +81,10 @@ export function ObserverMappingForm({
           });
       }}
     >
-      <h3>Map an unmapped observer</h3>
+      <h4>Map an unmapped observer</h4>
       <p className="muted">
-        Insert-only. Reserved unmapped, unknown, or reserved scopes are
-        rejected. NetFlow exporters, APIC hosts, FTD devices, clusters and
-        Hubble nodes use this form instead of a CSV edit.
+        Add a new mapping without changing existing ones. Choose a scope other
+        than unmapped, unknown or reserved.
       </p>
       <label>
         Observer kind
@@ -133,7 +132,7 @@ export function ObserverMappingForm({
       )}
       <button
         type="submit"
-        className="secondary-button"
+        className="atlas-btn-primary"
         disabled={
           disabled || busy || !kind.trim() || !observer.trim() || !scope.trim()
         }

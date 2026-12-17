@@ -76,7 +76,7 @@ examples. The release check independently limits dotted IPv4 literals by
 [file and occurrence count](../tools/packaged-ipv4.json), including frontend
 bundles and network ranges AppInspect misses. Retain classification ranges,
 loopback and broadcast constants. Keep deployment addresses out of shipped
-examples. This literal check does not detect dynamically constructed addresses.
+examples. The Protocols bundle uses the IGMP general-query address and the IPv4 multicast prefix once each for group classification. This literal check does not detect dynamically constructed addresses.
 
 ### Process execution review
 

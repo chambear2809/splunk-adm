@@ -1,3 +1,4 @@
+import { AI_ENDPOINT_SNIS } from "../../../agents/signals";
 import {
   agentSpanNormalization,
   AGENT_SPAN_PREDICATE,
@@ -94,13 +95,6 @@ export const AGENT_PROTOCOLS_WIRE_FIELDS = [
   "k8s.namespace.name",
   "k8s.cluster.name",
 ] as const;
-
-const AI_ENDPOINT_SNIS = [
-  "api.openai.com",
-  "api.anthropic.com",
-  "api.groq.com",
-  "generativelanguage.googleapis.com",
-];
 
 export interface AgentProtocolsRow {
   id: string;

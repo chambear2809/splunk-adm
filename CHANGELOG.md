@@ -13,6 +13,26 @@ effective `local/` overrides afterwards.
 
 ## [Unreleased]
 
+## [0.10.13] - 2026-12-16
+
+### Changed
+
+- Redesigned the Admin shell, Setup sub-page, and Data Health page for clearer status visibility and lower operator friction:
+  - Setup now uses a 4-step primary checklist with semantic section status pills, a compact discovery card, a scrollable sticky-header source expectations table with human-readable cadence/freshness hints, one-click draft staging and activation for detected sources, observer scope autocomplete, and one-click bulk enabling of ready builder schedules with partial-failure recovery.
+  - Moved the read-only Cisco v2 contract status panel and recovery/ownership resources into a dedicated Advanced & Resources area below the primary setup checklist.
+  - Data Health now features a single-row aligned toolbar, a 4-card executive KPI summary strip (Overall, Active sources, Data quality, Scheduled searches), card-based sections with semantic status pills and labeled Event/Indexed timestamps, properly styled warning callouts, and a consolidated Diagnostics & reference card.
+- Improved Protocols discovery and lens ergonomics, including catalog-backed protocol discovery, agent-protocol adapter refinements, and updated browser/lab verification.
+
+### Fixed
+
+- Exposed `SearchAccessDeniedError` on `__AtlasAdminHost.searchClient` and aligned `vite.admin.shared.ts` bundled inputs so Stream Estimate-mode error handling and Admin asset versioning work reliably in the Splunk production bundle.
+- Kept the Admin navigation header mounted in `AdminLazyPage` during loading/error states to eliminate layout shift.
+- Aligned Data Health KPI status calculations with active source, data-quality, and scheduled-search readiness, and routed bulk draft edits through the same revision-conflict checks as single-row edits.
+
+### Upgrade actions
+
+- Follow the [upgrade guide](docs/UPGRADES.md). No KV schema or macro migration is required from 0.10.12.
+
 ## [0.10.12] - 2026-12-15
 
 ### Fixed

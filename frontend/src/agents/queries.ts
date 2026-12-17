@@ -1,3 +1,5 @@
+import { AGENT_SPAN_PREDICATE } from "./signals";
+export { AGENT_SPAN_PREDICATE } from "./signals";
 import type { AgentSessionSpan } from "./contract";
 import { isIpLiteral } from "../trace/standaloneTrace";
 import { validateIndexName } from "../data/deploymentHealth";
@@ -75,11 +77,6 @@ export const AGENT_OTEL_FIELDS = [
   "graph.node.parent_id",
   "gen_ai.security.event_id",
 ] as const;
-
-// Splunk HEC's OTel exporter retains semantic span fields under attributes.
-// Keep accepting feeds that already extract the same fields at the top level.
-export const AGENT_SPAN_PREDICATE =
-  '("gen_ai.agent.name"=* OR "attributes.gen_ai.agent.name"=* OR "mcp.method.name"=* OR "attributes.mcp.method.name"=*)';
 
 export function agentSpanNormalization(): string {
   const assignments = AGENT_OTEL_FIELDS.filter((field) => field !== "_time")

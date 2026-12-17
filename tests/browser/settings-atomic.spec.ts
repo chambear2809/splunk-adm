@@ -6,6 +6,9 @@ test("server conflict preserves the draft, refreshes the saved revision, and req
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=deployment-server-conflict",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   const source = page.getByLabel("Expectation for NetFlow", { exact: true });
   await expect(source).toBeEnabled();
   await source.selectOption("active");
@@ -40,6 +43,9 @@ test("unqualified deployment keeps saved settings visible and explains disabled 
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=deployment-write-disabled",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   await expect(
     page.getByText("Saved expectations; active data contract: 1.", {
       exact: true,
@@ -69,6 +75,9 @@ test("save is withheld for a clean configured draft and offered for absent setti
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=setup&mode=live");
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   const source = page.getByLabel("Expectation for NetFlow", { exact: true });
   await expect(source).toBeEnabled();
   await expect(saveButton(page)).toBeDisabled();
@@ -78,6 +87,9 @@ test("save is withheld for a clean configured draft and offered for absent setti
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=deployment-absent",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   await expect(
     page.getByText("No deployment expectations have been saved.", {
       exact: true,
@@ -110,6 +122,9 @@ async function uncertainSetup(page: import("@playwright/test").Page) {
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=deployment-write-uncertain",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   const source = page.getByLabel("Expectation for NetFlow", { exact: true });
   await expect(source).toBeEnabled();
   await source.selectOption("active");
@@ -185,6 +200,10 @@ test("verifying a setup change keeps the checklist mounted and moves focus to th
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=setup-stale",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Index macros", exact: true }).click();
   const sources = page.locator('[aria-label="Deployment sources"]');
   await expect(sources).toBeVisible();
   await page

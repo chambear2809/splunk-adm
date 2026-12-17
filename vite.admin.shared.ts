@@ -28,6 +28,11 @@ const bundledFiles = [
   "frontend/src/data/vendorTaCheck.ts",
   "frontend/src/data/summaryHealth.ts",
   "frontend/src/components/ModifiedVendorTaCallout.tsx",
+  "frontend/src/protocols/shared/streamReadiness.ts",
+  "frontend/src/protocols/shared/searchDeadline.ts",
+  "frontend/src/data/optionalJobs.ts",
+  "frontend/src/app/CloudRbacBanner.tsx",
+  "frontend/src/data/cloudRbac.ts",
 ];
 
 export function adminAssetVersion() {
@@ -37,6 +42,9 @@ export function adminAssetVersion() {
     "vite.admin.config.ts",
     "vite.admin.shared.ts",
     ...bundledFiles,
+    ...readdirSync("frontend/src/setup")
+      .filter((name) => /\.(tsx?|css)$/.test(name) && !name.includes(".test."))
+      .map((name) => "frontend/src/setup/" + name),
     ...readdirSync("frontend/src/admin")
       .filter((name) => /\.(tsx?|css)$/.test(name) && !name.includes(".test."))
       .map((name) => `frontend/src/admin/${name}`),
@@ -63,7 +71,6 @@ const hostModules = new Map([
   ["@splunk/react-ui/Text", "splunkText"],
   ["@splunk/splunk-utils/fetch", "splunkFetch"],
   ["@splunk/splunk-utils/url", "splunkUrl"],
-  ["lucide-react", "lucideIcons"],
   ...Object.entries(host).map(([path, name]): [string, string] => [
     resolve(path),
     name,

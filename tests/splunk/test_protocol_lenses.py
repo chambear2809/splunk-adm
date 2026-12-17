@@ -38,6 +38,15 @@ try {
   } else if (input.kind === 'dns_hubble') {
     const { buildDnsOpsSearch } = await vite.ssrLoadModule('/frontend/src/protocols/lenses/dns_ops/adapter.ts');
     console.log(JSON.stringify(buildDnsOpsSearch(input.options)));
+  } else if (input.kind === 'discovery') {
+    const { discoverProtocols } = await vite.ssrLoadModule('/frontend/src/protocols/shared/discovery.ts');
+    const probes = [];
+    const client = { search: async ({search}) => {
+      probes.push(search);
+      return {rows: probes.length === 1 ? input.options.sources : [], warnings: [], errors: []};
+    }};
+    await discoverProtocols(client, input.options, new AbortController().signal);
+    console.log(JSON.stringify(probes));
   } else if (input.kind === 'call') {
     const mod = await vite.ssrLoadModule(input.module);
     console.log(JSON.stringify(mod[input.fn](...input.args)));
@@ -50,7 +59,7 @@ try {
 """
 
 
-def _build_spl(kind: str, options: dict) -> str:
+def _build_spl(kind: str, options: dict) -> str | list[str]:
     completed = subprocess.run(
         ["node", "--input-type=module", "-e", FRONTEND_SPL_RUNNER],
         cwd=ROOT,
@@ -123,6 +132,75 @@ class ProtocolLensesRuntimeTest(unittest.TestCase):
         self.token = uuid.uuid4().hex[:10]
         self.latest = int(time.time()) + 10
         self.earliest = self.latest - 300
+
+    def test_protocol_discovery_uses_event_agent_multicast_and_metric_evidence(self):
+        observed = self.earliest + 60
+        sources = [
+            (
+                "otel_traces",
+                "otel:traces",
+                {"attributes": {"gen_ai.agent.name": "lab-agent"}},
+            ),
+            ("netflow", "stream:netflow", {"dest_ip": "239.1.1.1"}),
+            ("netflow", "stream:igmp", {"type": 22}),
+        ]
+        self._hec(
+            [
+                {
+                    "index": index,
+                    "sourcetype": source,
+                    "event": event,
+                    "time": observed,
+                    "host": self.token,
+                }
+                for index, source, event in sources
+            ]
+        )
+        lab.ingest_metrics(
+            "netmetrics",
+            [
+                {
+                    "time": observed,
+                    "host": self.token,
+                    "fields": {"metric_name:ntp.offset": 3.0, "site": "lab"},
+                }
+            ],
+        )
+        inventory, activity, metrics = _build_spl(
+            "discovery",
+            {
+                "earliest": self.earliest,
+                "latest": self.latest,
+                "scope": "lab",
+                "profiles": [
+                    {
+                        "scope": "lab",
+                        "index": index,
+                        "validFrom": self.earliest,
+                        "validUntil": self.latest,
+                    }
+                    for index in ["netflow", "netmetrics"]
+                ],
+                "sources": [
+                    {"index": index, "sourcetype": st, "count": 1}
+                    for index, st, _ in sources
+                ],
+            },
+        )
+        for query, field, expected in [
+            (inventory, "sourcetype", {"otel:traces", "stream:netflow", "stream:igmp"}),
+            (activity, "sourcetype", {"otel:traces", "stream:netflow"}),
+            (metrics, "metric_name", {"ntp.offset"}),
+        ]:
+            with self.subTest(field=field, command=query.split(" count")[0][:12]):
+                deadline = time.monotonic() + 30
+                while True:
+                    rows = lab.search(query, self.earliest, self.latest)
+                    found = {row[field] for row in rows if int(row["count"]) > 0}
+                    if expected <= found or time.monotonic() >= deadline:
+                        break
+                    time.sleep(1)
+                self.assertLessEqual(expected, found)
 
     def test_drops_nd_brace_field_search_returns_only_drop_rows(self):
         """Confirm Splunk executes unquoted stats{}.dropPktCount>0 pre-head filter."""

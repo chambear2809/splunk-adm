@@ -45,9 +45,11 @@ export function protocolsCoreAssetVersion() {
   const files = [
     "package-lock.json",
     "vite.protocols-core.config.ts",
+    "frontend/src/protocols/ProtocolsLazyPage.tsx",
     "vite.protocols-core.shared.ts",
     "tools/protocol-lenses.mjs",
     ...collectProtocolCoreFiles("frontend/src/protocols"),
+    ...collectProtocolCoreFiles("frontend/src/multicast"),
     ...Object.keys(PROTOCOLS_HOST_MODULES).map((path) => `${path}.ts`),
     "frontend/src/data/otelNetworkAdapters/index.ts",
     "frontend/src/data/otelNetworkAdapters/shared.ts",

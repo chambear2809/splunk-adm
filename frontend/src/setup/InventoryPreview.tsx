@@ -77,6 +77,7 @@ export function InventoryPreview({ enabled }: { enabled: boolean }) {
         Preview verified indexed assignments without publishing mappings.
       </p>
       <button
+        className="atlas-btn-secondary"
         type="button"
         disabled={!enabled || busy}
         onClick={() => {

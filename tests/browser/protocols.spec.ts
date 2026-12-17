@@ -75,7 +75,7 @@ test.describe("Protocol Lens UX contract", () => {
       { width: 1440, height: 900 },
       { width: 1280, height: 800 },
     ] as const) {
-      test(`hub renders standalone Multicast and 21 lens cards without overflow (${viewport.width}x${viewport.height} ${theme})`, async ({
+      test(`hub renders all 23 cards without overflow (${viewport.width}x${viewport.height} ${theme})`, async ({
         page,
       }) => {
         await page.setViewportSize(viewport);
@@ -686,16 +686,103 @@ test.describe("Protocol Lens UX contract", () => {
     expect(query.get("p_earliest")).toBe(String(earliest));
     expect(query.get("p_latest")).toBe(String(latest));
     expect(query.has("p_lens")).toBe(false);
-    expect(
-      await page.evaluate(
-        () =>
-          (window as unknown as { __protocolHarnessSearches?: string[] })
-            .__protocolHarnessSearches ?? [],
-      ),
-    ).toEqual([]);
+    await expect(
+      page.getByTestId("protocol-card-agent_protocols"),
+    ).toContainText("Agent or MCP spans");
+    const probes = await page.evaluate(
+      () =>
+        (window as unknown as { __protocolHarnessSearches: string[] })
+          .__protocolHarnessSearches,
+    );
+    expect(probes.some((s) => s.includes("index=netflow_1"))).toBe(true);
+    for (const search of probes) {
+      expect(search).not.toContain("index=netflow_0");
+      expect(search).toMatch(
+        /^(\| [tm]stats count|search .*mcp\.method\.name)/,
+      );
+    }
   });
 
-  test("live hub does zero SPL searches on mount, loads traffic mix on click, and gates deep-linked lens on config state", async ({
+  for (const flowOnly of [false, true])
+    test(
+      "Multicast shows missing " +
+        (flowOnly ? "receiver" : "sender") +
+        " coverage in Check all",
+      async ({ page }) => {
+        await page.route(
+          "**/storage/collections/data/adm_protocol_profiles*",
+          (r) => r.fulfill({ json: [] }),
+        );
+        const profile = flowOnly
+          ? {
+              scope: "prod",
+              index: "mcdata",
+              validFrom: 1700000000,
+              validUntil: 1900000000,
+              id: "flow",
+              observer: "192.0.2.1",
+              source: "multicast_netflow",
+              observationDomain: "1",
+              template: "256",
+              direction: "ingress",
+              samplingInterval: 1,
+              replication: "after",
+              counters: "delta",
+            }
+          : {
+              scope: "prod",
+              index: "mcdata",
+              validFrom: 1700000000,
+              validUntil: 1900000000,
+              id: "igmp",
+              observer: "sensor1",
+              source: "multicast_igmp",
+              captureInterface: "eth0",
+              segment: { kind: "vlan", id: "10", domain: "fabric" },
+              placement: "endpoint",
+              endpointReporters: ["192.0.2.10"],
+              proxyReporters: [],
+              v3Encoding: "flat-counted",
+            };
+        await page.route(
+          "**/storage/collections/data/adm_multicast_profiles*",
+          (r) =>
+            r.fulfill({
+              json: [
+                {
+                  _key: "active",
+                  configuration: JSON.stringify({
+                    version: 1,
+                    profiles: [profile],
+                  }),
+                },
+              ],
+            }),
+        );
+        await page.goto(
+          "/tests/browser/protocols.html?scenario=hub_live&theme=light",
+        );
+        await expect(page.getByText("1/23 configured")).toBeVisible();
+        await page
+          .getByRole("button", { name: "Configured", exact: true })
+          .click();
+        const card = page.getByTestId("protocol-card-multicast");
+        await expect(card).toContainText("Not checked");
+        await expect(card).toHaveAttribute("href", /mc_scope=prod/);
+        await page.getByRole("button", { name: "Check all" }).click();
+        await expect(card).toContainText("0 groups observed");
+        await expect(card).toContainText(
+          flowOnly
+            ? "receiver interest is not observed"
+            : "sender traffic is not observed",
+        );
+        await expect(card).toContainText("Unknown");
+        await page.getByRole("button", { name: /^Suggested/ }).click();
+        await expect(card).toHaveCount(0);
+      },
+    );
+
+  test("live hub discovers compatible sources on mount, loads traffic mix on click, and gates deep-linked lens on config state", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -730,16 +817,40 @@ test.describe("Protocol Lens UX contract", () => {
       },
     );
 
+    await page.route(
+      "**/storage/collections/data/adm_multicast_profiles*",
+      (route) => route.fulfill({ json: [] }),
+    );
     await page.goto(
       "/tests/browser/protocols.html?scenario=hub_live&theme=light",
     );
-    await expect(page.getByText("1/22 configured")).toBeVisible();
+    await expect(page.getByText("1/23 configured")).toBeVisible();
+    const agent = page.getByTestId("protocol-card-agent_protocols");
+    await expect(agent).toContainText("Agent or MCP spans");
+    await expect(page.getByTestId("protocol-card-multicast")).toContainText(
+      "Source detected",
+    );
+    await page.getByRole("button", { name: /^Suggested/ }).click();
+    await expect(page.getByTestId("protocol-card-qos_icmp")).toHaveCount(0);
+    await expect(page.getByTestId("protocol-card-dns_ops")).toContainText(
+      "dns.check.result",
+    );
+    const card = page.locator("article").filter({ has: agent });
+    await card.getByText("Review suggested profile").click();
+    await expect(card).toContainText("otel_traces · otel:traces · 8 events");
+    await page.getByRole("button", { name: "Configured", exact: true }).click();
+    await expect(agent).toHaveCount(0);
+    await expect(page.getByTestId("protocol-card-multicast")).toHaveCount(0);
+    await page.getByRole("button", { name: "All", exact: true }).click();
     const mountSearches = await page.evaluate(
       () =>
         (window as unknown as { __protocolHarnessSearches?: string[] })
           .__protocolHarnessSearches ?? [],
     );
-    expect(mountSearches).toHaveLength(0);
+    expect(mountSearches).toHaveLength(3);
+    expect(mountSearches[0]).toContain("| tstats");
+    expect(mountSearches[1]).toContain("mcp.method.name");
+    expect(mountSearches[2]).toContain("| mstats");
 
     await page.getByRole("button", { name: "Load traffic mix" }).click();
     await expect(page.getByText("HTTPS/TLS (443) 60%")).toBeVisible();
@@ -750,7 +861,7 @@ test.describe("Protocol Lens UX contract", () => {
         (window as unknown as { __protocolHarnessSearches?: string[] })
           .__protocolHarnessSearches ?? [],
     );
-    expect(afterClickSearches).toHaveLength(1);
+    expect(afterClickSearches).toHaveLength(4);
 
     // Deep-linked lens while KV Store config request is pending -> loading gate,
     // then config error banner once the held request rejects.

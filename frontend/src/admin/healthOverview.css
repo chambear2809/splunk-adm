@@ -1,0 +1,452 @@
+/* Admin footer resource alignment */
+.atlas-admin .admin-footer-resource {
+  max-width: 1180px;
+  box-sizing: border-box;
+  margin-top: 14px;
+  padding: 10px 18px;
+  border: 1px solid var(--adm-line);
+  border-radius: 8px;
+  background: var(--adm-surface);
+}
+
+.atlas-admin .admin-footer-resource .admin-resources {
+  margin: 0;
+}
+
+/* Data health page layout */
+.health-overview {
+  max-width: 1180px;
+}
+
+/* Toolbar card */
+.health-toolbar-card {
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: 8px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+
+.health-toolbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.health-toolbar-title h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.health-toolbar-note {
+  margin: 3px 0 0;
+  color: var(--adm-ink-2);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.health-demo-note {
+  margin: 8px 0 0;
+  color: var(--adm-ink-2);
+}
+
+.health-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.health-toolbar .atlas-time-picker {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.health-toolbar .atlas-time-picker > span {
+  display: inline;
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--adm-ink-2);
+}
+
+.health-toolbar .atlas-time-picker > small {
+  display: inline;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--adm-ink-2);
+}
+
+.health-toolbar .atlas-time-picker > p[role="alert"] {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+}
+
+.health-status-banner {
+  margin: 0 0 12px;
+  color: var(--adm-ink-2);
+  font-size: 0.85rem;
+}
+
+.health-check-meta {
+  margin: 0 0 12px;
+  color: var(--adm-ink-2);
+}
+
+.health-notice {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--adm-line);
+  border-radius: 6px;
+  background: var(--adm-card-head);
+  color: var(--adm-ink);
+}
+
+/* 4-card executive KPI strip */
+.health-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+.health-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-left: 3px solid var(--adm-ink-2);
+  border-radius: 8px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.health-kpi-card.is-ok {
+  border-left-color: var(--adm-ok-ink);
+}
+
+.health-kpi-card.is-warn {
+  border-left-color: var(--adm-warn-icon);
+}
+
+.health-kpi-card.is-error {
+  border-left-color: var(--adm-error-ink);
+}
+
+.health-kpi-card.is-neutral {
+  border-left-color: var(--adm-ink-2);
+}
+
+.health-kpi-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--adm-ink-2);
+}
+
+.health-kpi-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--adm-ink);
+  margin-top: 2px;
+}
+
+.health-kpi-sub {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--adm-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Card-based sections */
+.health-card {
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: 8px;
+  padding: 16px 18px;
+  margin: 14px 0;
+}
+
+.health-card > h3:first-child {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.health-section-head,
+.health-sources-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 6px;
+}
+
+.health-section-head h3,
+.health-sources-title h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.health-sources-title label,
+.health-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--adm-ink-2);
+  cursor: pointer;
+}
+
+.health-overview .muted.small {
+  max-width: 92ch;
+  margin: 4px 0 10px;
+  line-height: 1.45;
+  color: var(--adm-ink-2);
+}
+
+.health-overview .health-table {
+  margin: 10px 0 12px;
+}
+
+/* Semantic status pills */
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.health-pill.is-ok {
+  background: var(--adm-ok-bg);
+  color: var(--adm-ok-ink);
+}
+
+.health-pill.is-warn {
+  background: var(--adm-warn-bg);
+  color: var(--adm-warn-ink);
+}
+
+.health-pill.is-error {
+  background: var(--adm-error-bg);
+  color: var(--adm-error-ink);
+}
+
+.health-pill.is-neutral {
+  background: var(--adm-card-head);
+  color: var(--adm-ink-2);
+}
+
+/* Scannable table cell typography */
+.health-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-start;
+}
+
+.health-cell-meta {
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--adm-ink-2);
+}
+
+.health-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.health-kv {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.health-kv-label {
+  min-width: 48px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--adm-ink-2);
+}
+
+.health-kv-value {
+  color: var(--adm-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.health-kv-muted {
+  color: var(--adm-ink-2);
+}
+
+.health-metric-value {
+  font-weight: 600;
+  color: var(--adm-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.health-metric-warn {
+  font-weight: 600;
+  color: var(--adm-warn-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scheduled search issue rows */
+.health-job-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.health-job-issue-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--adm-line);
+  border-radius: 6px;
+  background: var(--adm-card-head);
+}
+
+.health-job-issue-name {
+  font-size: 0.86rem;
+  color: var(--adm-ink);
+}
+
+/* Attention summary and warning callouts */
+.health-attention-summary,
+.health-overview .callout {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+}
+
+.health-attention-summary {
+  background: var(--adm-warn-bg);
+  color: var(--adm-warn-ink);
+  border-left: 3px solid var(--adm-warn-icon);
+}
+
+.health-attention-summary h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: var(--adm-warn-ink);
+}
+
+.health-attention-summary p {
+  margin: 4px 0;
+}
+
+.health-attention-summary a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.health-overview .callout {
+  background: var(--adm-card-head);
+  border: 1px solid var(--adm-line);
+  color: var(--adm-ink);
+}
+
+.health-overview .callout h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.health-overview .callout p {
+  margin: 4px 0;
+}
+
+.health-overview .callout.warn {
+  background: var(--adm-warn-bg);
+  color: var(--adm-warn-ink);
+  border: 1px solid color-mix(in srgb, var(--adm-warn-icon) 35%, transparent);
+  border-left: 3px solid var(--adm-warn-icon);
+}
+
+.health-overview .callout.warn h3,
+.health-overview .callout.warn p,
+.health-overview .callout.warn li {
+  color: var(--adm-warn-ink);
+}
+
+.health-overview .callout.warn a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.health-overview .callout.warn ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.health-summary-status {
+  margin: 6px 0 4px;
+  color: var(--adm-ink);
+}
+
+.health-summary-status.warn {
+  color: var(--adm-warn-ink);
+  font-weight: 500;
+}
+
+.health-stream-actions {
+  margin-top: 12px;
+}
+
+.health-diagnostics-card .admin-resources {
+  margin: 4px 0;
+}
+
+/* Compact overrides when HealthResults renders inside header popover */
+.popover.health .health-kpi-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.popover.health .health-card {
+  padding: 12px 14px;
+  margin: 10px 0;
+}
+
+@media (max-width: 820px) {
+  .health-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .health-toolbar-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .health-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

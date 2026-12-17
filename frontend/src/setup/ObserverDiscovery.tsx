@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   observerMappingClient,
   type ObserverMapping,
@@ -9,10 +9,12 @@ import {
   OBSERVER_DISCOVERY_SEARCH,
   type DiscoveryRow,
 } from "./observerDrafts";
+import { SuggestionList } from "./setupLists";
 
 export function ObserverDiscovery({
   search,
   existing,
+  scopeSuggestions = [],
   disabled,
   onMapped,
   onError,
@@ -20,6 +22,7 @@ export function ObserverDiscovery({
 }: {
   search?: SearchClient;
   existing: readonly { observer: string }[];
+  scopeSuggestions?: readonly string[];
   disabled: boolean;
   onMapped: () => void;
   onError: (message: string) => void;
@@ -27,6 +30,8 @@ export function ObserverDiscovery({
 }) {
   const [drafts, setDrafts] = useState<ObserverMapping[]>([]);
   const [busy, setBusy] = useState(false);
+  const listId = `${useId()}-discovery-scopes`;
+  const scopeListId = scopeSuggestions.length ? listId : undefined;
   const discover = async () => {
     if (!search || busy) return;
     setBusy(true);
@@ -76,47 +81,71 @@ export function ObserverDiscovery({
   };
   return (
     <div className="atlas-observer-discovery">
-      <button
-        type="button"
-        className="atlas-btn-secondary"
-        disabled={disabled || busy || !search}
-        onClick={() => void discover()}
-      >
-        Discover observers
-      </button>
-      {drafts.map((draft) => (
-        <DraftRow
-          key={`${draft.observer_kind}:${draft.observer}`}
-          draft={draft}
-          disabled={disabled}
-          onSave={save}
-        />
-      ))}
+      <div className="atlas-observer-discovery-bar">
+        <button
+          type="button"
+          className="atlas-btn-secondary"
+          disabled={disabled || busy || !search}
+          onClick={() => void discover()}
+        >
+          Discover observers
+        </button>
+        {drafts.length > 0 && (
+          <span className="muted">
+            {drafts.length} unmapped{" "}
+            {drafts.length === 1 ? "observer" : "observers"} ready to assign
+          </span>
+        )}
+      </div>
+      {scopeListId && (
+        <SuggestionList id={scopeListId} values={scopeSuggestions} />
+      )}
+      {drafts.length > 0 && (
+        <div className="atlas-observer-drafts">
+          {drafts.map((draft) => (
+            <DraftRow
+              key={`${draft.observer_kind}:${draft.observer}`}
+              draft={draft}
+              scopeListId={scopeListId}
+              disabled={disabled}
+              onSave={save}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 function DraftRow({
   draft,
+  scopeListId,
   disabled,
   onSave,
 }: {
   draft: ObserverMapping;
+  scopeListId?: string;
   disabled: boolean;
   onSave: (draft: ObserverMapping, scope: string) => void;
 }) {
   const [scope, setScope] = useState("");
   return (
-    <p>
-      {draft.observer_kind} {draft.observer}{" "}
+    <div className="atlas-observer-draft-row">
+      <span className="atlas-observer-draft-id">
+        <span className="admin-pill" data-tone="neutral">
+          {draft.observer_kind}
+        </span>
+        <code>{draft.observer}</code>
+      </span>
       <input
         aria-label={`Scope for ${draft.observer}`}
+        list={scopeListId}
         value={scope}
         disabled={disabled}
         onChange={(event) => setScope(event.target.value)}
-        placeholder="scope"
+        placeholder="Assign scope"
         spellCheck={false}
-      />{" "}
+      />
       <button
         type="button"
         className="atlas-btn-primary"
@@ -125,6 +154,6 @@ function DraftRow({
       >
         Save mapping
       </button>
-    </p>
+    </div>
   );
 }

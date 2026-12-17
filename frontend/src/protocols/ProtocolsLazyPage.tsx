@@ -10,7 +10,10 @@ import {
   routingScope,
   validText,
 } from "../data/evidence";
-import { protocolConfigClient } from "../data/evidenceConfig";
+import {
+  multicastConfigClient,
+  protocolConfigClient,
+} from "../data/evidenceConfig";
 import { optionalJobs } from "../data/optionalJobs";
 import {
   SearchAccessDeniedError,
@@ -69,7 +72,7 @@ export async function loadProtocolsPage() {
           routingScope,
           validText,
         },
-        evidenceConfig: { protocolConfigClient },
+        evidenceConfig: { multicastConfigClient, protocolConfigClient },
         optionalJobs: { optionalJobs },
         searchClient: { SearchAccessDeniedError, requireNoSearchErrors },
         urlState: { pageURL, URL_STATE_CHANGED },

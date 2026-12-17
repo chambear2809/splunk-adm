@@ -112,7 +112,10 @@ export class OptionalJobBudget {
               ...request,
               optionalSource: source,
               signal: controller.signal,
-              budget: { serverSeconds: 30, clientMilliseconds: 35000 },
+              budget:
+                source === "protocol_discovery"
+                  ? { serverSeconds: 10, clientMilliseconds: 15000 }
+                  : { serverSeconds: 30, clientMilliseconds: 35000 },
               onLifecycle: (event: SearchLifecycleEvent) => {
                 if (event.state === "creating") {
                   creating = true;

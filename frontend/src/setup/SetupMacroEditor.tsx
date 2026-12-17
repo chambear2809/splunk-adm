@@ -57,6 +57,7 @@ export function SetupMacroEditor({
       </Table.Cell>
       <Table.Cell>
         <Button
+          aria-label={`Save ${macro.name}`}
           disabled={
             disabled ||
             !macro.canWrite ||
@@ -65,7 +66,7 @@ export function SetupMacroEditor({
           }
           onClick={() => save(macro.name, value)}
         >
-          Save {macro.name}
+          Save
         </Button>
       </Table.Cell>
     </Table.Row>

@@ -53,7 +53,8 @@ describe("pipeline health", () => {
     );
     expect(html).toContain("1 source needs attention");
     expect(html).toContain("Receipt window · 1 h");
-    expect(html.indexOf("Active ACI")).toBeLessThan(html.indexOf("Optional"));
+    expect(html).toContain("Show staged and unselected");
+    expect(html).not.toContain("No feed");
     expect(html).toContain("Review source expectations in Setup");
   });
   it("preserves the deployment URL prefix in endpoint navigation", () => {
@@ -1074,5 +1075,96 @@ describe("health as of a past window", () => {
     );
     expect(r.asOf).toBeUndefined();
     for (const [req] of probe.mock.calls) expect(req.now).toBeUndefined();
+  });
+});
+
+describe("HealthKpiStrip summary accuracy", () => {
+  const baseReport = (overrides: Partial<HealthReport> = {}): HealthReport => ({
+    checkedAt: 1700000100,
+    deployment: deployment("aci"),
+    sources: [
+      {
+        id: "aci",
+        name: "ACI",
+        expectation: "active",
+        status: "ok",
+        records: 100,
+        latestEvent: 1700000050,
+        latestIndexed: 1700000060,
+        staleAfterSeconds: 1200,
+        probeLookbackSeconds: 604800,
+      },
+    ],
+    optionalEvidence: [],
+    qualityRequired: true,
+    quality: {
+      evaluated: 100,
+      excluded: 0,
+      incomplete: false,
+      issues: [],
+    },
+    jobs: [],
+    warnings: [],
+    ...overrides,
+  });
+
+  it("reports Overall Healthy when active sources and quality checks are clean", () => {
+    const html = renderToStaticMarkup(<HealthResults report={baseReport()} />);
+    expect(html).toContain("All active checks passing");
+    expect(html).toContain("1 / 1 healthy");
+  });
+
+  it("reports Needs review (not Healthy) when data quality has issues", () => {
+    const html = renderToStaticMarkup(
+      <HealthResults
+        report={baseReport({
+          quality: {
+            evaluated: 100,
+            excluded: 2,
+            incomplete: false,
+            issues: [
+              {
+                source: "NetFlow",
+                reason: "missing_ip",
+                status: "excluded",
+                records: 2,
+              },
+            ],
+          },
+        })}
+      />,
+    );
+    expect(html).toContain("Needs review");
+    expect(html).toContain("1 item needs review");
+    expect(html).not.toContain("All active checks passing");
+  });
+
+  it("uses singular grammar when only quality is unavailable", () => {
+    const html = renderToStaticMarkup(
+      <HealthResults
+        report={baseReport({
+          quality: {
+            evaluated: undefined,
+            incomplete: true,
+            issues: [],
+          },
+        })}
+      />,
+    );
+    expect(html).toContain("1 item needs review");
+    expect(html).not.toContain("1 items need review");
+  });
+
+  it("does not report Healthy when zero active sources are configured", () => {
+    const html = renderToStaticMarkup(
+      <HealthResults
+        report={baseReport({
+          sources: [],
+          qualityRequired: false,
+        })}
+      />,
+    );
+    expect(html).toContain("No active sources");
+    expect(html).not.toContain("All active checks passing");
   });
 });

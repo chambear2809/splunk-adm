@@ -3250,6 +3250,29 @@ function HubLiveShowcase() {
         ...(win.__protocolHarnessSearches ?? []),
         opts.search,
       ];
+      if (opts.search.includes('index="mcdata"'))
+        return {
+          rows: [{ kind: "completion", returned_count: 0, group_count: 0 }],
+          warnings: [],
+          errors: [],
+        };
+      const signals = [
+        { index: "otel_traces", sourcetype: "otel:traces", count: 8 },
+        { index: "netflow", sourcetype: "stream:igmp", count: 42 },
+        { index: "netflow", sourcetype: "stream:netflow", count: 110 },
+      ];
+      if (opts.search.startsWith("| tstats"))
+        return { rows: signals, warnings: [], errors: [] };
+      if (opts.search.includes("mcp.method.name"))
+        return { rows: signals.slice(0, 1), warnings: [], errors: [] };
+      if (opts.search.startsWith("| mstats"))
+        return {
+          rows: [
+            { index: "metrics", metric_name: "dns.check.result", count: 7 },
+          ],
+          warnings: [],
+          errors: [],
+        };
       return {
         rows: [
           {

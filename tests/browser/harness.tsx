@@ -95,6 +95,17 @@ class FakeDeploymentClient implements DeploymentClient {
     this.snapshot = {
       state: "configured",
       settings,
+      ...(faultScenario?.startsWith("setup-probe")
+        ? {
+            preparationGrant: {
+              enabled: true,
+              indexes: ["approved"],
+              jobs: [],
+              serverSeconds: 10,
+              maxJobs: 1,
+            },
+          }
+        : {}),
       activeContract: 1,
       canWrite: !["setup-unknown", "deployment-write-disabled"].includes(
         faultScenario ?? "",
@@ -342,6 +353,9 @@ class FakeSetupClient implements SetupClient {
       warnings: [],
     };
   }
+  async listIndexes() {
+    return { names: ["approved", "other"], truncated: false };
+  }
   async read(signal?: AbortSignal) {
     setupRequest("read");
     if (faultScenario === "setup-stale")
@@ -378,6 +392,15 @@ class FakeSearchClient implements SearchClient {
       earliest: request.earliest,
       latest: request.latest ?? "now",
     });
+    if (request.search.includes("by index, sourcetype"))
+      return {
+        rows: [
+          { index: "approved", sourcetype: "stream:netflow", count: 32 },
+          { index: "other", sourcetype: "otel:traces", count: 10 },
+        ],
+        warnings: faultScenario === "setup-probe-partial" ? ["partial"] : [],
+        errors: [],
+      };
     if (
       window.__ADM_APPD_ROWS__ &&
       request.search.includes('sourcetype="adm:appdynamics_inventory"')

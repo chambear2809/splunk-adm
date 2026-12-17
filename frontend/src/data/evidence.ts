@@ -62,7 +62,8 @@ export type ProtocolSource =
   | "protocol_ai_fabric"
   | "protocol_agent_protocols"
   | "protocol_stream_readiness"
-  | "protocol_traffic_mix";
+  | "protocol_traffic_mix"
+  | "protocol_discovery";
 export type OptionalSource =
   DnsSource | SupplementalSource | MulticastSource | ProtocolSource;
 export type EvidenceWindow = { start: number; end: number };

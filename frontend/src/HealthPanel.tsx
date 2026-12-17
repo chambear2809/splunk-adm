@@ -1,11 +1,11 @@
 import { pageURL } from "./app/urlState";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import ToolkitTable from "./SimpleTable";
 import { RefreshCw, X } from "lucide-react";
 import {
   evaluatedAt,
   loadHealth,
-  jobStatus,
+  jobAssessment,
   sourceStatus,
   sourceAssessment,
   type HealthReport,
@@ -17,6 +17,7 @@ import {
   checkStreamEstimateMode,
   type StreamReadinessEntry,
 } from "./protocols/shared/streamReadiness";
+import "./admin/healthOverview.css";
 
 const PROTOCOL_STREAM_IDS = [
   "tcp",
@@ -44,20 +45,233 @@ const time = (value?: number) =>
     ? `${formatUtc(new Date(value * 1000).toISOString())} UTC`
     : "Not observed";
 
+type PillTone = "ok" | "warn" | "error" | "neutral";
+
+function StatusPill({ tone, label }: { tone: PillTone; label: string }) {
+  return <span className={`health-pill is-${tone}`}>{label}</span>;
+}
+
+function assessmentTone(
+  state: "healthy" | "unknown" | "attention" | "not_required",
+  reason?: "contract_conflict",
+): PillTone {
+  if (reason === "contract_conflict") return "error";
+  if (state === "healthy") return "ok";
+  if (state === "attention") return "warn";
+  return "neutral";
+}
+
+function optionalStatusTone(status: string): PillTone {
+  if (status === "configured") return "ok";
+  if (status === "not_configured") return "warn";
+  return "neutral";
+}
+
+function qualityTreatmentTone(status: string): PillTone {
+  if (status === "Excluded" || status.startsWith("Disposition:")) return "warn";
+  if (status === "Accepted with warning") return "warn";
+  return "neutral";
+}
+
+function formatReceiptWindow(seconds: number): string {
+  return seconds % 3600 === 0 ? `${seconds / 3600} h` : `${seconds} s`;
+}
+
+function HealthKpiStrip({
+  report,
+  at,
+  otherSources,
+  jobs,
+  issues,
+}: {
+  report: HealthReport;
+  at: number;
+  otherSources: number;
+  jobs: HealthReport["jobs"];
+  issues: HealthReport["jobs"];
+}) {
+  const incomplete = report.warnings.length > 0;
+  const activeSources = report.sources.filter(
+    (s) => s.expectation === "active",
+  );
+  const healthySources = activeSources.filter(
+    (s) => sourceAssessment(s, at).state === "healthy",
+  );
+  const attentionSources = activeSources.filter((s) => {
+    const { state } = sourceAssessment(s, at);
+    return state === "attention" || state === "unknown";
+  });
+  const qualityUnavailable =
+    report.qualityRequired !== false &&
+    (report.quality.evaluated === undefined || report.quality.incomplete);
+  const qualityIssueCount = report.quality.issues.length;
+  const healthyJobs = jobs.filter(
+    (j) => jobAssessment(j, at).state === "healthy",
+  );
+  const hasJobConflict = issues.some(
+    (j) => jobAssessment(j, at).reason === "contract_conflict",
+  );
+  const contractUnverified =
+    report.deployment?.state === "configured" &&
+    !report.deployment.activeContract;
+
+  const qualityReviewCount =
+    report.qualityRequired === false
+      ? 0
+      : qualityUnavailable
+        ? 1
+        : qualityIssueCount;
+  const reviewCount =
+    attentionSources.length + issues.length + qualityReviewCount;
+
+  const overall: { tone: PillTone; value: string; sub: string } = incomplete
+    ? {
+        tone: "warn",
+        value: "Incomplete",
+        sub: `${report.warnings.length} ${report.warnings.length === 1 ? "warning" : "warnings"} reported`,
+      }
+    : hasJobConflict
+      ? {
+          tone: "error",
+          value: "Needs review",
+          sub: "Active data contract conflict detected",
+        }
+      : contractUnverified || reviewCount > 0
+        ? {
+            tone: "warn",
+            value: "Needs review",
+            sub: contractUnverified
+              ? "Active data contract unverified"
+              : `${reviewCount} ${reviewCount === 1 ? "item needs" : "items need"} review`,
+          }
+        : report.deployment?.state !== "configured"
+          ? {
+              tone: "neutral",
+              value: "Needs review",
+              sub: "Deployment expectations unknown",
+            }
+          : activeSources.length === 0
+            ? {
+                tone: "neutral",
+                value: "No active sources",
+                sub: "Select active sources in Setup",
+              }
+            : {
+                tone: "ok",
+                value: "Healthy",
+                sub: "All active checks passing",
+              };
+
+  const sourcesKpi: { tone: PillTone; value: string; sub: string } =
+    activeSources.length === 0
+      ? {
+          tone: "neutral",
+          value: "None active",
+          sub:
+            otherSources > 0
+              ? `${otherSources} staged or unselected`
+              : "Configure sources in Setup",
+        }
+      : attentionSources.length === 0
+        ? {
+            tone: "ok",
+            value: `${healthySources.length} / ${activeSources.length} healthy`,
+            sub:
+              otherSources > 0
+                ? `${otherSources} staged or unselected`
+                : "All active sources reporting",
+          }
+        : {
+            tone: "warn",
+            value: `${healthySources.length} / ${activeSources.length} healthy`,
+            sub: `${attentionSources.length} ${attentionSources.length === 1 ? "needs" : "need"} attention`,
+          };
+
+  const qualityKpi: { tone: PillTone; value: string; sub: string } =
+    report.qualityRequired === false
+      ? {
+          tone: "neutral",
+          value: "Not required",
+          sub: "No active flow quality checks",
+        }
+      : qualityUnavailable
+        ? {
+            tone: "warn",
+            value: "Unavailable",
+            sub: "Candidate quality check incomplete",
+          }
+        : qualityIssueCount > 0
+          ? {
+              tone: "warn",
+              value: `${qualityIssueCount} ${qualityIssueCount === 1 ? "issue" : "issues"}`,
+              sub: `${report.quality.evaluated!.toLocaleString()} evaluated · ${report.quality.excluded ?? "unknown"} excluded`,
+            }
+          : {
+              tone: "ok",
+              value: "Clean",
+              sub:
+                report.quality.evaluated === 0
+                  ? "No candidate records in window"
+                  : `${report.quality.evaluated!.toLocaleString()} evaluated · 0 issues`,
+            };
+
+  const jobsKpi: { tone: PillTone; value: string; sub: string } =
+    jobs.length === 0
+      ? {
+          tone: "neutral",
+          value: "None required",
+          sub: `${report.jobs.length} total searches tracked`,
+        }
+      : issues.length === 0
+        ? {
+            tone: "ok",
+            value: `${healthyJobs.length} / ${jobs.length} healthy`,
+            sub: "All required searches on schedule",
+          }
+        : {
+            tone: hasJobConflict ? "error" : "warn",
+            value: `${healthyJobs.length} / ${jobs.length} healthy`,
+            sub: `${issues.length} ${issues.length === 1 ? "needs" : "need"} review`,
+          };
+
+  const cards = [
+    { key: "overall", label: "Overall", ...overall },
+    { key: "sources", label: "Active sources", ...sourcesKpi },
+    { key: "quality", label: "Data quality", ...qualityKpi },
+    { key: "jobs", label: "Scheduled searches", ...jobsKpi },
+  ];
+
+  return (
+    <div className="health-kpi-strip" aria-label="Health summary">
+      {cards.map((card) => (
+        <div key={card.key} className={`health-kpi-card is-${card.tone}`}>
+          <span className="health-kpi-label">{card.label}</span>
+          <strong className="health-kpi-value">{card.value}</strong>
+          <span className="health-kpi-sub">{card.sub}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 type HealthTableProps = {
   headers: string[];
-  rows: { key: string; cells: string[] }[];
+  rows: { key: string; cells: ReactNode[] }[];
+  numericColumns?: number[];
 };
-function HealthTable({ headers, rows }: HealthTableProps) {
+function HealthTable({ headers, rows, numericColumns = [] }: HealthTableProps) {
   return (
     <div className="health-table" style={{ overflowX: "auto" }}>
       <ToolkitTable>
         <ToolkitTable.Head>
-          {headers.map((header) => (
+          {headers.map((header, index) => (
             <ToolkitTable.HeadCell
               key={header}
               scope="col"
-              style={{ minWidth: 150 }}
+              style={{
+                minWidth: 140,
+                textAlign: numericColumns.includes(index) ? "right" : undefined,
+              }}
             >
               {header}
             </ToolkitTable.HeadCell>
@@ -69,7 +283,13 @@ function HealthTable({ headers, rows }: HealthTableProps) {
               {row.cells.map((cell, index) => (
                 <ToolkitTable.Cell
                   key={`${row.key}-${index}`}
-                  style={{ whiteSpace: "pre-line" }}
+                  style={{
+                    whiteSpace:
+                      typeof cell === "string" ? "pre-line" : undefined,
+                    textAlign: numericColumns.includes(index)
+                      ? "right"
+                      : undefined,
+                  }}
                 >
                   {cell}
                 </ToolkitTable.Cell>
@@ -122,35 +342,45 @@ export function HealthResults({
       }
     }
   };
+  const [showInactive, setShowInactive] = useState(false);
+  const at = evaluatedAt(report);
+  const otherSources = report.sources.filter(
+    (s) => s.expectation === "not_selected" || s.expectation === "staged",
+  ).length;
+  const jobs = report.jobs.filter(
+    (j) => jobAssessment(j, at).state !== "not_required",
+  );
+  const issues = jobs.filter((j) => jobAssessment(j, at).state !== "healthy");
+  const visibleSources = report.sources
+    .filter(
+      (s) =>
+        showInactive ||
+        (s.expectation !== "not_selected" && s.expectation !== "staged"),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.expectation === "active") - Number(a.expectation === "active"),
+    );
   return (
     <>
-      <p className="muted small">
-        {report.asOf !== undefined ? (
-          <>
-            As of {time(report.asOf)}: the 24 hours of quality and seven days of
-            receipt and scheduled runs before it; job configuration is current.
-          </>
-        ) : (
-          <>
-            Checked {time(report.checkedAt)}. App-wide evidence from the last 24
-            hours for quality and seven days for source receipt and scheduled
-            runs;
-          </>
-        )}{" "}
-        independent of map filters.
+      <p className="muted small health-check-meta">
+        {report.asOf !== undefined
+          ? "As of " + time(report.asOf) + " · Current job settings"
+          : "Checked " +
+            time(report.checkedAt) +
+            " · Refreshes every 5 minutes while visible"}{" "}
+        · Quality 24h · Receipt and runs 7d
       </p>
-      {report.warnings.length > 0 && (
-        <div role="alert">
-          <b>Health check is incomplete</b>
-          <ul>
-            {report.warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <HealthKpiStrip
+        report={report}
+        at={at}
+        otherSources={otherSources}
+        jobs={jobs}
+        issues={issues}
+      />
+      <HealthAttentionSummary report={report} jobIssues={issues.length} />
       {report.deployment?.state !== "configured" && (
-        <p role="status">
+        <p role="status" className="health-notice">
           Deployment expectations are unknown. An administrator can select
           active and staged sources in Setup.
         </p>
@@ -160,216 +390,447 @@ export function HealthResults({
       )}
       {report.deployment?.state === "configured" &&
         !report.deployment.activeContract && (
-          <p role="status">
+          <p role="status" className="health-notice">
             The active data contract could not be verified. Health remains
             unknown.
           </p>
         )}
-      <HealthAttentionSummary report={report} />
-      <h3>Data sources</h3>
-      <p className="muted small">
-        Source receipt is evaluated against administrator expectations. Quiet
-        sources can have no recent events; collection health remains unknown.
-        Missing results can also mean missing index permissions; they do not
-        confirm an outage.
-      </p>
-      <HealthTable
-        headers={[
-          "Source",
-          "Observation",
-          "Latest event / received",
-          "Events / max delay",
-          "Scope and identity",
-        ]}
-        rows={[...report.sources]
-          .sort(
-            (a, b) =>
-              Number(b.expectation === "active") -
-              Number(a.expectation === "active"),
-          )
-          .map((s) => ({
-            key: s.name,
-            cells: [
-              s.name,
-              `${sourceStatus(s, evaluatedAt(report))}${s.staleAfterSeconds ? ` (freshness ${s.staleAfterSeconds}s)` : ""}${s.probeLookbackSeconds ? `\nReceipt window · ${s.probeLookbackSeconds % 3600 === 0 ? `${s.probeLookbackSeconds / 3600} h` : `${s.probeLookbackSeconds} s`}` : ""}`,
-              `${time(s.latestEvent)}\n${time(s.latestIndexed)}`,
-              `${s.records ?? "Unknown"} / ${s.maxIngestLag === undefined ? "Unknown" : `${Math.round(s.maxIngestLag)}s`}`,
-              [
-                s.unmapped === undefined ? undefined : `${s.unmapped} unmapped`,
-                s.unresolved === undefined
-                  ? undefined
-                  : `${s.unresolved} unresolved`,
-                s.warning,
-              ]
-                .filter(Boolean)
-                .join(" · ") || "—",
-            ],
-          }))}
-      />
-      {report.optionalEvidence.length > 0 && (
-        <section aria-labelledby="optional-source-health">
-          <h3 id="optional-source-health">Optional evidence sources</h3>
-          <p className="muted small">
-            This view checks source selection and index configuration. It does
-            not run source searches or treat a quiet optional feed as a core
-            readiness failure.
-          </p>
-          <p>
-            <a href={pageURL("endpoints")}>
-              Open endpoint investigations to inspect scoped evidence
-            </a>
-          </p>
-          <HealthTable
-            headers={["Source", "Status", "Receipt", "Diagnostic"]}
-            rows={report.optionalEvidence.map((item) => ({
-              key: item.id,
+      <section className="health-card" aria-labelledby="health-sources-title">
+        <div className="health-sources-title">
+          <h3 id="health-sources-title">Data sources</h3>
+          {otherSources > 0 && (
+            <label className="health-toggle">
+              <input
+                type="checkbox"
+                checked={showInactive}
+                onChange={(e) => setShowInactive(e.target.checked)}
+              />{" "}
+              Show staged and unselected ({otherSources})
+            </label>
+          )}
+        </div>
+        <p className="muted small">
+          Missing events may reflect quiet sources or limited index access.
+          Verify collection before assuming an outage.
+        </p>
+        <HealthTable
+          headers={[
+            "Source",
+            "Observation",
+            "Latest event / received",
+            "Events / max delay",
+            "Scope and identity",
+          ]}
+          rows={visibleSources.map((s) => {
+            const assess = sourceAssessment(s, at);
+            return {
+              key: s.name,
               cells: [
-                item.name,
-                item.status === "configured"
-                  ? "Selected; runtime diagnostics not run"
-                  : item.status === "not_configured"
-                    ? "Selected; index selector not configured"
-                    : item.status === "unavailable"
-                      ? "Selected; index configuration unavailable"
-                      : item.status === "staged"
-                        ? "Staged; not expected to collect"
-                        : item.status === "not_selected"
-                          ? "Not selected"
-                          : "Configuration unknown",
-                "Not checked; requires an explicit scoped investigation",
-                `${item.diagnostic} Receipt health stays unknown until a scoped diagnostic is requested.`,
+                s.name,
+                <div className="health-cell-stack" key={`${s.name}-obs`}>
+                  <StatusPill
+                    tone={assessmentTone(assess.state, assess.reason)}
+                    label={assess.label}
+                  />
+                  {s.staleAfterSeconds !== undefined && (
+                    <span className="health-cell-meta">
+                      Freshness {s.staleAfterSeconds}s
+                    </span>
+                  )}
+                  {s.probeLookbackSeconds !== undefined && (
+                    <span className="health-cell-meta">
+                      Receipt window ·{" "}
+                      {formatReceiptWindow(s.probeLookbackSeconds)}
+                    </span>
+                  )}
+                </div>,
+                <div className="health-kv-list" key={`${s.name}-time`}>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Event</span>
+                    <span
+                      className={
+                        s.latestEvent ? "health-kv-value" : "health-kv-muted"
+                      }
+                    >
+                      {time(s.latestEvent)}
+                    </span>
+                  </div>
+                  <div className="health-kv">
+                    <span className="health-kv-label">Indexed</span>
+                    <span
+                      className={
+                        s.latestIndexed ? "health-kv-value" : "health-kv-muted"
+                      }
+                    >
+                      {time(s.latestIndexed)}
+                    </span>
+                  </div>
+                </div>,
+                s.records === undefined && s.maxIngestLag === undefined ? (
+                  <span className="health-kv-muted" key={`${s.name}-metrics`}>
+                    Unknown / Unknown
+                  </span>
+                ) : (
+                  <div className="health-cell-stack" key={`${s.name}-metrics`}>
+                    <span
+                      className={
+                        s.records === undefined
+                          ? "health-kv-muted"
+                          : "health-metric-value"
+                      }
+                    >
+                      {s.records === undefined
+                        ? "Unknown"
+                        : `${s.records.toLocaleString()} ${s.records === 1 ? "event" : "events"}`}
+                    </span>
+                    <span className="health-cell-meta">
+                      {s.maxIngestLag === undefined
+                        ? "Max delay: Unknown"
+                        : `${Math.round(s.maxIngestLag)}s max delay`}
+                    </span>
+                  </div>
+                ),
+                [
+                  s.unmapped === undefined
+                    ? undefined
+                    : `${s.unmapped} unmapped`,
+                  s.unresolved === undefined
+                    ? undefined
+                    : `${s.unresolved} unresolved`,
+                  s.warning,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "—",
+              ],
+            };
+          })}
+        />
+        {report.optionalEvidence.length > 0 && (
+          <details className="admin-resources">
+            <summary>
+              Optional evidence and Stream diagnostics (
+              {report.optionalEvidence.length})
+            </summary>
+            <section aria-labelledby="optional-source-health">
+              <h4 id="optional-source-health">Optional evidence sources</h4>
+              <p className="muted small">
+                This view checks source selection and index configuration. It
+                does not run source searches or treat a quiet optional feed as a
+                core readiness failure.
+              </p>
+              <p>
+                <a href={pageURL("endpoints")}>
+                  Open endpoint investigations to inspect scoped evidence
+                </a>
+              </p>
+              <HealthTable
+                headers={["Source", "Status", "Receipt", "Diagnostic"]}
+                rows={report.optionalEvidence.map((item) => {
+                  const statusLabel =
+                    item.status === "configured"
+                      ? "Selected; runtime diagnostics not run"
+                      : item.status === "not_configured"
+                        ? "Selected; index selector not configured"
+                        : item.status === "unavailable"
+                          ? "Selected; index configuration unavailable"
+                          : item.status === "staged"
+                            ? "Staged; not expected to collect"
+                            : item.status === "not_selected"
+                              ? "Not selected"
+                              : "Configuration unknown";
+                  return {
+                    key: item.id,
+                    cells: [
+                      item.name,
+                      <StatusPill
+                        key={`${item.id}-status`}
+                        tone={optionalStatusTone(item.status)}
+                        label={statusLabel}
+                      />,
+                      "Not checked; requires an explicit scoped investigation",
+                      `${item.diagnostic} Receipt health stays unknown until a scoped diagnostic is requested.`,
+                    ],
+                  };
+                })}
+              />
+              {client ? (
+                <div className="health-stream-actions">
+                  <button
+                    type="button"
+                    className="atlas-btn-secondary"
+                    disabled={streamBusy}
+                    onClick={() => void checkStreamModes()}
+                  >
+                    {streamBusy
+                      ? "Checking Stream modes…"
+                      : "Check Stream Estimate mode"}
+                  </button>
+                  {streamReadiness ? (
+                    <HealthTable
+                      headers={["Stream", "Mode", "Detail"]}
+                      rows={streamReadiness.map((entry) => ({
+                        key: entry.streamId,
+                        cells: [
+                          `stream:${entry.streamId}`,
+                          <StatusPill
+                            key={`${entry.streamId}-mode`}
+                            tone={
+                              entry.state === "enabled"
+                                ? "ok"
+                                : entry.state === "estimate_only"
+                                  ? "warn"
+                                  : "neutral"
+                            }
+                            label={
+                              entry.state === "enabled"
+                                ? "Enabled"
+                                : entry.state === "estimate_only"
+                                  ? "Estimate mode (statsOnly=true)"
+                                  : "Unknown"
+                            }
+                          />,
+                          entry.detail,
+                        ],
+                      }))}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          </details>
+        )}
+        <details className="admin-resources">
+          <summary>How to interpret receipt and delay</summary>
+          <p className="muted small">
+            Delay is the largest nonnegative difference between event time and
+            index time in this window. It includes exporter delay and clock
+            differences.
+          </p>
+          <p className="muted small">
+            Source receipt does not verify API permissions, collector process
+            health, or ingestion checkpoints. Those checks remain unknown until
+            an operator verifies them.
+          </p>
+        </details>
+      </section>
+      <section className="health-card" aria-labelledby="health-quality-title">
+        <h3 id="health-quality-title">Data quality</h3>
+        <p className="muted small">
+          {report.qualityRequired === false
+            ? "No active source requires candidate quality checks."
+            : report.quality.evaluated === undefined ||
+                report.quality.incomplete
+              ? "Quality information is unavailable."
+              : report.quality.evaluated === 0
+                ? "No candidate records are visible in this check."
+                : `${report.quality.evaluated} candidate records evaluated; ${report.quality.excluded ?? "unknown"} excluded.`}{" "}
+          This checks visible source candidates received in 24 hours, after
+          source-specific eligibility filters. Missing index access can hide
+          data.
+        </p>
+        {report.quality.issues.length > 0 && (
+          <HealthTable
+            headers={["Source", "Reason", "Treatment", "Records"]}
+            numericColumns={[3]}
+            rows={report.quality.issues.map((q, i) => ({
+              key: `${q.source}-${q.reason}-${i}`,
+              cells: [
+                q.source,
+                q.reason,
+                <StatusPill
+                  key={`${q.source}-${i}-treatment`}
+                  tone={qualityTreatmentTone(q.status)}
+                  label={q.status}
+                />,
+                q.records.toLocaleString(),
               ],
             }))}
           />
-          {client ? (
-            <div style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={streamBusy}
-                onClick={() => void checkStreamModes()}
-              >
-                {streamBusy
-                  ? "Checking Stream modes…"
-                  : "Check Stream Estimate mode"}
-              </button>
-              {streamReadiness ? (
-                <HealthTable
-                  headers={["Stream", "Mode", "Detail"]}
-                  rows={streamReadiness.map((entry) => ({
-                    key: entry.streamId,
-                    cells: [
-                      `stream:${entry.streamId}`,
-                      entry.state === "enabled"
-                        ? "Enabled"
-                        : entry.state === "estimate_only"
-                          ? "Estimate mode (statsOnly=true)"
-                          : "Unknown",
-                      entry.detail,
-                    ],
-                  }))}
-                />
-              ) : null}
-            </div>
-          ) : null}
-        </section>
-      )}
-      <p className="muted small">
-        Delay is the largest nonnegative difference between event time and index
-        time in this window. It includes exporter delay and clock differences.
-      </p>
-      <p className="muted small">
-        Source receipt does not verify API permissions, collector process
-        health, or ingestion checkpoints. Those checks remain unknown until an
-        operator verifies them.
-      </p>
-      <h3>Data quality</h3>
-      <p className="muted small">
-        {report.qualityRequired === false
-          ? "No active source requires candidate quality checks."
-          : report.quality.evaluated === undefined || report.quality.incomplete
-            ? "Quality information is unavailable."
-            : report.quality.evaluated === 0
-              ? "No candidate records are visible in this check."
-              : `${report.quality.evaluated} candidate records evaluated; ${report.quality.excluded ?? "unknown"} excluded.`}{" "}
-        This checks visible source candidates received in 24 hours, after
-        source-specific eligibility filters. Missing index access can hide data.
-      </p>
-      <p className="muted small">
-        Quality totals include evaluated rows for the active selected source
-        families and active data contract. Missing evaluation evidence remains
-        unknown.
-      </p>
-      {report.quality.issues.length > 0 && (
-        <HealthTable
-          headers={["Source", "Reason", "Treatment", "Records"]}
-          rows={report.quality.issues.map((q, i) => ({
-            key: `${q.source}-${q.reason}-${i}`,
-            cells: [q.source, q.reason, q.status, String(q.records)],
-          }))}
-        />
-      )}
-      <p className="muted small">
-        A record can have several reasons, so reason counts overlap. Missing
-        measurements and assumed sampling are not proof of zero traffic or exact
-        volume. Original evidence remains in the source indexes for
-        investigation.
-      </p>
-      <h3>Scheduled searches</h3>
-      <p className="muted small">
-        Run history requires access to scheduler logs in the internal index. A
-        missing run is unconfirmed, not a successful run.
-      </p>
-      <HealthTable
-        headers={[
-          "Search",
-          "Observation",
-          "Last run / success",
-          "Failures / skips",
-        ]}
-        rows={report.jobs.map((j) => ({
-          key: j.name,
-          cells: [
-            j.name.replace(/^ADM - /, ""),
-            jobStatus(j, evaluatedAt(report)),
-            `${time(j.lastRun)}\n${time(j.lastSuccess)}`,
-            `${j.failures ?? "Unknown"} / ${j.skips ?? "Unknown"}`,
-          ],
-        }))}
-      />
+        )}
+        {report.quality.issues.length > 0 && (
+          <p className="muted small">
+            Reasons may overlap. Missing measurements do not prove zero traffic.
+          </p>
+        )}
+      </section>
+      <section className="health-card" aria-labelledby="job-checks">
+        <div className="health-sources-title">
+          <h3 id="job-checks">Scheduled searches</h3>
+          <a href={pageURL("setup") + "#schedules"}>
+            Review schedules in Setup
+          </a>
+        </div>
+        <p className="muted small">
+          {issues.length
+            ? issues.length +
+              " of " +
+              jobs.length +
+              " required searches need review."
+            : jobs.length
+              ? "No issues reported for required searches."
+              : "No required searches identified."}{" "}
+          Missing run history can indicate restricted scheduler access.
+        </p>
+        {issues.length > 0 && (
+          <div className="health-job-issues">
+            {issues.map((job) => {
+              const assess = jobAssessment(job, at);
+              return (
+                <div key={job.name} className="health-job-issue-row">
+                  <strong className="health-job-issue-name">
+                    {job.name.replace(/^ADM - /, "")}
+                  </strong>
+                  <StatusPill
+                    tone={assessmentTone(assess.state, assess.reason)}
+                    label={assess.label}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <details className="admin-resources">
+          <summary>Run history and job status ({report.jobs.length})</summary>
+          <HealthTable
+            headers={[
+              "Search",
+              "Observation",
+              "Last run / success",
+              "Failures / skips",
+            ]}
+            rows={[
+              ...issues,
+              ...report.jobs.filter((j) => !issues.includes(j)),
+            ].map((j) => {
+              const assess = jobAssessment(j, at);
+              return {
+                key: j.name,
+                cells: [
+                  j.name.replace(/^ADM - /, ""),
+                  <StatusPill
+                    key={`${j.name}-obs`}
+                    tone={assessmentTone(assess.state, assess.reason)}
+                    label={assess.label}
+                  />,
+                  <div className="health-kv-list" key={`${j.name}-run`}>
+                    <div className="health-kv">
+                      <span className="health-kv-label">Run</span>
+                      <span
+                        className={
+                          j.lastRun ? "health-kv-value" : "health-kv-muted"
+                        }
+                      >
+                        {time(j.lastRun)}
+                      </span>
+                    </div>
+                    <div className="health-kv">
+                      <span className="health-kv-label">Success</span>
+                      <span
+                        className={
+                          j.lastSuccess ? "health-kv-value" : "health-kv-muted"
+                        }
+                      >
+                        {time(j.lastSuccess)}
+                      </span>
+                    </div>
+                  </div>,
+                  j.failures === undefined && j.skips === undefined ? (
+                    <span className="health-kv-muted" key={`${j.name}-counts`}>
+                      Unknown / Unknown
+                    </span>
+                  ) : (
+                    <div className="health-cell-stack" key={`${j.name}-counts`}>
+                      <span
+                        className={
+                          j.failures
+                            ? "health-metric-warn"
+                            : "health-metric-value"
+                        }
+                      >
+                        {j.failures === undefined
+                          ? "Failures: Unknown"
+                          : `${j.failures} ${j.failures === 1 ? "failure" : "failures"}`}
+                      </span>
+                      <span className="health-cell-meta">
+                        {j.skips === undefined
+                          ? "Skips: Unknown"
+                          : `${j.skips} ${j.skips === 1 ? "skip" : "skips"}`}
+                      </span>
+                    </div>
+                  ),
+                ],
+              };
+            })}
+          />
+        </details>
+      </section>
     </>
   );
 }
 
-function HealthAttentionSummary({ report }: { report: HealthReport }) {
+function HealthAttentionSummary({
+  report,
+  jobIssues,
+}: {
+  report: HealthReport;
+  jobIssues: number;
+}) {
   const attention = report.sources.filter((source) => {
     if (source.expectation !== "active") return false;
     const { state } = sourceAssessment(source, evaluatedAt(report));
     return state === "attention" || state === "unknown";
   });
-  if (!report.warnings.length && !attention.length) return null;
+  const incomplete = report.warnings.length > 0;
+  if (!incomplete && !attention.length && !jobIssues) return null;
   return (
     <section
       className="health-attention-summary"
       aria-labelledby="health-attention-title"
     >
-      <h3 id="health-attention-title">Start here</h3>
-      <p>
-        {attention.length
-          ? `${attention.length} source${attention.length === 1 ? " needs" : "s need"} attention. Review these before investigating a map path.`
-          : "This check is incomplete. Review the warnings above. A quiet source can still have unknown collection health."}
-      </p>
-      {attention.length > 0 && (
-        <ul>
-          {attention.slice(0, 5).map((source) => (
-            <li key={source.name}>
-              <strong>{source.name}</strong> ·{" "}
-              {sourceStatus(source, evaluatedAt(report))}
-            </li>
+      <h3 id="health-attention-title">
+        {incomplete ? "Health check is incomplete" : "Needs review"}
+      </h3>
+      {incomplete && (
+        <div role="alert">
+          {report.warnings.map((w) => (
+            <p key={w}>{w}</p>
           ))}
-        </ul>
+        </div>
       )}
-      <a href={pageURL("setup")}>Review source expectations in Setup</a>
+      {attention.length > 0 && (
+        <p>
+          <strong>
+            {attention.length} source
+            {attention.length === 1 ? " needs" : "s need"} attention
+          </strong>{" "}
+          ·{" "}
+          {attention
+            .slice(0, 5)
+            .map(
+              (source) =>
+                source.name +
+                " (" +
+                sourceStatus(source, evaluatedAt(report)) +
+                ")",
+            )
+            .join(", ")}
+          {attention.length > 5
+            ? " and " + (attention.length - 5) + " more"
+            : ""}
+        </p>
+      )}
+      {jobIssues > 0 && (
+        <p>
+          {jobIssues} scheduled{" "}
+          {jobIssues === 1 ? "search needs" : "searches need"} review.{" "}
+          <a href="#job-checks">View affected searches</a>
+        </p>
+      )}
+      {(!!attention.length || !report.deployment?.activeContract) && (
+        <a href={pageURL("setup") + "#expectations"}>
+          Review source expectations in Setup
+        </a>
+      )}
     </section>
   );
 }

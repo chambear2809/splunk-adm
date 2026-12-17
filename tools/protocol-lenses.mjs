@@ -148,6 +148,10 @@ export const IMPLEMENTED_PROTOCOL_LENSES = [
  * bundled into a lens IIFE asset and must bust its asset hash when edited.
  */
 const LENS_EXTRA_ASSET_FILES = {
+  agent_protocols: [
+    "frontend/src/agents/signals.ts",
+    "frontend/src/agents/queries.ts",
+  ],
   interface_health: ["frontend/src/data/sflowProfile.ts"],
   optics_hardware: ["frontend/src/data/sflowProfile.ts"],
 };

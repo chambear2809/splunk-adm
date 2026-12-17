@@ -18,22 +18,30 @@ export function AdminPage({
   const search = typeof location === "undefined" ? "" : location.search;
   return (
     <main className="atlas-page atlas-admin">
-      <h1 className="atlas-visually-hidden">Admin</h1>
-      <nav className="atlas-tabs" aria-label="Admin">
-        {TABS.map(([id, label]) => (
-          <a
-            key={id}
-            href={pageURL(id, new URLSearchParams(search))}
-            aria-current={tab === id ? "page" : undefined}
-          >
-            {label}
-          </a>
-        ))}
-      </nav>
+      <div className="admin-nav">
+        <h1>Admin</h1>
+        <nav className="atlas-tabs" aria-label="Admin">
+          {TABS.map(([id, label]) => (
+            <a
+              key={id}
+              href={pageURL(id, new URLSearchParams(search))}
+              aria-current={tab === id ? "page" : undefined}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
+      </div>
       {children}
       {tab === "setup" && (
-        <section aria-label="Business-service ownership">
-          <JourneyLazyEvidence kind="ownershipImport" />
+        <section
+          className="admin-resources-panel admin-footer-resource"
+          aria-label="Additional setup resources"
+        >
+          <details className="admin-resources">
+            <summary>Business-service ownership</summary>
+            <JourneyLazyEvidence kind="ownershipImport" />
+          </details>
         </section>
       )}
     </main>

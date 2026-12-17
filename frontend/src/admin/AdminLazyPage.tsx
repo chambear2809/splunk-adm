@@ -12,6 +12,7 @@ import { JourneyLazyEvidence } from "../JourneyLazyEvidence";
 import { LazyEcosystemReceiptPanel } from "../ecosystem/EcosystemLazyEvidence";
 import {
   evaluatedAt,
+  jobAssessment,
   jobRunAssessment,
   jobStatus,
   loadHealth,
@@ -39,7 +40,10 @@ import {
   validateIndexName,
 } from "../data/deploymentHealth";
 import { observerMappingClient } from "../data/observerMappingClient";
-import { requireNoSearchErrors } from "../data/searchClient";
+import {
+  requireNoSearchErrors,
+  SearchAccessDeniedError,
+} from "../data/searchClient";
 import { isSafeTime, resolveTime, timeError } from "../data/timeBounds";
 import { TimePicker } from "../map/TimePicker";
 import { formatUtc } from "../time";
@@ -92,6 +96,7 @@ export function loadAdminUi(): Promise<AdminUi> {
         ecosystem: Object.freeze({ LazyEcosystemReceiptPanel }),
         health: Object.freeze({
           evaluatedAt,
+          jobAssessment,
           jobRunAssessment,
           jobStatus,
           loadHealth,
@@ -119,7 +124,10 @@ export function loadAdminUi(): Promise<AdminUi> {
           validateIndexName,
         }),
         observerMappingClient: Object.freeze({ observerMappingClient }),
-        searchClient: Object.freeze({ requireNoSearchErrors }),
+        searchClient: Object.freeze({
+          requireNoSearchErrors,
+          SearchAccessDeniedError,
+        }),
         timeBounds: Object.freeze({ isSafeTime, resolveTime, timeError }),
         timePicker: Object.freeze({ TimePicker }),
         time: Object.freeze({ formatUtc }),
@@ -141,6 +149,11 @@ export function loadAdminUi(): Promise<AdminUi> {
     });
   return pending;
 }
+
+const ADMIN_TABS = [
+  ["setup", "Setup"],
+  ["data_health", "Data health"],
+] as const;
 
 export function AdminLazyPage(props: AdminViewProps) {
   const [ui, setUi] = React.useState<AdminUi>();
@@ -167,15 +180,29 @@ export function AdminLazyPage(props: AdminViewProps) {
   }, [attempt]);
   if (ui) return <ui.AdminView {...props} />;
   const label = props.tab === "setup" ? "Setup" : "Data health";
+  const search = typeof location === "undefined" ? "" : location.search;
   return (
     <main className="atlas-page atlas-admin">
-      <h1>{label}</h1>
+      <div className="admin-nav">
+        <h1>Admin</h1>
+        <nav className="atlas-tabs" aria-label="Admin">
+          {ADMIN_TABS.map(([id, tabLabel]) => (
+            <a
+              key={id}
+              href={pageURL(id, new URLSearchParams(search))}
+              aria-current={props.tab === id ? "page" : undefined}
+            >
+              {tabLabel}
+            </a>
+          ))}
+        </nav>
+      </div>
       {error ? (
-        <>
+        <div className="atlas-admin-panel">
           <p role="alert">{error}</p>
           <button
             type="button"
-            className="atlas-button"
+            className="atlas-btn-secondary"
             onClick={() => {
               setError(undefined);
               setAttempt((previous) => previous + 1);
@@ -183,9 +210,11 @@ export function AdminLazyPage(props: AdminViewProps) {
           >
             Retry
           </button>
-        </>
+        </div>
       ) : (
-        <p role="status">Loading {label}…</p>
+        <div className="atlas-admin-panel">
+          <p role="status">Loading {label}…</p>
+        </div>
       )}
     </main>
   );

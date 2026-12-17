@@ -25,6 +25,10 @@
     "0.0.0.0": 6,
     "255.255.255.255": 1
   },
+  "appserver/static/pages/protocols-core.js": {
+    "0.0.0.0": 1,
+    "224.0.0.0": 1
+  },
   "appserver/static/pages/segmentation.js": {
     "0.0.0.0": 1
   },

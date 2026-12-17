@@ -166,6 +166,9 @@ test("Setup fetches scheduler evidence once, refreshes manually, and does not po
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=setup&mode=live");
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Builder schedules", exact: true }),
   ).toBeVisible();
@@ -200,6 +203,9 @@ test("Setup validates administrator source cadence before saving expectations", 
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=setup&mode=live");
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   const save = page.getByRole("button", {
     name: "Save deployment expectations",
     exact: true,
@@ -230,6 +236,12 @@ test("Setup keeps unavailable expectations and scheduler evidence explicit", asy
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=deployment-unavailable",
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page.getByText("Deployment settings permission denied.", { exact: true }),
   ).toBeVisible();
@@ -248,6 +260,9 @@ test("Setup keeps unavailable expectations and scheduler evidence explicit", asy
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=health-permission",
   );
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page
       .getByRole("alert")
@@ -266,6 +281,9 @@ test("Setup refreshes only scheduler evidence after verified builder writes", as
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=setup&mode=live");
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   const requests = () =>
     page.evaluate(() =>
       (window.__ADM_REQUESTS__ ?? [])
@@ -295,6 +313,9 @@ for (const [fault, observation] of [
     await page.goto(
       `/tests/browser/browser.html?page=setup&mode=live&fault=${fault}`,
     );
+    await page
+      .getByRole("button", { name: "Builder schedules", exact: true })
+      .click();
     const row = page.getByRole("row").filter({
       has: page.getByRole("cell", {
         name: "ADM - Identity builder",
@@ -328,6 +349,9 @@ async function draftSetup(page: import("@playwright/test").Page, fault = "") {
   await page.goto(
     `/tests/browser/browser.html?page=setup&mode=live${fault ? `&fault=${fault}` : ""}`,
   );
+  await page
+    .getByRole("button", { name: "Deployment expectations", exact: true })
+    .click();
   const save = page.getByRole("button", {
     name: "Save deployment expectations",
     exact: true,
@@ -418,4 +442,134 @@ test("Setup keeps a dirty draft and blocks save when a passive read finds a newe
     .getByLabel("Expectation for NetFlow", { exact: true })
     .selectOption("active");
   await expect(save).toBeEnabled();
+});
+
+test("Setup reviews only approved discoveries and stages them without saving", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/browser/browser.html?page=setup&mode=live&fault=setup-probe",
+  );
+  await expect(page.getByText("1 source type detected")).toBeVisible();
+  const probes = await page.evaluate(() =>
+    window.__ADM_REQUESTS__?.filter((r) =>
+      r.spl.includes("by index, sourcetype"),
+    ),
+  );
+  expect(probes).toHaveLength(1);
+  expect(probes?.[0].spl).toContain("index=approved");
+  expect(probes?.[0].spl).not.toContain("index=other");
+  await page.getByRole("button", { name: "Review detected sources" }).click();
+  const source = page.getByLabel("Expectation for NetFlow", { exact: true });
+  await expect(source).toHaveValue("not_selected");
+  await page
+    .getByRole("button", { name: "Stage 1 unselected source in draft" })
+    .click();
+  await expect(source).toHaveValue("staged");
+  await page.getByRole("button", { name: "Show all sources" }).click();
+  await expect(
+    page.getByLabel("Expectation for ACI", { exact: true }),
+  ).toHaveValue("active");
+  await page
+    .getByRole("searchbox", { name: "Filter deployment sources" })
+    .fill("netflow");
+  await expect(
+    page.getByLabel("Expectation for ACI", { exact: true }),
+  ).toHaveCount(0);
+  await expect(source).toHaveValue("staged");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __ADM_SETUP_REQUESTS__?: string[] })
+          .__ADM_SETUP_REQUESTS__,
+    ),
+  ).toEqual(["read"]);
+});
+test("Setup declines partial recommendations and focuses a missing mapping", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/browser/browser.html?page=setup&mode=live&fault=setup-probe-partial",
+  );
+  await expect(page.getByText(/Discovery was incomplete/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Review detected sources" }),
+  ).toHaveCount(0);
+  await page.goto(
+    "/tests/browser/browser.html?page=setup&mode=live&fault=setup-blank",
+  );
+  await page.getByRole("button", { name: "Review observer scope" }).click();
+  const toggle = page.getByRole("button", {
+    name: "Observer scope",
+    exact: true,
+  });
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+test("Data health keeps unselected feeds accessible and links to the source editor", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/browser.html?page=data_health&mode=live");
+  const toggle = page.getByRole("checkbox", {
+    name: /Show staged and unselected/,
+  });
+  await expect(toggle).not.toBeChecked();
+  const source = page
+    .getByRole("cell", { name: "NetFlow", exact: true })
+    .first();
+  await expect(source).toHaveCount(0);
+  await toggle.check();
+  await expect(source).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Review source expectations in Setup" }),
+  ).toHaveAttribute("href", /setup.*#expectations$/);
+  await page.goto(
+    "/tests/browser/browser.html?page=setup&mode=live#expectations",
+  );
+  await expect(
+    page.getByRole("button", { name: "Deployment expectations", exact: true }),
+  ).toBeFocused();
+  await expect(
+    page.getByLabel("Expectation for NetFlow", { exact: true }),
+  ).toBeVisible();
+});
+
+test("Setup can activate detected sources in draft and bulk-enable ready schedules", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/browser/browser.html?page=setup&mode=live&fault=setup-probe",
+  );
+  await page.getByRole("button", { name: "Review detected sources" }).click();
+  const source = page.getByLabel("Expectation for NetFlow", { exact: true });
+  await expect(source).toHaveValue("not_selected");
+  await page
+    .getByRole("button", { name: "Activate 1 unselected source in draft" })
+    .click();
+  await expect(source).toHaveValue("active");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __ADM_SETUP_REQUESTS__?: string[] })
+          .__ADM_SETUP_REQUESTS__,
+    ),
+  ).toEqual(["read"]);
+
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Enable all ready (3)" }).click();
+  await expect(
+    page.getByText("Change saved and configuration refreshed.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Schedule enabled for ADM - Identity builder",
+      exact: true,
+    }),
+  ).toBeDisabled();
 });

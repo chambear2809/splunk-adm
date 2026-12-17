@@ -125,3 +125,19 @@ describe("quickStart", () => {
     expect(result.message).toMatch(/unverified/);
   });
 });
+
+describe("formatDuration", () => {
+  it("formats durations consistently without misleading rounding", async () => {
+    const { formatDuration } = await import("../pages/SetupPage");
+    expect(formatDuration(0)).toBe("");
+    expect(formatDuration(Number.NaN)).toBe("");
+    expect(formatDuration(45)).toBe("45s");
+    expect(formatDuration(60)).toBe("1m");
+    expect(formatDuration(90)).toBe("1.5m");
+    expect(formatDuration(300)).toBe("5m");
+    expect(formatDuration(3600)).toBe("1h");
+    expect(formatDuration(5400)).toBe("90m");
+    expect(formatDuration(5430)).toBe("1.5h");
+    expect(formatDuration(86400)).toBe("1d");
+  });
+});

@@ -395,6 +395,10 @@ test("setup checklist reads live configuration and gates safe actions", async ({
   page,
 }) => {
   await page.goto("/tests/browser/browser.html?page=setup&mode=live");
+  await page.getByRole("button", { name: "Index macros", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Setup", exact: true }),
   ).toBeVisible();
@@ -453,6 +457,9 @@ test("setup checklist blocks unknown and uppercase prerequisites", async ({
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=setup-unknown",
   );
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page.getByRole("alert").filter({ hasText: "Administrator access" }),
   ).toBeVisible();
@@ -462,6 +469,12 @@ test("setup checklist blocks unknown and uppercase prerequisites", async ({
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=setup-uppercase",
   );
+  await page
+    .getByRole("button", { name: "Observer scope", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(page.getByText(/contain uppercase observer/)).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Enable schedule/ }).first(),
@@ -486,6 +499,7 @@ test("setup verification failure clears the checklist and blank scopes stay gate
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=setup-partial",
   );
+  await page.getByRole("button", { name: "Index macros", exact: true }).click();
   await expect(
     page.getByLabel("Index for adm_index_netflow", { exact: true }),
   ).toBeVisible();
@@ -499,6 +513,12 @@ test("setup verification failure clears the checklist and blank scopes stay gate
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&fault=setup-blank",
   );
+  await page
+    .getByRole("button", { name: "Observer scope", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Builder schedules", exact: true })
+    .click();
   await expect(
     page.getByText("No observer mappings are configured.", { exact: true }),
   ).toBeVisible();
@@ -2012,6 +2032,10 @@ test("Setup inputs keep Toolkit surfaces under classic dashboard CSS", async ({
   await page.goto(
     "/tests/browser/browser.html?page=setup&mode=live&theme=dark",
   );
+  await page.getByRole("button", { name: "Index macros", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Cisco integration", exact: true })
+    .click();
   await page.addStyleTag({
     content:
       'input[type="text"] { background-color: white; border: 1px solid #ccc; box-shadow: inset 0 1px 1px #ddd; margin-bottom: 9px; }',
@@ -2019,11 +2043,15 @@ test("Setup inputs keep Toolkit surfaces under classic dashboard CSS", async ({
   const input = page.getByLabel("Index for adm_index_hubble", { exact: true });
   await expect(input).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Cisco integration status" }),
+    page.getByRole("heading", { name: "Cisco integration" }),
   ).toBeVisible();
   await expect(page.getByText(/Cisco v2 remains staged/)).toBeVisible();
   await expect(page.getByText("catalyst_sdwan_ipfix")).toBeVisible();
-  await expect(page.getByRole("button", { name: /v2|Cisco/i })).toHaveCount(0);
+  await expect(
+    page
+      .locator("#integration-body")
+      .getByRole("button", { name: /v2|Cisco/i }),
+  ).toHaveCount(0);
   expect(
     await input.evaluate((element) => {
       const style = getComputedStyle(element);
